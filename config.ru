@@ -30,6 +30,7 @@ require_relative "lib/zero_x_da/market/telegram_bot/broker_order_web_app_service
 require_relative "lib/zero_x_da/market/telegram_bot/broker_order_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_notifier"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_mini_app"
+require_relative "lib/zero_x_da/market/telegram_bot/bot_lead_watch"
 
 bot_token = ENV.fetch("TELEGRAM_BOT_TOKEN")
 public_url = ENV.fetch("PUBLIC_URL").delete_suffix("/")
@@ -85,7 +86,21 @@ special_checkout = if special_settings.values.all?(&:empty?)
                        confirmation_secret: special_settings.fetch("CHANNEL_ASSERTION_SECRET")
                      )
                    end
+lab_origin = ENV["TRADING_LAB_ORIGIN"].to_s.strip
+lab_token = ENV["TRADING_LAB_TOKEN"].to_s
+raise "TRADING_LAB_ORIGIN and TRADING_LAB_TOKEN must both be present" if lab_origin.empty? != lab_token.empty?
+trading_lab_api = unless lab_origin.empty?
+                    ZeroXDA::Market::TelegramBot::TradingLabAPI.new(origin: lab_origin, token: lab_token)
+                  end
+# Alerts about followed lead traders, with Follow/Unfollow buttons; only with a Trading Lab.
+lead_watch = if trading_lab_api
+               ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
+                 trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
+                 web_app_url: "#{public_url}/webapp/"
+               )
+             end
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
+  lead_watch: lead_watch,
   special_checkout: special_checkout,
   market_api: market_api,
   telegram_api: telegram_api,
@@ -106,12 +121,6 @@ broker_order_notifier = ZeroXDA::Market::TelegramBot::BrokerOrderNotifier.new(
   market_api: market_api,
   telegram_api: telegram_api
 )
-lab_origin = ENV["TRADING_LAB_ORIGIN"].to_s.strip
-lab_token = ENV["TRADING_LAB_TOKEN"].to_s
-raise "TRADING_LAB_ORIGIN and TRADING_LAB_TOKEN must both be present" if lab_origin.empty? != lab_token.empty?
-trading_lab_api = unless lab_origin.empty?
-                    ZeroXDA::Market::TelegramBot::TradingLabAPI.new(origin: lab_origin, token: lab_token)
-                  end
 web_app_service = ZeroXDA::Market::TelegramBot::TelegramWebAppService.new(
   market_api: market_api,
   authentication: web_app_auth,
@@ -139,6 +148,9 @@ mini_app = ZeroXDA::Market::TelegramBot::RuntimeEventMiniApp.new(
   notifier: runtime_event_notifier,
   environment: deploy_environment
 )
+
+# One Puma process (config/puma.rb: workers 0), so exactly one poller delivers alerts.
+lead_watch&.start
 
 use Rack::CommonLogger, $stdout
 
