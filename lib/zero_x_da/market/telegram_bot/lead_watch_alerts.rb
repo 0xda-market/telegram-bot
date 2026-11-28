@@ -224,10 +224,15 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def result_text(locale, title, hint, label, unique_code)
-      lines = [format(text(locale, title), label: label), ""]
+      lines = [labelled(text(locale, title), label), ""]
       lines += rating_lines(locale, unique_code)
-      lines += ["", format(text(locale, hint), label: label), text(locale, :not_advice)]
+      lines += ["", labelled(text(locale, hint), label), text(locale, :not_advice)]
       lines.join("\n")
+    end
+
+    # Not every phrase names the trader; formatting one that does not would warn.
+    def labelled(template, label)
+      template.include?("%<label>s") ? format(template, label: label) : template
     end
 
     def rating_lines(locale, unique_code)
