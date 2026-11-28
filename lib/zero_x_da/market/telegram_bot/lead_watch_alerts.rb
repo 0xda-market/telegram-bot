@@ -24,6 +24,8 @@ module ZeroXDA::Market::TelegramBot
 
     COPY = {
       "uk" => {
+        watch_menu: "Оберіть трейдера OKX, щоб отримувати відкриття позицій.",
+        no_candidates: "OKX поки не повернув трейдерів. Спробуйте /watch пізніше.",
         long: "LONG", short: "SHORT", unknown_side: "позицію",
         opened: "🔔 %<label>s відкрив %<side>s %<instrument>s",
         opened_details: "Плече %<leverage>s× · вхід %<price>s · обсяг %<size>s",
@@ -52,6 +54,8 @@ module ZeroXDA::Market::TelegramBot
         unavailable: "Trading Lab тимчасово недоступний. Спробуйте за хвилину."
       },
       "en" => {
+        watch_menu: "Choose an OKX trader to receive position openings.",
+        no_candidates: "OKX returned no traders. Try /watch again later.",
         long: "LONG", short: "SHORT", unknown_side: "a position",
         opened: "🔔 %<label>s opened %<side>s %<instrument>s",
         opened_details: "Leverage %<leverage>s× · entry %<price>s · size %<size>s",
@@ -122,6 +126,31 @@ module ZeroXDA::Market::TelegramBot
           sleeper.call(pause)
         end
       end.tap { |thread| thread.report_on_exception = false }
+    end
+
+    def show_watch_menu(message)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+
+      from = message.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
+
+      traders = @lab.leaders(options: { limit: 5 }).fetch("traders")
+      rows = traders.filter_map do |trader|
+        code = trader["unique_code"]
+        next unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
+
+        label = trader["nickname"].to_s.strip[0, 64]
+        label = code if label.empty?
+        remember(code, label)
+        [button("#{text(locale, :subscribe)} · #{label}", "ws", code)]
+      end
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, rows.empty? ? :no_candidates : :watch_menu),
+                             reply_markup: rows.empty? ? nil : keyboard(rows))
+    rescue TradingLabAPI::Error
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
 
     # A button press: s = follow, u = unfollow, k = keep following, h = hide a suggestion.

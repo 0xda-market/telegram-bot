@@ -219,6 +219,20 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [30, 60, 15, 15], Array.new(4) { pauses.pop }
   end
 
+  def test_watch_command_offers_a_first_subscription_in_private
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
+    service, telegram = alerts(lab, [user(1), user(2, role: "client")])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    message = { "text" => "/watch", "from" => { "id" => 1, "language_code" => "uk" }, "chat" => { "id" => 1, "type" => "private" } }
+    bot.handle("message" => message)
+    assert_equal({ text: "Підписатися · Kelcrypto", callback_data: "ws:#{CODE}" }, telegram.sent.last[:reply_markup][:inline_keyboard].first.first)
+    bot.handle("message" => message.merge("chat" => { "id" => -100, "type" => "group" }))
+    assert_equal 1, telegram.sent.size
+    bot.handle("message" => message.merge("from" => { "id" => 2 }, "chat" => { "id" => 2, "type" => "private" }))
+    assert_nil telegram.sent.last[:reply_markup]
+  end
+
   def test_the_bot_hands_lead_watch_buttons_to_alerts_and_ignores_them_without
     calls = []
     watch = Object.new
