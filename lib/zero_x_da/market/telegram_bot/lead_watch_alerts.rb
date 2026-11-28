@@ -213,8 +213,9 @@ module ZeroXDA::Market::TelegramBot
     def recipients_by_owner
       @market.active_users.filter_map do |user|
         attributes = user.fetch("attributes")
-        next unless broker?(user) && !attributes["telegram_chat_id"].to_s.empty?
-        [@lab.watch_owner_reference(user.fetch("id")), { chat_id: attributes["telegram_chat_id"], locale: locale_of(attributes["language_code"]) }]
+        private_id = attributes["telegram_user_id"].to_s
+        next unless broker?(user) && /\A[1-9]\d*\z/.match?(private_id)
+        [@lab.watch_owner_reference(user.fetch("id")), { chat_id: private_id, locale: locale_of(attributes["language_code"]) }]
       end.to_h
     end
 
