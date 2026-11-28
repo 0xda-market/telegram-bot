@@ -92,10 +92,10 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def test_delivers_an_opening_to_a_broker_with_follow_buttons_and_acknowledges_it
     lab = FakeLab.new([opened(1, owner(1))])
-    service, telegram = alerts(lab, [user(1)])
+    service, telegram = alerts(lab, [user(1, chat: "-100123456789")])
     assert_equal 1, service.deliver_pending
     message = telegram.sent.first
-    assert_equal "91", message[:chat_id]
+    assert_equal "1", message[:chat_id]
     assert_equal ["🔔 Kelcrypto відкрив LONG BTC-USDT-SWAP", "Плече 20× · вхід 61663.9 · обсяг 100",
                   "Відкрито на OKX о 12:00 UTC · Lab побачив через 20 с", "", "Лише інформація, не порада. Рішення за вами."],
                  message[:text].lines.map(&:chomp)
