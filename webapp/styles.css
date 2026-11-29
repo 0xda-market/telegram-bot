@@ -287,21 +287,32 @@ dialog { width: min(calc(100% - var(--space-5)), 460px); border: 0; border-radiu
 .admin-capability-metric { font-size: 12px; font-weight: 700; }
 
 .workspace-navigation {
+  --dock-columns: 3;
+  --dock-offset: 0;
   position: fixed;
   z-index: 20;
   left: var(--space-3);
   right: var(--space-3);
   bottom: max(var(--space-2), env(safe-area-inset-bottom));
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  grid-template-columns: repeat(var(--dock-columns), minmax(0, 1fr));
   gap: 0;
   padding: var(--space-1);
 }
+
+/* Leave a slot on the left when there is one extra tab on the right. */
+.workspace-navigation:has(.workspace-tab:nth-child(even):last-child) { --dock-offset: 1; }
+.workspace-navigation:has(.workspace-tab:nth-child(4)) { --dock-columns: 5; }
+.workspace-tab:nth-child(1) { grid-column: calc(1 + var(--dock-offset)); }
+.workspace-tab:nth-child(2) { grid-column: calc(2 + var(--dock-offset)); }
+.workspace-tab:nth-child(3) { grid-column: calc(3 + var(--dock-offset)); }
+.workspace-tab:nth-child(4) { grid-column: calc(4 + var(--dock-offset)); }
+
 /* Label overflow belongs to fluid-core-markup.css, which owns the tab's
    icon and label elements. A tab is a grid container with no text of its
    own, so text handling declared here would be inert. */
 .workspace-tab {
+  grid-row: 1;
   position: relative;
   z-index: 1;
   min-height: var(--target-min);

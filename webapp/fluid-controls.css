@@ -75,23 +75,16 @@
 /*
  * The active lens.
  *
- * One lens travels between tabs instead of each tab carrying its own fill.
- * The tab count is read from the markup with :has(), so the adapter needs no
- * script and no change to the workspace navigation produced by webapp-core.
- * The container uses gap: 0, which makes each tab exactly one lens wide and
- * keeps translateX(index * 100%) exact.
+ * One lens travels between tabs. The grid in styles.css defines the slot
+ * width and the offset of the first tab, including any empty slot.
  *
  * The lens is positioned against the fixed bar declared in styles.css, so this
  * file must not restate `position` for the container.
  */
 .workspace-navigation {
-  --lens-count: 2;
+  --lens-width: calc((100% - 2 * var(--space-1)) / var(--dock-columns));
   --lens-index: 0;
 }
-
-.workspace-navigation:has(.workspace-tab:nth-child(2)) { --lens-count: 2; }
-.workspace-navigation:has(.workspace-tab:nth-child(3)) { --lens-count: 3; }
-.workspace-navigation:has(.workspace-tab:nth-child(4)) { --lens-count: 4; }
 
 .workspace-navigation:has(.workspace-tab:nth-child(2)[aria-selected="true"]) { --lens-index: 1; }
 .workspace-navigation:has(.workspace-tab:nth-child(3)[aria-selected="true"]) { --lens-index: 2; }
@@ -106,8 +99,8 @@
   box-sizing: border-box;
   top: var(--space-1);
   bottom: var(--space-1);
-  left: var(--space-1);
-  width: calc((100% - var(--space-2)) / var(--lens-count));
+  left: calc(var(--space-1) + var(--dock-offset) * var(--lens-width));
+  width: var(--lens-width);
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--fluid-bar-edge));
   border-radius: 15px;
   background: var(--fluid-lens-fallback);
