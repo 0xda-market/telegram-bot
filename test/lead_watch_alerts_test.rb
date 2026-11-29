@@ -215,6 +215,17 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup])
   end
 
+  def test_the_menu_says_unavailable_when_the_subscriptions_cannot_be_read
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
+    lab.define_singleton_method(:watch_subscriptions) { |owner:| raise Bot::TradingLabAPI::Error, "down" }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_menu({ "chat" => { "id" => 1, "type" => "private" }, "from" => { "id" => 1, "language_code" => "uk" } })
+
+    assert_equal "Trading Lab тимчасово недоступний. Спробуйте за хвилину.", telegram.sent.last[:text]
+    assert_nil telegram.sent.last[:reply_markup], "no Follow buttons that could be wrong about who is followed"
+  end
+
   def test_unfollow_replaces_the_message_and_offers_follow_again
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1, language: "en")])

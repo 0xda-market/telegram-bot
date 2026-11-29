@@ -176,12 +176,11 @@ module ZeroXDA::Market::TelegramBot
     private
 
     # Codes this broker already follows, so the menu offers to unfollow them instead of following twice.
-    # If the list cannot be read the menu still works and simply offers every trader.
+    # If the list cannot be read the error ends the command with "unavailable": a menu drawn without it
+    # would offer Follow for traders already followed, and pressing it reads the same list again.
     def followed_codes(user)
       owner = @lab.watch_owner_reference(user.fetch("id"))
       @lab.watch_subscriptions(owner: owner).fetch("subscriptions").map { |item| item["unique_code"] }
-    rescue TradingLabAPI::Error
-      []
     end
 
     # [[unique_code, label], ...] this owner follows.
