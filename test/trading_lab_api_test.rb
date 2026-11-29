@@ -7,6 +7,7 @@ require "minitest/mock"
 require "zero_x_da/market/telegram_bot/trading_lab_api"
 require "socket"
 require "stringio"
+require "openssl"
 
 class TradingLabAPITest < Minitest::Test
   def build(origin, token = "fake-replay-token", logger: nil)
@@ -196,6 +197,48 @@ class TradingLabAPITest < Minitest::Test
       error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) { client.copy_replay_job(job_id: id, owner: "internal-owner") }
       assert_equal [404, "copy_job_not_found"], [error.status, error.code]
     end
+  end
+
+  def test_watch_owner_is_an_hmac_in_its_own_domain
+    client = build("http://market-trading-lab:1927")
+    owner = client.watch_owner_reference("user-1")
+    assert_equal OpenSSL::HMAC.hexdigest("SHA256", "fake-replay-token", "lead-watch-owner:v1:user-1"), owner
+    refute_equal OpenSSL::HMAC.hexdigest("SHA256", "fake-replay-token", "copy-replay-owner:v1:user-1"), owner
+    assert_raises(ArgumentError) { client.watch_owner_reference("") }
+  end
+
+  def test_watch_subscribe_sends_owner_code_and_label_and_keeps_named_errors
+    owner = "a" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { unique_code: "FE701D3CB0AC0E8F", hidden_positions: 0 })) do |client, seen|
+      assert_equal 0, client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "  Kelcrypto  ")["hidden_positions"]
+      assert_equal "PUT /v1/watch/subscriptions/FE701D3CB0AC0E8F HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+    with_lab(422, JSON.generate(status: "error", error: "trader_unobservable")) do |client, _|
+      error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) do
+        client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "x")
+      end
+      assert_equal [422, "trader_unobservable"], [error.status, error.code]
+    end
+    with_lab(409, JSON.generate(status: "error", error: "watch_capacity")) do |client, _|
+      error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) do
+        client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "x")
+      end
+      assert_equal "watch_capacity", error.code
+    end
+    client = build("http://market-trading-lab:1927")
+    assert_raises(ArgumentError) { client.watch_subscribe(owner: owner, unique_code: "../x", label: "x") }
+    assert_raises(ArgumentError) { client.watch_subscribe(owner: "nope", unique_code: "FE701D3CB0AC0E8F", label: "x") }
+    assert_raises(ArgumentError) { client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "  ") }
+  end
+
+  def test_trader_summary
+    with_lab(200, JSON.generate(status: "ok", data: { pnl_ratio_90d: "5.6511" })) do |client, seen|
+      assert_equal "5.6511", client.trader_summary("FE701D3CB0AC0E8F")["pnl_ratio_90d"]
+      assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/summary HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    assert_raises(ArgumentError) { client.trader_summary("../x") }
   end
 
   def test_leaders_options_are_checked_before_transport

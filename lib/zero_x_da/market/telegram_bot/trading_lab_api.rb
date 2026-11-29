@@ -117,7 +117,56 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, request, "copy job status", job_errors: true)
     end
 
+    WATCH_ERRORS = %w[subscription_limit watch_capacity trader_unobservable].freeze
+    UNIQUE_CODE = /\A(?:[0-9A-Za-z]{16}|[0-9]{18})\z/
+    WATCH_OWNER = /\A[0-9a-f]{64}\z/
+
+    # The opaque owner Trading Lab knows a subscriber by: an HMAC of the Market user id under its
+    # own domain, so it cannot be linked to copy-replay jobs and reveals nobody to Trading Lab.
+    def watch_owner_reference(user_id)
+      raise ArgumentError, "invalid watch owner" if user_id.to_s.empty?
+      OpenSSL::HMAC.hexdigest("SHA256", @token, "lead-watch-owner:v1:#{user_id}")
+    end
+
+    def watch_subscriptions(owner:)
+      uri = endpoint("/v1/watch/subscriptions")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")
+    end
+
+    # Reads the trader once from OKX on Trading Lab's side, hence the longer read.
+    def watch_subscribe(owner:, unique_code:, label:)
+      code = watch_code!(unique_code)
+      label = label.to_s.strip[0, 64]
+      raise ArgumentError, "label is empty" if label.empty?
+      uri = endpoint("/v1/watch/subscriptions/#{code}")
+      request = watch_request(Net::HTTP::Put, uri, owner)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(label: label)
+      perform(uri, request, "watch subscribe", read_timeout: 12, named_errors: WATCH_ERRORS)
+    end
+
+    def watch_unsubscribe(owner:, unique_code:)
+      uri = endpoint("/v1/watch/subscriptions/#{watch_code!(unique_code)}")
+      perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "watch unsubscribe")
+    end
+
+    # Fresh notifications not yet acknowledged, oldest first.
+    def trader_summary(unique_code)
+      uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/summary")
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader summary", read_timeout: 12, named_errors: WATCH_ERRORS)
+    end
+
     private
+
+    def watch_code!(unique_code)
+      raise ArgumentError, "unique_code is invalid" unless unique_code.is_a?(String) && UNIQUE_CODE.match?(unique_code)
+      unique_code
+    end
+
+    def watch_request(klass, uri, owner)
+      raise ArgumentError, "invalid watch owner" unless WATCH_OWNER.match?(owner.to_s)
+      klass.new(uri.request_uri).tap { |request| request["x-trading-watch-owner"] = owner.to_s }
+    end
 
     def owner_reference(owner)
       raise ArgumentError, "invalid replay owner" if owner.to_s.empty?
@@ -137,7 +186,7 @@ module ZeroXDA::Market::TelegramBot
       uri
     end
 
-    def perform(uri, request, label, read_timeout: 8, accepted_status: "200", job_errors: false)
+    def perform(uri, request, label, read_timeout: 8, accepted_status: "200", job_errors: false, named_errors: [])
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       correlation_id = SecureRandom.uuid
       request["authorization"] = "Bearer #{@token}"
@@ -146,6 +195,10 @@ module ZeroXDA::Market::TelegramBot
         http.request(request)
       end
       document = JSON.parse(response.body)
+      # Answers the caller can act on (a limit, a trader OKX does not serve) keep their code.
+      if document.is_a?(Hash) && named_errors.include?(document["error"])
+        raise JobError.new(response.code.to_i, document["error"])
+      end
       if response.code == "422"
         report_failure("market.trading.request.rejected", "Trading Lab rejected a paper request", label,
                        started, correlation_id, severity: "warning", upstream_status: 422)

@@ -1,0 +1,33 @@
+# frozen_string_literal: true
+# © 2026 aiaiaiai · aiaiaiai.org
+
+require_relative "namespace"
+require_relative "bot"
+require_relative "lead_watch_alerts"
+
+module ZeroXDA::Market::TelegramBot
+  # Buttons on lead trader alerts. StatusCards owns callback dispatch and routes
+  # LEAD_WATCH_CALLBACK here; without a configured LeadWatchAlerts a press is only acknowledged.
+  module BotLeadWatch
+    def initialize(lead_watch: nil, **options)
+      @lead_watch = lead_watch
+      super(**options)
+    end
+
+    private
+
+    def dispatch_command(command, message, argument)
+      return super unless command == "/watch" && @lead_watch
+
+      @lead_watch.show_watch_menu(message)
+    end
+
+    def lead_watch_action(callback, action, unique_code)
+      return super unless @lead_watch
+
+      @lead_watch.handle_action(callback, action, unique_code)
+    end
+  end
+end
+
+ZeroXDA::Market::TelegramBot::Bot.prepend(ZeroXDA::Market::TelegramBot::BotLeadWatch)

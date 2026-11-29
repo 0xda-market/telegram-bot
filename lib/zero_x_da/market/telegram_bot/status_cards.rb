@@ -8,6 +8,8 @@ module ZeroXDA::Market::TelegramBot
     module StatusCards
       ACCOUNT_CALLBACK = "s:a"
       SERVERS_CALLBACK = "s:s"
+      # Lead trader alert buttons (see BotLeadWatch): ws follow, wu unfollow, wk keep, wh hide.
+      LEAD_WATCH_CALLBACK = /\Aw([su]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
 
       private
 
@@ -17,11 +19,18 @@ module ZeroXDA::Market::TelegramBot
           refresh_account_status(callback)
         when SERVERS_CALLBACK
           refresh_servers(callback)
+        when LEAD_WATCH_CALLBACK
+          lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         else
           super
         end
       rescue PurchaseFlow::AccessDenied
         answer_callback(callback, text: t(:access_denied, locale: locale_for(callback)))
+      end
+
+      # Overridden by BotLeadWatch when Trading Lab alerts are configured.
+      def lead_watch_action(callback, _action, _unique_code)
+        answer_callback(callback)
       end
 
       def refresh_account_status(callback)
