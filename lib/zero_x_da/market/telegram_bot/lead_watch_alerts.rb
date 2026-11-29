@@ -24,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Прибуткових днів %<profit>s з %<total>s · частка прибуткових %<win>s · за останній день %<day>s",
         rating_unavailable: "Рейтинг тимчасово недоступний.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
-        subscribe: "Підписатися", unsubscribe: "Відписатися", open_app: "Відкрити в Mini App",
+        subscribe: "Підписатися", unsubscribe: "Відписатися", following: "Ви слідкуєте", open_app: "Відкрити в Mini App",
         done_subscribed: "Підписано", done_unsubscribed: "Відписано",
         brokers_only: "Стеження за трейдерами доступне брокерам.",
         subscription_limit: "Досягнуто ліміту підписок (20).",
@@ -43,7 +43,7 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Profitable days %<profit>s of %<total>s · win ratio %<win>s · last day %<day>s",
         rating_unavailable: "The record is unavailable right now.",
         not_advice: "Information only, not advice. The decision is yours.",
-        subscribe: "Follow", unsubscribe: "Unfollow", open_app: "Open Mini App",
+        subscribe: "Follow", unsubscribe: "Unfollow", following: "Following", open_app: "Open Mini App",
         done_subscribed: "Following", done_unsubscribed: "Unfollowed",
         brokers_only: "Following traders is available to brokers.",
         subscription_limit: "Subscription limit reached (20).",
@@ -72,6 +72,7 @@ module ZeroXDA::Market::TelegramBot
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
       traders = @lab.leaders(options: { limit: 5 }).fetch("traders")
+      followed = followed_codes(user)
       rows = traders.filter_map do |trader|
         code = trader["unique_code"]
         next unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
@@ -79,7 +80,11 @@ module ZeroXDA::Market::TelegramBot
         label = trader["nickname"].to_s.strip[0, 64]
         label = code if label.empty?
         remember(code, label)
-        [button("#{text(locale, :subscribe)} · #{label}", "ws", code)]
+        if followed.include?(code)
+          [button("✅ #{text(locale, :following)} · #{label} · #{text(locale, :unsubscribe)}", "wu", code)]
+        else
+          [button("#{text(locale, :subscribe)} · #{label}", "ws", code)]
+        end
       end
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, rows.empty? ? :no_candidates : :watch_menu),
                              reply_markup: rows.empty? ? nil : keyboard(rows))
@@ -117,6 +122,14 @@ module ZeroXDA::Market::TelegramBot
     end
 
     private
+
+    # Codes this broker already follows, so the menu offers to unfollow them instead of following twice.
+    # If the list cannot be read the error ends the command with "unavailable": a menu drawn without it
+    # would offer Follow for traders already followed, and pressing it reads the same list again.
+    def followed_codes(user)
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      @lab.watch_subscriptions(owner: owner).fetch("subscriptions").map { |item| item["unique_code"] }
+    end
 
     def broker?(user)
       attributes = user.fetch("attributes", {})
