@@ -11,6 +11,8 @@ module ZeroXDA::Market::TelegramBot
     module CommandMenu
       COPY = {
         "en_US" => {
+          watch: "👀 follow a trader",
+          watch_list: "📋 my subscriptions",
           start: "🔐 authorization",
           buy: "🛍️ buy",
           status: "👤 account status",
@@ -24,6 +26,8 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ set currency price"
         },
         "uk_UA" => {
+          watch: "👀 стежити за трейдером",
+          watch_list: "📋 мої підписки",
           start: "🔐 авторизація",
           buy: "🛍️ купити",
           status: "👤 власний статус",
@@ -37,6 +41,8 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ встановити ціну валюти"
         },
         "ru_RU" => {
+          watch: "👀 следить за трейдером",
+          watch_list: "📋 мои подписки",
           start: "🔐 авторизация",
           buy: "🛍️ купить",
           status: "👤 статус аккаунта",
@@ -50,6 +56,8 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ установить цену валюты"
         },
         "fr_FR" => {
+          watch: "👀 suivre un trader",
+          watch_list: "📋 mes abonnements",
           start: "🔐 autorisation",
           buy: "🛍️ acheter",
           status: "👤 état du compte",
@@ -63,6 +71,8 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ définir le prix d’une devise"
         },
         "es_ES" => {
+          watch: "👀 seguir a un trader",
+          watch_list: "📋 mis suscripciones",
           start: "🔐 autorización",
           buy: "🛍️ comprar",
           status: "👤 estado de la cuenta",
@@ -76,6 +86,8 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ establecer precio de moneda"
         },
         "de_DE" => {
+          watch: "👀 Trader folgen",
+          watch_list: "📋 meine Abos",
           start: "🔐 Autorisierung",
           buy: "🛍️ kaufen",
           status: "👤 Kontostatus",
@@ -91,6 +103,7 @@ module ZeroXDA::Market::TelegramBot
       }.freeze
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
+      WATCH_COMMANDS = %i[watch watch_list].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze
@@ -107,7 +120,20 @@ module ZeroXDA::Market::TelegramBot
       end
 
       def admin(locale: Locale::DEFAULT)
-        commands_for([:buy] + ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS, locale: locale)
+        commands_for([:buy] + WATCH_COMMANDS + ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS, locale: locale)
+      end
+
+      # Brokers follow lead traders, so their menu adds the two Trader Watch commands.
+      def broker(locale: Locale::DEFAULT)
+        commands_for(CLIENT_COMMANDS + WATCH_COMMANDS, locale: locale)
+      end
+
+      def for_user(user, locale:)
+        case user.dig("attributes", "role")
+        when "admin" then admin(locale: locale)
+        when "broker" then broker(locale: locale)
+        else client(locale: locale)
+        end
       end
 
       def commands_for(names, locale:)
@@ -123,7 +149,7 @@ module ZeroXDA::Market::TelegramBot
 
       def sync_commands(chat_id, user)
         locale = user.dig("attributes", "locale") || @telegram_update_locale || Locale::DEFAULT
-        commands = admin?(user) ? CommandMenu.admin(locale: locale) : CommandMenu.client(locale: locale)
+        commands = CommandMenu.for_user(user, locale: locale)
         @telegram_api.set_commands(commands, scope: { type: "chat", chat_id: chat_id })
       rescue TelegramAPI::Error => error
         warn "command menu sync failed: #{error.message}"

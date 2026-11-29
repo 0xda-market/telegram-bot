@@ -18,18 +18,26 @@ class CommandMenuTest < Minitest::Test
     menu = CommandMenu.admin(locale: "uk_UA")
 
     assert_equal %w[
-      buy apply_prices apply_price rates set_rate ready status servers users set_admin
+      buy watch watch_list apply_prices apply_price rates set_rate ready status servers users set_admin
     ], menu.map { |item| item.fetch(:command) }
     assert_equal %w[status servers users set_admin], menu.last(4).map { |item| item.fetch(:command) }
+  end
+
+  def test_a_broker_gets_the_trader_watch_commands_and_a_client_does_not
+    assert_equal %w[buy status ready watch watch_list], CommandMenu.broker.map { |item| item.fetch(:command) }
+    assert_equal CommandMenu.broker(locale: "uk_UA"), CommandMenu.for_user({ "attributes" => { "role" => "broker" } }, locale: "uk_UA")
+    assert_equal CommandMenu.client, CommandMenu.for_user({ "attributes" => { "role" => "client" } }, locale: "en_US")
+    assert_equal CommandMenu.admin, CommandMenu.for_user({ "attributes" => { "role" => "admin" } }, locale: "en_US")
   end
 
   def test_every_menu_command_is_supported_by_the_dispatcher
     menu_commands = [
       *CommandMenu.start,
       *CommandMenu.client,
+      *CommandMenu.broker,
       *CommandMenu.admin
     ].map { |item| "/#{item.fetch(:command)}" }.uniq.sort
-    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready"]).uniq.sort
+    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch", "/watch_list"]).uniq.sort
 
     assert_equal menu_commands, dispatcher_commands
     assert_includes dispatcher_commands, "/ready"

@@ -17,9 +17,9 @@ module ZeroXDA::Market::TelegramBot
     private
 
     def dispatch_command(command, message, argument)
-      return super unless command == "/watch" && @lead_watch
+      return super unless %w[/watch /watch_list].include?(command) && @lead_watch
 
-      @lead_watch.show_watch_menu(message)
+      command == "/watch" ? @lead_watch.show_watch_menu(message) : @lead_watch.show_watch_list(message)
     end
 
     def lead_watch_action(callback, action, unique_code)

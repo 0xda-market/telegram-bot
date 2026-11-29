@@ -5,7 +5,13 @@
 Active brokers and admins can use `/watch` in a private Market bot chat to follow or
 unfollow OKX lead traders. The bot shows the trader's 90-day summary after each action.
 Trading Lab stores the subscription under an opaque owner reference derived separately
-from copy-replay jobs.
+from copy-replay jobs. A trader the broker already follows is shown in the menu as
+"following" with an unfollow button.
+
+`/watch_list` shows the broker's subscriptions, each with its own unfollow button and one
+button to unfollow all. Unfollowing one trader replaces the message with the remaining
+list plus that trader with a follow button, so it can be undone with one press. Both
+commands are in the command menu of brokers and admins only.
 
 The opening delivery contract uses the Prism feed in Trading Lab and the private Market
 route in Prism Hub. Delivery activation depends on the remaining Trading Lab #28 work

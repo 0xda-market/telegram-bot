@@ -114,6 +114,69 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal ["wu:#{CODE}", "ws:#{other}"], buttons.map { |button| button[:callback_data] }
   end
 
+  OTHER = "ABCDEF0123456789"
+
+  # Subscriptions that follow what the fake does with subscribe / unsubscribe.
+  def tracking_lab(*codes)
+    lab = FakeLab.new
+    lab.followed = codes
+    lab.define_singleton_method(:watch_unsubscribe) { |owner:, unique_code:| @followed -= [unique_code]; @calls << [:unsubscribe, owner, unique_code]; {} }
+    lab.define_singleton_method(:watch_subscribe) { |owner:, unique_code:, label:| @followed += [unique_code]; @calls << [:subscribe, owner, unique_code, label]; {} }
+    lab
+  end
+
+  def list_message(from: 1) = { "chat" => { "id" => from, "type" => "private" }, "from" => { "id" => from, "language_code" => "uk" } }
+
+  def test_watch_list_shows_each_subscription_with_its_own_unfollow_and_one_for_all
+    service, telegram = alerts(tracking_lab(CODE, OTHER), [user(1)])
+    service.show_watch_list(list_message)
+
+    sent = telegram.sent.last
+    assert_equal "Ваші підписки (2):", sent[:text]
+    buttons = sent[:reply_markup][:inline_keyboard].flatten
+    assert_equal ["wd:#{CODE}", "wd:#{OTHER}", "wc"], buttons.map { |button| button[:callback_data] }
+    assert_equal "Відписатися від усіх", buttons.last[:text]
+  end
+
+  def test_watch_list_without_subscriptions_says_so_and_is_for_brokers_only
+    service, telegram = alerts(tracking_lab, [user(1), user(2, role: "client")])
+    service.show_watch_list(list_message)
+    assert_equal "У вас немає підписок. Оберіть трейдера через /watch.", telegram.sent.last[:text]
+    assert_nil telegram.sent.last[:reply_markup]
+    service.show_watch_list(list_message(from: 2))
+    assert_equal "Стеження за трейдерами доступне брокерам.", telegram.sent.last[:text]
+  end
+
+  def test_unfollowing_from_the_list_replaces_it_with_the_rest_and_offers_the_trader_again
+    lab = tracking_lab(CODE, OTHER)
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wd:#{CODE}"), "d", CODE)
+
+    assert_equal [:unsubscribe, owner(1), CODE], lab.calls.last
+    edit = telegram.edits.last
+    assert_equal ["Ваші підписки (1):", "🔕 Ви відписалися від Kelcrypto (mine)."], edit[:text].lines.map(&:chomp)
+    assert_equal ["wd:#{OTHER}", "wr:#{CODE}"], edit[:reply_markup][:inline_keyboard].flatten.map { |button| button[:callback_data] }
+  end
+
+  def test_following_again_from_the_list_puts_the_trader_back
+    lab = tracking_lab(OTHER)
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wr:#{CODE}"), "r", CODE)
+
+    assert_equal :subscribe, lab.calls.last.first
+    assert_equal ["wd:#{OTHER}", "wd:#{CODE}", "wc"], telegram.edits.last[:reply_markup][:inline_keyboard].flatten.map { |button| button[:callback_data] }
+  end
+
+  def test_unfollow_all_removes_every_subscription_and_leaves_no_buttons
+    lab = tracking_lab(CODE, OTHER)
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wc"), "c", nil)
+
+    assert_equal [CODE, OTHER], lab.calls.select { |call| call.first == :unsubscribe }.map(&:last)
+    assert_equal "🔕 Усі підписки видалено. Оберіть трейдера через /watch.", telegram.edits.last[:text]
+    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup])
+  end
+
   def test_unfollow_replaces_the_message_and_offers_follow_again
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1, language: "en")])

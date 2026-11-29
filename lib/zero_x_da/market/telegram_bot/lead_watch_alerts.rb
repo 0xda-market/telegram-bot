@@ -7,7 +7,7 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
-    ACTIONS = %w[s u].freeze
+    ACTIONS = %w[s u d r c].freeze
     # The same roles that may use the Mini App's Trading tab (TelegramWebAppService).
     ROLES = %w[broker admin].freeze
     MAX_LABELS = 1_000
@@ -24,6 +24,11 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Прибуткових днів %<profit>s з %<total>s · частка прибуткових %<win>s · за останній день %<day>s",
         rating_unavailable: "Рейтинг тимчасово недоступний.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
+        list_title: "Ваші підписки (%<count>d):",
+        list_empty: "У вас немає підписок. Оберіть трейдера через /watch.",
+        list_removed: "🔕 Ви відписалися від %<label>s.",
+        list_cleared: "🔕 Усі підписки видалено. Оберіть трейдера через /watch.",
+        unsubscribe_all: "Відписатися від усіх",
         subscribe: "Підписатися", unsubscribe: "Відписатися", following: "Ви слідкуєте", open_app: "Відкрити в Mini App",
         done_subscribed: "Підписано", done_unsubscribed: "Відписано",
         brokers_only: "Стеження за трейдерами доступне брокерам.",
@@ -43,6 +48,11 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Profitable days %<profit>s of %<total>s · win ratio %<win>s · last day %<day>s",
         rating_unavailable: "The record is unavailable right now.",
         not_advice: "Information only, not advice. The decision is yours.",
+        list_title: "Your subscriptions (%<count>d):",
+        list_empty: "You follow no traders. Pick one with /watch.",
+        list_removed: "🔕 You no longer follow %<label>s.",
+        list_cleared: "🔕 All subscriptions removed. Pick a trader with /watch.",
+        unsubscribe_all: "Unfollow all",
         subscribe: "Follow", unsubscribe: "Unfollow", following: "Following", open_app: "Open Mini App",
         done_subscribed: "Following", done_unsubscribed: "Unfollowed",
         brokers_only: "Following traders is available to brokers.",
@@ -92,6 +102,21 @@ module ZeroXDA::Market::TelegramBot
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
 
+    def show_watch_list(message)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+
+      from = message.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
+
+      body, markup = list_view(locale, subscriptions(@lab.watch_owner_reference(user.fetch("id"))))
+      @telegram.send_message(chat_id: chat.fetch("id"), text: body, reply_markup: markup)
+    rescue TradingLabAPI::Error
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
+    end
+
     # Follow and unfollow replace the message with the result and the trader's 90-day record.
     def handle_action(callback, action, unique_code)
       raise ArgumentError, "unknown action" unless ACTIONS.include?(action)
@@ -104,6 +129,20 @@ module ZeroXDA::Market::TelegramBot
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
       case action
+      when "d"
+        label = label_for(owner, unique_code)
+        @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
+        edit(callback, *list_view(locale, subscriptions(owner), removed: [unique_code, label]))
+        answer(callback, text(locale, :done_unsubscribed))
+      when "r"
+        label = label_for(owner, unique_code)
+        @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
+        edit(callback, *list_view(locale, subscriptions(owner)))
+        answer(callback, text(locale, :done_subscribed))
+      when "c"
+        subscriptions(owner).each { |code, _label| @lab.watch_unsubscribe(owner: owner, unique_code: code) }
+        edit(callback, text(locale, :list_cleared), nil)
+        answer(callback, text(locale, :done_unsubscribed))
       when "s"
         label = label_for(owner, unique_code)
         @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
@@ -130,6 +169,24 @@ module ZeroXDA::Market::TelegramBot
       @lab.watch_subscriptions(owner: owner).fetch("subscriptions").map { |item| item["unique_code"] }
     rescue TradingLabAPI::Error
       []
+    end
+
+    # [[unique_code, label], ...] this owner follows.
+    def subscriptions(owner)
+      @lab.watch_subscriptions(owner: owner).fetch("subscriptions").map do |item|
+        [item.fetch("unique_code"), item["label"].to_s.strip.empty? ? item.fetch("unique_code") : item["label"]]
+      end
+    end
+
+    # The list of subscriptions with one unfollow button each and one to clear them all. A trader just
+    # removed from it is kept as a last row so the broker can follow again with one press.
+    def list_view(locale, followed, removed: nil)
+      lines = [followed.empty? && !removed ? text(locale, :list_empty) : format(text(locale, :list_title), count: followed.size)]
+      lines << format(text(locale, :list_removed), label: removed.last) if removed
+      rows = followed.map { |code, label| [button("🔕 #{text(locale, :unsubscribe)} · #{label}", "wd", code)] }
+      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc" }] if followed.size > 1
+      rows << [button("#{text(locale, :subscribe)} · #{removed.last}", "wr", removed.first)] if removed
+      [lines.join("\n"), rows.empty? ? nil : keyboard(rows)]
     end
 
     def broker?(user)
