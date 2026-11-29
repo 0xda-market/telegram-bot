@@ -11,7 +11,7 @@ class ProductionSeedsPublicationTest < Minitest::Test
     step = source.fetch("jobs").fetch("publish").fetch("steps").find { |item| item["name"] == "Validate isolated production configuration" }
     # Execute the actual publication validation, ending before any network/write.
     script = step.fetch("run").split("# A configured username", 2).first
-    expected = %w[PARTNER_LOOKUP_TOKEN CHANNEL_ASSERTION_SECRET]
+    expected = %w[PARTNER_LOOKUP_TOKEN CHANNEL_ASSERTION_SECRET PRISM_MARKET_HUB_TOKEN]
     expected.each { |key| assert_equal "${{ secrets.#{key} }}", step.fetch("env").fetch(key) }
     Open3.capture3(valid.merge(values), "bash", "-c", script)
   end
@@ -33,10 +33,22 @@ class ProductionSeedsPublicationTest < Minitest::Test
     end
   end
 
+  def test_the_hub_credential_is_required_and_sealed_with_the_other_production_secrets
+    out, err, status = preflight({ "PRISM_MARKET_HUB_TOKEN" => "" })
+    refute status.success?
+    assert_includes err, "PRISM_MARKET_HUB_TOKEN"
+    refute_includes out + err, "prism_client_v1_"
+
+    workflow = File.read(File.expand_path("../.github/workflows/publish-production.yml", __dir__))
+    assert_equal 2, workflow.scan("PRISM_MARKET_HUB_TOKEN: ${{ secrets.PRISM_MARKET_HUB_TOKEN }}").size
+    assert_equal 2, workflow.scan("CHANNEL_ASSERTION_SECRET PRISM_MARKET_HUB_TOKEN TELEGRAM_BOT_USERNAME").size
+  end
+
   def valid
     { "TELEGRAM_BOT_TOKEN" => "test-token", "TELEGRAM_WEBHOOK_SECRET" => "test_secret",
       "MARKET_API_TOKEN" => "test-token", "TRADING_LAB_TOKEN" => "test-token",
       "PARTNER_LOOKUP_TOKEN" => "p" * 40, "CHANNEL_ASSERTION_SECRET" => "c" * 40,
+      "PRISM_MARKET_HUB_TOKEN" => "prism_client_v1_" + "h" * 43,
       "TELEGRAM_BOT_USERNAME" => "zeroxda_market_bot", "PUBLIC_URL" => "https://0xda-market.nilx.one/bot",
       "MARKET_API_URL" => "http://market-api-production:1927" }
   end

@@ -28,8 +28,10 @@ configured by hand. At start the bot makes a random secret, keeps it in memory t
 incoming deliveries and registers it with Hub together with its own address
 (`PUT /api/v1/delivery-endpoint`, prism-hub#86): the origin and path of `PUBLIC_URL`. Hub stores
 the secret sealed and sends it back in `x-prism-bot-delivery-secret`. The only credential is the
-one the bot already uses to call Hub (`PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), whose
-Hub principal needs `delivery_endpoints:manage`. Without those two values the route does not exist.
+one the bot uses to call Hub: `PRISM_MARKET_HUB_TOKEN`, a production Environment secret that the
+publication workflow seals into the bot's envelope, and `PRISM_HUB_BASE_URL`, which infra's contract
+sets. Its Hub principal needs `delivery_endpoints:manage`. Without those two values the route does not
+exist. Publication fails if the secret is missing, like every other production secret.
 
 - A restart makes a new secret and registers it again; deliveries between the restart and the
   registration are refused (401) and retried by Hub. Registration retries with a growing pause
