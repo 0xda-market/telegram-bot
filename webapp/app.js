@@ -6,7 +6,7 @@ import { localizeTelegramShell } from "./adapter/shell-localization.js";
 import { createStartupController } from "./adapter/startup-controller.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
-const WEBAPP_CORE_REVISION = "a062196e06364a98a6ec405c402131c2e0fc46f5";
+const WEBAPP_CORE_REVISION = "93543d9928b4e215a024a7ac5ddb72fbe941e63c";
 const runtime = globalThis.__ZERO_X_DA_MARKET__ || {};
 const webappCoreModuleUrl = runtime.webappCoreModuleUrl ||
   `https://cdn.jsdelivr.net/gh/0xda-market/webapp-core@${WEBAPP_CORE_REVISION}/src/index.js`;
@@ -115,14 +115,30 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
   ].filter((entry) => entry.root);
 
   if (sections.length > 1) {
-    webappCore.mountWorkspaceNavigation({
+    const storageKey = `0xda-market:workspace:${context.session.environment}:${context.session.subject}`;
+    let savedSection;
+    try {
+      savedSection = localStorage.getItem(storageKey);
+    } catch {
+      // The Telegram WebView can restrict access to browser storage.
+    }
+    const navigation = webappCore.mountWorkspaceNavigation({
       document,
       locale: context.locale,
       session: context.session,
       sections,
+      centerHome: true,
+      initialSection: savedSection,
+      onSelectionChange: (section) => {
+        try {
+          localStorage.setItem(storageKey, section);
+        } catch {
+          // A blocked write should still allow tab switching and feedback.
+        }
+      },
       selectionFeedback: () => host.selectionFeedback()
     });
-    document.body.classList.add("has-workspace-navigation");
+    if (!navigation.root.hidden) document.body.classList.add("has-workspace-navigation");
   }
 }
 
