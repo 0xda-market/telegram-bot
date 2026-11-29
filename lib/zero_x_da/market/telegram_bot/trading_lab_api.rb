@@ -157,6 +157,18 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "watch opening preview").fetch("notifications")
     end
 
+    # Tells Trading Lab what became of each pending opening: "sent" once Hub accepted it, or
+    # "undeliverable" when it can never be delivered (the owner is gone, it expired). Leaving one
+    # out keeps it pending until its delivery window closes. Returns how many were newly recorded.
+    def prism_watch_acknowledge(acks)
+      raise ArgumentError, "acks must be 1..100" unless acks.is_a?(Array) && (1..100).cover?(acks.size)
+      uri = endpoint("/v1/watch/prism-notifications/acks")
+      request = Net::HTTP::Post.new(uri.request_uri)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(acks: acks)
+      perform(uri, request, "watch opening acknowledgement").fetch("recorded")
+    end
+
     def trader_summary(unique_code)
       uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/summary")
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader summary", read_timeout: 12, named_errors: WATCH_ERRORS)
