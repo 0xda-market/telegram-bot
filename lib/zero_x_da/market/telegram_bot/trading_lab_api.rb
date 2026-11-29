@@ -150,7 +150,13 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "watch unsubscribe")
     end
 
-    # Fresh notifications not yet acknowledged, oldest first.
+    def prism_watch_openings(limit: 10)
+      raise ArgumentError, "limit must be 1..100" unless limit.is_a?(Integer) && (1..100).cover?(limit)
+      uri = endpoint("/v1/watch/prism-notifications")
+      uri.query = URI.encode_www_form(limit: limit)
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "watch opening preview").fetch("notifications")
+    end
+
     def trader_summary(unique_code)
       uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/summary")
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader summary", read_timeout: 12, named_errors: WATCH_ERRORS)

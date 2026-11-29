@@ -11,12 +11,23 @@ The opening delivery contract uses the Prism feed in Trading Lab and the private
 route in Prism Hub. Delivery activation depends on the remaining Trading Lab #28 work
 and the Market delivery adapter.
 
+## Preview
+
+An operator can run `bundle exec ruby bin/preview_trader_watch` to check the first
+ten pending openings against the Hub preview route and its installed Porter.
+Set the existing Lab origin and token plus `PRISM_HUB_BASE_URL` and a separate
+Market Hub credential in `PRISM_MARKET_HUB_TOKEN`. The command outputs a count
+after the batch succeeds. Repeating it can render the same pending rows.
+It never acknowledges the feed, resolves users, or sends Telegram messages.
+
 ## Prism delivery endpoint
 
 Prism Hub delivers a rendered Trader Watch opening through this bot with
-`POST /api/v1/delivery` (Hub's `HttpBotDeliveryGateway` contract, `PRISM_MARKET_BOT_ORIGIN`
-on Hub's side). The route exists only when `PRISM_MARKET_BOT_DELIVERY_SECRET` is set; Hub sends
-the same value in `x-prism-bot-delivery-secret`.
+`POST /api/v1/delivery` (Hub's `HttpBotDeliveryGateway` contract). Hub learns this address from the
+client itself: Market registers its origin, path prefix and a shared secret with
+`PUT /api/v1/delivery-endpoint` (prism-hub#86), so Hub holds no Market-specific configuration. The
+route exists only when `PRISM_MARKET_BOT_DELIVERY_SECRET` is set here; Hub sends that same value
+in `x-prism-bot-delivery-secret`.
 
 - Only a plain message to a private chat is accepted: `chat_id` (positive), `message_thread_id`
   null, `text` (1–4096 characters) and a 64-hex `idempotency_key`. Edits, deletes, pins and
