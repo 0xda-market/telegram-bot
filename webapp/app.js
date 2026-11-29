@@ -6,7 +6,7 @@ import { localizeTelegramShell } from "./adapter/shell-localization.js";
 import { createStartupController } from "./adapter/startup-controller.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
-const WEBAPP_CORE_REVISION = "a062196e06364a98a6ec405c402131c2e0fc46f5";
+const WEBAPP_CORE_REVISION = "8f492ea03d96ed4ed30b0c0c95337b7ac6234a2c";
 const runtime = globalThis.__ZERO_X_DA_MARKET__ || {};
 const webappCoreModuleUrl = runtime.webappCoreModuleUrl ||
   `https://cdn.jsdelivr.net/gh/0xda-market/webapp-core@${WEBAPP_CORE_REVISION}/src/index.js`;
@@ -107,13 +107,12 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
     ? webappCore.mountTradingWorkspace({ document, transport, locale: context.locale })
     : null;
   if (trading?.root) document.body.append(trading.root);
-  const allowed = webappCore.workspaceSectionsForRole(context.session?.role);
   const sections = [
+    { id: "market", root: marketRoot },
     { id: "trading", root: trading?.root },
     { id: "listings", root: broker?.root || brokerOrders?.root },
     { id: "admin", root: admin?.root }
-  ].filter((entry) => entry.root && allowed.includes(entry.id));
-  sections.splice(Math.floor(sections.length / 2), 0, { id: "market", root: marketRoot });
+  ].filter((entry) => entry.root);
 
   if (sections.length > 1) {
     const storageKey = `0xda-market:workspace:${context.session.environment}:${context.session.subject}`;
@@ -128,17 +127,18 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
       locale: context.locale,
       session: context.session,
       sections,
-      initialSection: sections.some(({ id }) => id === savedSection) ? savedSection : "market",
-      selectionFeedback: () => {
+      centerHome: true,
+      initialSection: savedSection,
+      onSelectionChange: (section) => {
         try {
-          localStorage.setItem(storageKey, navigation.activeSection());
+          localStorage.setItem(storageKey, section);
         } catch {
           // A blocked write should still allow tab switching and feedback.
         }
-        host.selectionFeedback();
-      }
+      },
+      selectionFeedback: () => host.selectionFeedback()
     });
-    document.body.classList.add("has-workspace-navigation");
+    if (!navigation.root.hidden) document.body.classList.add("has-workspace-navigation");
   }
 }
 

@@ -287,7 +287,7 @@ dialog { width: min(calc(100% - var(--space-5)), 460px); border: 0; border-radiu
 .admin-capability-metric { font-size: 12px; font-weight: 700; }
 
 .workspace-navigation {
-  --dock-columns: 3;
+  --dock-columns: 2;
   --dock-offset: 0;
   position: fixed;
   z-index: 20;
@@ -300,9 +300,19 @@ dialog { width: min(calc(100% - var(--space-5)), 460px); border: 0; border-radiu
   padding: var(--space-1);
 }
 
+.workspace-navigation:has(.workspace-tab:nth-child(3)) { --dock-columns: 3; }
+.workspace-navigation:has(.workspace-tab:nth-child(4)) { --dock-columns: 4; }
+
 /* Leave a slot on the left when there is one extra tab on the right. */
-.workspace-navigation:has(.workspace-tab:nth-child(even):last-child) { --dock-offset: 1; }
-.workspace-navigation:has(.workspace-tab:nth-child(4)) { --dock-columns: 5; }
+.workspace-navigation[data-workspace-layout="center-home"]:has(.workspace-tab:nth-child(even):last-child) {
+  --dock-offset: 1;
+}
+.workspace-navigation[data-workspace-layout="center-home"]:has(.workspace-tab:nth-child(2):last-child) {
+  --dock-columns: 3;
+}
+.workspace-navigation[data-workspace-layout="center-home"]:has(.workspace-tab:nth-child(4)) {
+  --dock-columns: 5;
+}
 .workspace-tab:nth-child(1) { grid-column: calc(1 + var(--dock-offset)); }
 .workspace-tab:nth-child(2) { grid-column: calc(2 + var(--dock-offset)); }
 .workspace-tab:nth-child(3) { grid-column: calc(3 + var(--dock-offset)); }

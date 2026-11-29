@@ -8,7 +8,7 @@ class WebappFluidCoreMarkupTest < Minitest::Test
   def test_pins_the_merged_core_markup_revision
     app = File.read(File.join(ROOT, "webapp/app.js"))
 
-    assert_includes app, 'const WEBAPP_CORE_REVISION = "a062196e06364a98a6ec405c402131c2e0fc46f5"'
+    assert_includes app, 'const WEBAPP_CORE_REVISION = "8f492ea03d96ed4ed30b0c0c95337b7ac6234a2c"'
   end
 
   def test_loads_adapter_styles_after_the_fluid_material
