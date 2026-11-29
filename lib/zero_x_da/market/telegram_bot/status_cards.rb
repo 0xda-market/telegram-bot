@@ -12,6 +12,7 @@ module ZeroXDA::Market::TelegramBot
       # wd / wr unfollow / follow again from /watch_list; wc clears every subscription.
       LEAD_WATCH_CALLBACK = /\Aw([sudr]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
       LEAD_WATCH_CLEAR_CALLBACK = "wc"
+      LEAD_WATCH_NOOP_CALLBACK = "wn"
 
       private
 
@@ -25,6 +26,8 @@ module ZeroXDA::Market::TelegramBot
           lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         when LEAD_WATCH_CLEAR_CALLBACK
           lead_watch_action(callback, "c", nil)
+        when LEAD_WATCH_NOOP_CALLBACK
+          lead_watch_action(callback, "n", nil)
         else
           super
         end

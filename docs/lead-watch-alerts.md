@@ -8,10 +8,14 @@ Trading Lab stores the subscription under an opaque owner reference derived sepa
 from copy-replay jobs. A trader the broker already follows is shown in the menu as
 "following" with an unfollow button.
 
-`/watch_list` shows the broker's subscriptions, each with its own unfollow button and one
-button to unfollow all. Unfollowing one trader replaces the message with the remaining
-list plus that trader with a follow button, so it can be undone with one press. Both
-commands are in the command menu of brokers and admins only.
+`/watch_list` is one screen that is edited in place. The broker's subscriptions are on top, each
+with its own unfollow button, and below them the best OKX traders (the leaderboard's own order)
+that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
+list and the next best takes its place. Only the free places are offered: with 18 of 20
+subscriptions two are offered, with 20 none. Unfollowing one trader offers it first again with a
+button to undo; a button below unfollows everyone. The limit is Trading Lab's per-broker limit
+(20 subscriptions, 50 traders in all). Both commands are in the command menu of brokers and
+admins only.
 
 The opening delivery contract uses the Prism feed in Trading Lab and the private Market
 route in Prism Hub. Delivery activation depends on the remaining Trading Lab #28 work

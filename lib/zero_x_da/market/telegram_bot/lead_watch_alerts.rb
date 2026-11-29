@@ -7,7 +7,12 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
-    ACTIONS = %w[s u d r c].freeze
+    ACTIONS = %w[s u d r c n].freeze
+    # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
+    SUBSCRIPTION_LIMIT = 20
+    SUGGESTIONS = 3
+    LEADER_PAGE = 20
+    LEADER_PAGES = 2
     # The same roles that may use the Mini App's Trading tab (TelegramWebAppService).
     ROLES = %w[broker admin].freeze
     MAX_LABELS = 1_000
@@ -24,10 +29,13 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Прибуткових днів %<profit>s з %<total>s · частка прибуткових %<win>s · за останній день %<day>s",
         rating_unavailable: "Рейтинг тимчасово недоступний.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
-        list_title: "Ваші підписки (%<count>d):",
-        list_empty: "У вас немає підписок. Оберіть трейдера через /watch.",
+        list_title: "📋 Підписки: %<count>d з %<limit>d",
+        list_hint: "Угорі ті, за ким ви стежите. Внизу найкращі трейдери OKX, яких у вас ще немає: натисніть, щоб підписатися, і наступний найкращий займе його місце.",
+        list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
+        list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
+        list_divider: "⭐ Найкращі, яких у вас ще немає",
         list_removed: "🔕 Ви відписалися від %<label>s.",
-        list_cleared: "🔕 Усі підписки видалено. Оберіть трейдера через /watch.",
+        list_cleared: "🔕 Усі підписки видалено. /watch_list покаже найкращих трейдерів.",
         unsubscribe_all: "Відписатися від усіх",
         subscribe: "Підписатися", unsubscribe: "Відписатися", following: "Ви слідкуєте", open_app: "Відкрити в Mini App",
         done_subscribed: "Підписано", done_unsubscribed: "Відписано",
@@ -48,10 +56,13 @@ module ZeroXDA::Market::TelegramBot
         rating_days: "Profitable days %<profit>s of %<total>s · win ratio %<win>s · last day %<day>s",
         rating_unavailable: "The record is unavailable right now.",
         not_advice: "Information only, not advice. The decision is yours.",
-        list_title: "Your subscriptions (%<count>d):",
-        list_empty: "You follow no traders. Pick one with /watch.",
+        list_title: "📋 Subscriptions: %<count>d of %<limit>d",
+        list_hint: "Your traders are on top. Below are the best OKX traders you do not follow yet: tap one to follow, and the next best takes its place.",
+        list_empty: "You do not follow anyone yet. Pick one of the best below.",
+        list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
+        list_divider: "⭐ Best traders you do not follow",
         list_removed: "🔕 You no longer follow %<label>s.",
-        list_cleared: "🔕 All subscriptions removed. Pick a trader with /watch.",
+        list_cleared: "🔕 All subscriptions removed. /watch_list shows the best traders.",
         unsubscribe_all: "Unfollow all",
         subscribe: "Follow", unsubscribe: "Unfollow", following: "Following", open_app: "Open Mini App",
         done_subscribed: "Following", done_unsubscribed: "Unfollowed",
@@ -120,6 +131,8 @@ module ZeroXDA::Market::TelegramBot
     # Follow and unfollow replace the message with the result and the trader's 90-day record.
     def handle_action(callback, action, unique_code)
       raise ArgumentError, "unknown action" unless ACTIONS.include?(action)
+      return answer(callback, nil) if action == "n"
+
       locale = locale_of(callback.fetch("from", {})["language_code"])
       chat = callback.dig("message", "chat")
       return answer(callback, nil) unless chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
@@ -178,15 +191,56 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # The list of subscriptions with one unfollow button each and one to clear them all. A trader just
-    # removed from it is kept as a last row so the broker can follow again with one press.
+    # One screen, edited in place: the traders the broker follows on top, and below them the best
+    # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
+    # best takes its place; with the limit nearly reached only the free places are offered.
+    # A trader just unfollowed is offered first so the press can be undone.
     def list_view(locale, followed, removed: nil)
-      lines = [followed.empty? && !removed ? text(locale, :list_empty) : format(text(locale, :list_title), count: followed.size)]
+      free = SUBSCRIPTION_LIMIT - followed.size
+      picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
+      lines = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       lines << format(text(locale, :list_removed), label: removed.last) if removed
-      rows = followed.map { |code, label| [button("🔕 #{text(locale, :unsubscribe)} · #{label}", "wd", code)] }
+      lines << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
+      rows = followed.map { |code, label| [button("✅ #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
+      unless picks.empty?
+        rows << [{ text: text(locale, :list_divider), callback_data: "wn" }]
+        rows += picks.map { |code, label, ratio| [button(suggestion_label(code, label, ratio, removed), "wr", code)] }
+      end
       rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc" }] if followed.size > 1
-      rows << [button("#{text(locale, :subscribe)} · #{removed.last}", "wr", removed.first)] if removed
       [lines.join("\n"), rows.empty? ? nil : keyboard(rows)]
+    end
+
+    def suggestion_label(code, label, ratio, removed)
+      mark = removed && removed.first == code ? "↩️" : "➕"
+      ratio ? "#{mark} #{label} · #{percent(ratio)}" : "#{mark} #{label}"
+    end
+
+    # [[unique_code, label, 90-day return], ...] up to `slots`: the removed trader first, then the best
+    # of OKX's ranking that the broker does not follow. Without a ranking the list is still usable.
+    def suggestions(followed, removed, slots)
+      return [] unless slots.positive?
+
+      skip = followed.map(&:first)
+      picks = removed && !skip.include?(removed.first) ? [[removed.first, removed.last, nil]] : []
+      skip += picks.map(&:first)
+      (1..LEADER_PAGES).each do |page|
+        break if picks.size >= slots
+
+        @lab.leaders(options: { limit: LEADER_PAGE, page: page }).fetch("traders").each do |trader|
+          code = trader["unique_code"]
+          next unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s) && !skip.include?(code)
+
+          label = trader["nickname"].to_s.strip[0, 64]
+          label = code if label.empty?
+          remember(code, label)
+          picks << [code, label, trader["pnl_ratio_90d"]]
+          skip << code
+          break if picks.size >= slots
+        end
+      end
+      picks.first(slots)
+    rescue TradingLabAPI::Error
+      picks || []
     end
 
     def broker?(user)
