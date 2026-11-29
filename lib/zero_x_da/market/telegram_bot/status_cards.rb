@@ -11,7 +11,9 @@ module ZeroXDA::Market::TelegramBot
       # Lead trader alert buttons (see BotLeadWatch): ws follow, wu unfollow, wk keep, wh hide.
       # wd / wr unfollow / follow again from /watch_list; wc clears every subscription.
       LEAD_WATCH_CALLBACK = /\Aw([sudr]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
-      LEAD_WATCH_CLEAR_CALLBACK = "wc"
+      # wc asks to unfollow everyone, wy confirms it; both carry the revision of the list they were drawn from.
+      LEAD_WATCH_BULK_CALLBACK = /\Aw([cy]):([0-9a-f]{16})\z/
+      LEAD_WATCH_BACK_CALLBACK = "wb"
       LEAD_WATCH_NOOP_CALLBACK = "wn"
 
       private
@@ -24,8 +26,10 @@ module ZeroXDA::Market::TelegramBot
           refresh_servers(callback)
         when LEAD_WATCH_CALLBACK
           lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
-        when LEAD_WATCH_CLEAR_CALLBACK
-          lead_watch_action(callback, "c", nil)
+        when LEAD_WATCH_BULK_CALLBACK
+          lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
+        when LEAD_WATCH_BACK_CALLBACK
+          lead_watch_action(callback, "b", nil)
         when LEAD_WATCH_NOOP_CALLBACK
           lead_watch_action(callback, "n", nil)
         else

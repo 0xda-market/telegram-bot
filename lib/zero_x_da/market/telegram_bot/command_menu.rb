@@ -119,19 +119,20 @@ module ZeroXDA::Market::TelegramBot
         commands_for(CLIENT_COMMANDS, locale: locale)
       end
 
-      def admin(locale: Locale::DEFAULT)
-        commands_for([:buy] + WATCH_COMMANDS + ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS, locale: locale)
+      def admin(locale: Locale::DEFAULT, watch: false)
+        commands_for([:buy] + (watch ? WATCH_COMMANDS : []) + ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS, locale: locale)
       end
 
-      # Brokers follow lead traders, so their menu adds the two Trader Watch commands.
-      def broker(locale: Locale::DEFAULT)
-        commands_for(CLIENT_COMMANDS + WATCH_COMMANDS, locale: locale)
+      # Brokers follow lead traders, so with Trader Watch configured their menu adds its two commands.
+      def broker(locale: Locale::DEFAULT, watch: true)
+        commands_for(CLIENT_COMMANDS + (watch ? WATCH_COMMANDS : []), locale: locale)
       end
 
-      def for_user(user, locale:)
+      # `watch` is whether this bot has Trader Watch at all; without it no menu offers its commands.
+      def for_user(user, locale:, watch: false)
         case user.dig("attributes", "role")
-        when "admin" then admin(locale: locale)
-        when "broker" then broker(locale: locale)
+        when "admin" then admin(locale: locale, watch: watch)
+        when "broker" then broker(locale: locale, watch: watch)
         else client(locale: locale)
         end
       end
@@ -147,9 +148,14 @@ module ZeroXDA::Market::TelegramBot
 
       private
 
+      # BotLeadWatch says yes when Trading Lab is configured; without it /watch has no handler.
+      def watch_commands_available?
+        false
+      end
+
       def sync_commands(chat_id, user)
         locale = user.dig("attributes", "locale") || @telegram_update_locale || Locale::DEFAULT
-        commands = CommandMenu.for_user(user, locale: locale)
+        commands = CommandMenu.for_user(user, locale: locale, watch: watch_commands_available?)
         @telegram_api.set_commands(commands, scope: { type: "chat", chat_id: chat_id })
       rescue TelegramAPI::Error => error
         warn "command menu sync failed: #{error.message}"

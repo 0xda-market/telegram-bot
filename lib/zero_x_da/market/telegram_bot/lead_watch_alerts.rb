@@ -2,12 +2,14 @@
 # © 2026 aiaiaiai · aiaiaiai.org
 
 require "bigdecimal"
+require "digest"
+
 require_relative "namespace"
 require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
-    ACTIONS = %w[s u d r c n].freeze
+    ACTIONS = %w[s u d r c y b n].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     SUGGESTIONS = 3
@@ -37,6 +39,12 @@ module ZeroXDA::Market::TelegramBot
         list_removed: "🔕 Ви відписалися від %<label>s.",
         list_cleared: "🔕 Усі підписки видалено. /watch_list покаже найкращих трейдерів.",
         unsubscribe_all: "Відписатися від усіх",
+        list_changed: "ℹ️ Список підписок змінився з часу цього повідомлення. Перевірте його й повторіть.",
+        list_partial: "⚠️ Не всі підписки вдалося видалити. Нижче актуальний список.",
+        list_cleared_unknown: "⚠️ Підписки могли видалитися лише частково, а актуальний список зараз недоступний. Відкрийте /watch_list за хвилину.",
+        confirm_all: "Відписатися від усіх %<count>d трейдерів?",
+        confirm_yes: "Так, відписатися від усіх",
+        confirm_no: "Скасувати",
         subscribe: "Підписатися", unsubscribe: "Відписатися", following: "Ви слідкуєте", open_app: "Відкрити в Mini App",
         done_subscribed: "Підписано", done_unsubscribed: "Відписано",
         brokers_only: "Стеження за трейдерами доступне брокерам.",
@@ -64,6 +72,12 @@ module ZeroXDA::Market::TelegramBot
         list_removed: "🔕 You no longer follow %<label>s.",
         list_cleared: "🔕 All subscriptions removed. /watch_list shows the best traders.",
         unsubscribe_all: "Unfollow all",
+        list_changed: "ℹ️ Your subscriptions changed since this message. Check them and try again.",
+        list_partial: "⚠️ Not every subscription could be removed. The current list is below.",
+        list_cleared_unknown: "⚠️ Subscriptions may be removed only in part and the current list is unavailable. Open /watch_list in a minute.",
+        confirm_all: "Unfollow all %<count>d traders?",
+        confirm_yes: "Yes, unfollow all",
+        confirm_no: "Cancel",
         subscribe: "Follow", unsubscribe: "Unfollow", following: "Following", open_app: "Open Mini App",
         done_subscribed: "Following", done_unsubscribed: "Unfollowed",
         brokers_only: "Following traders is available to brokers.",
@@ -152,10 +166,19 @@ module ZeroXDA::Market::TelegramBot
         @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
         edit(callback, *list_view(locale, subscriptions(owner)))
         answer(callback, text(locale, :done_subscribed))
+      when "b"
+        edit(callback, *list_view(locale, subscriptions(owner)))
+        answer(callback, nil)
       when "c"
-        subscriptions(owner).each { |code, _label| @lab.watch_unsubscribe(owner: owner, unique_code: code) }
-        edit(callback, text(locale, :list_cleared), nil)
-        answer(callback, text(locale, :done_unsubscribed))
+        current = subscriptions(owner)
+        if current.empty? || revision(current) != unique_code
+          edit(callback, *list_view(locale, current, notice: :list_changed))
+        else
+          edit(callback, *confirm_view(locale, current))
+        end
+        answer(callback, nil)
+      when "y"
+        clear_all(callback, locale, owner, unique_code)
       when "s"
         label = label_for(owner, unique_code)
         @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
@@ -194,18 +217,19 @@ module ZeroXDA::Market::TelegramBot
     # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
     # best takes its place; with the limit nearly reached only the free places are offered.
     # A trader just unfollowed is offered first so the press can be undone.
-    def list_view(locale, followed, removed: nil)
+    def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
       lines = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       lines << format(text(locale, :list_removed), label: removed.last) if removed
+      lines << text(locale, notice) if notice
       lines << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
       rows = followed.map { |code, label| [button("✅ #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
       unless picks.empty?
         rows << [{ text: text(locale, :list_divider), callback_data: "wn" }]
         rows += picks.map { |code, label, ratio| [button(suggestion_label(code, label, ratio, removed), "wr", code)] }
       end
-      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc" }] if followed.size > 1
+      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
       [lines.join("\n"), rows.empty? ? nil : keyboard(rows)]
     end
 
@@ -240,6 +264,47 @@ module ZeroXDA::Market::TelegramBot
       picks.first(slots)
     rescue TradingLabAPI::Error
       picks || []
+    end
+
+    # Names the list a bulk action was drawn from, so an older message cannot act on a newer list.
+    def revision(followed)
+      Digest::SHA256.hexdigest(followed.map(&:first).sort.join(","))[0, 16]
+    end
+
+    def confirm_view(locale, followed)
+      lines = [format(text(locale, :confirm_all), count: followed.size)] + followed.map { |_code, label| "• #{label}" }
+      rows = [[{ text: text(locale, :confirm_yes), callback_data: "wy:#{revision(followed)}" }],
+              [{ text: text(locale, :confirm_no), callback_data: "wb" }]]
+      [lines.join("\n"), keyboard(rows)]
+    end
+
+    # Trading Lab removes one subscription per call, so a failure part-way leaves some removed. What
+    # is left is always read again and shown, and a list that cannot be read is said to be unknown.
+    def clear_all(callback, locale, owner, expected_revision)
+      current = subscriptions(owner)
+      unless revision(current) == expected_revision
+        edit(callback, *list_view(locale, current, notice: :list_changed))
+        return answer(callback, nil)
+      end
+
+      failed = false
+      begin
+        current.each { |code, _label| @lab.watch_unsubscribe(owner: owner, unique_code: code) }
+      rescue TradingLabAPI::Error
+        failed = true
+      end
+      begin
+        remaining = subscriptions(owner)
+      rescue TradingLabAPI::Error
+        edit(callback, text(locale, :list_cleared_unknown), nil)
+        return answer(callback, text(locale, :unavailable))
+      end
+      if remaining.empty?
+        edit(callback, text(locale, :list_cleared), nil)
+      else
+        edit(callback, *list_view(locale, remaining, notice: failed ? :list_partial : nil))
+      end
+      answer(callback, text(locale, failed ? :unavailable : :done_unsubscribed))
     end
 
     def broker?(user)
