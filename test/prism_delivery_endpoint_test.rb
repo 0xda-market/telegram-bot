@@ -1,0 +1,92 @@
+# frozen_string_literal: true
+
+require_relative "test_helper"
+require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
+
+class PrismDeliveryEndpointTest < Minitest::Test
+  Bot = ZeroXDA::Market::TelegramBot
+  SECRET = "prism-delivery-secret"
+  KEY = "a" * 64
+
+  class FakeTelegram
+    attr_reader :sent
+    attr_accessor :failure
+
+    def initialize
+      @sent = []
+    end
+
+    def send_message(chat_id:, text:)
+      raise Bot::TelegramAPI::Error, @failure if @failure
+
+      @sent << [chat_id, text]
+      { "message_id" => 700 + @sent.size }
+    end
+  end
+
+  def setup
+    @telegram = FakeTelegram.new
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    @client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil))
+  end
+
+  def deliver(body = {}, secret: SECRET, type: "application/json")
+    document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "Trading Lab · Паперове спостереження", "idempotency_key" => KEY }.merge(body)
+    @client.post("/api/v1/delivery", "CONTENT_TYPE" => type, "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => secret,
+                                     input: JSON.generate(document.merge(body)))
+  end
+
+  def json(response) = JSON.parse(response.body)
+
+  def test_sends_the_rendered_text_and_answers_with_the_message_id
+    response = deliver
+    assert_equal 200, response.status
+    assert_equal({ "status" => "ok", "delivery" => { "idempotency_key" => KEY, "provider_message_id" => 701 } }, json(response))
+    assert_equal [[42, "Trading Lab · Паперове спостереження"]], @telegram.sent
+  end
+
+  def test_a_retry_with_the_same_key_does_not_send_twice
+    deliver
+    second = deliver
+    assert_equal 701, json(second).dig("delivery", "provider_message_id")
+    assert_equal 1, @telegram.sent.size
+    deliver({ "idempotency_key" => "b" * 64 })
+    assert_equal 2, @telegram.sent.size
+  end
+
+  def test_refuses_a_wrong_secret_and_other_routes_pass_through
+    assert_equal 401, deliver(secret: "nope").status
+    assert_equal 401, deliver(secret: "").status
+    assert_empty @telegram.sent
+    assert_equal "inner", @client.get("/health").body
+    assert_equal 405, @client.get("/api/v1/delivery").status
+  end
+
+  def test_only_plain_private_messages_are_accepted
+    [{ "chat_id" => -100123 }, { "chat_id" => "42" }, { "message_thread_id" => 7 }, { "text" => " " },
+     { "text" => "x" * 4097 }, { "idempotency_key" => "short" }, { "edit_message_id" => 5 }, { "pin" => true }].each do |change|
+      response = deliver(change)
+      assert_equal 400, response.status, change.inspect
+      assert_equal "bot.delivery.invalid_request", json(response).dig("error", "code")
+    end
+    assert_equal 415, deliver(type: "text/plain").status
+    assert_empty @telegram.sent
+  end
+
+  def test_maps_telegram_failures_to_what_hub_can_act_on
+    @telegram.failure = "Too Many Requests: retry after 7"
+    limited = deliver
+    assert_equal 429, limited.status
+    assert_equal 7, json(limited).dig("error", "retry_after_seconds")
+
+    @telegram.failure = "Forbidden: bot was blocked by the user"
+    assert_equal ["bot.telegram.recipient_unavailable", 400], [json(deliver).dig("error", "code"), deliver.status]
+
+    @telegram.failure = "Telegram API request failed: execution expired"
+    assert_equal 502, deliver.status
+
+    @telegram.failure = nil
+    assert_equal 200, deliver.status, "a failed attempt is not remembered as sent"
+    assert_equal 1, @telegram.sent.size
+  end
+end
