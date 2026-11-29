@@ -31,6 +31,7 @@ require_relative "lib/zero_x_da/market/telegram_bot/broker_order_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_notifier"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_lead_watch"
+require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 
 bot_token = ENV.fetch("TELEGRAM_BOT_TOKEN")
 public_url = ENV.fetch("PUBLIC_URL").delete_suffix("/")
@@ -151,7 +152,7 @@ mini_app = ZeroXDA::Market::TelegramBot::RuntimeEventMiniApp.new(
 
 use Rack::CommonLogger, $stdout
 
-run ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
+bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
   bot: bot,
   webhook_secret: ENV.fetch("TELEGRAM_WEBHOOK_SECRET"),
   telegram_username: telegram_username,
@@ -159,3 +160,13 @@ run ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
   update_observer: recipient_picker,
   payment_handler: payments
 )
+# Prism Hub hands Trader Watch messages to this bot (POST /api/v1/delivery). Without the shared
+# secret the route does not exist.
+prism_delivery_secret = ENV["PRISM_MARKET_BOT_DELIVERY_SECRET"].to_s
+unless prism_delivery_secret.empty?
+  bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
+    app: bot_app, telegram_api: telegram_api, secret: prism_delivery_secret
+  )
+end
+
+run bot_app

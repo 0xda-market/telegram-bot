@@ -1,0 +1,115 @@
+# frozen_string_literal: true
+# © 2026 aiaiaiai · aiaiaiai.org
+
+require_relative "namespace"
+
+require "json"
+require "rack"
+require_relative "telegram_api"
+
+module ZeroXDA::Market::TelegramBot
+  # The Market bot's side of Prism Hub's bot delivery contract (HttpBotDeliveryGateway):
+  # `POST /api/v1/delivery` with `x-prism-bot-delivery-secret`. Hub has already verified the
+  # private binding and Prism Porter rendered the text; this endpoint only sends it to the chat
+  # and answers with Telegram's message id. Only plain private-chat messages are accepted:
+  # Trader Watch never edits, deletes, pins or posts into a group thread.
+  #
+  # A retry with the same idempotency key returns the first message id instead of sending
+  # again. The record is kept in memory (one Puma process), so a restart in the middle of a
+  # retry can still deliver twice: at least once, never silently lost.
+  class PrismDeliveryEndpoint
+    PATH = "/api/v1/delivery"
+    MAX_BODY_BYTES = 16 * 1024
+    MAX_TEXT_CHARS = 4096
+    MAX_REMEMBERED = 10_000
+    KEYS = %w[chat_id idempotency_key message_thread_id text].freeze
+    IDEMPOTENCY_KEY = /\A[0-9a-f]{64}\z/
+    JSON_HEADERS = {
+      "content-type" => "application/json; charset=utf-8",
+      "cache-control" => "no-store"
+    }.freeze
+    # Telegram's answers that no retry will change: the person blocked the bot or the chat is gone.
+    TERMINAL = /bot was blocked|user is deactivated|chat not found|bot can't initiate|PEER_ID_INVALID/i
+
+    Rejected = Class.new(StandardError)
+
+    def initialize(app:, telegram_api:, secret:, logger: $stdout)
+      raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
+
+      @app = app
+      @telegram = telegram_api
+      @secret = secret.to_s
+      @logger = logger
+      @sent = {}
+      @lock = Mutex.new
+    end
+
+    def call(environment)
+      request = Rack::Request.new(environment)
+      return @app.call(environment) unless request.path_info == PATH
+      return error(405, "bot.delivery.method_not_allowed") unless request.post?
+      return error(401, "bot.delivery.unauthorized") unless authorized?(request)
+      return error(415, "bot.delivery.unsupported_media_type") unless request.media_type == "application/json"
+
+      body = request.body.read(MAX_BODY_BYTES + 1).to_s
+      return error(413, "bot.delivery.payload_too_large") if body.bytesize > MAX_BODY_BYTES
+
+      chat_id, text, key = parse(body)
+      message_id = deliver(chat_id, text, key)
+      [200, JSON_HEADERS, [JSON.generate("status" => "ok", "delivery" => { "idempotency_key" => key, "provider_message_id" => message_id })]]
+    rescue JSON::ParserError, Rejected
+      error(400, "bot.delivery.invalid_request")
+    rescue TelegramAPI::Error => failure
+      telegram_failure(failure)
+    end
+
+    private
+
+    def parse(body)
+      document = JSON.parse(body)
+      raise Rejected unless document.is_a?(Hash) && document.keys.sort == KEYS
+
+      chat_id = document["chat_id"]
+      text = document["text"]
+      key = document["idempotency_key"]
+      raise Rejected unless chat_id.is_a?(Integer) && chat_id.positive? && document["message_thread_id"].nil?
+      raise Rejected unless text.is_a?(String) && !text.strip.empty? && text.length <= MAX_TEXT_CHARS
+      raise Rejected unless key.is_a?(String) && IDEMPOTENCY_KEY.match?(key)
+
+      [chat_id, text, key]
+    end
+
+    # One delivery at a time, so two retries of one key never both send.
+    def deliver(chat_id, text, key)
+      @lock.synchronize do
+        known = @sent[key]
+        return known if known
+
+        message = @telegram.send_message(chat_id: chat_id, text: text)
+        message_id = message.fetch("message_id")
+        @sent.shift while @sent.size >= MAX_REMEMBERED
+        @sent[key] = message_id
+      end
+    end
+
+    def telegram_failure(failure)
+      message = failure.message.to_s
+      if (seconds = message[/retry after (\d+)/i, 1])
+        return [429, JSON_HEADERS, [JSON.generate("status" => "error", "error" => { "code" => "bot.telegram.rate_limited", "retry_after_seconds" => Integer(seconds, 10) })]]
+      end
+      return error(400, "bot.telegram.recipient_unavailable") if TERMINAL.match?(message)
+
+      @logger&.puts("prism delivery: Telegram failed: #{message}")
+      error(502, "bot.telegram.unavailable")
+    end
+
+    def authorized?(request)
+      provided = request.get_header("HTTP_X_PRISM_BOT_DELIVERY_SECRET").to_s
+      Rack::Utils.secure_compare(provided, @secret)
+    end
+
+    def error(status, code)
+      [status, JSON_HEADERS, [JSON.generate("status" => "error", "error" => { "code" => code })]]
+    end
+  end
+end
