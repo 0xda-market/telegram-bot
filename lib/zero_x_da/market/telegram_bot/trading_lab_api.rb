@@ -151,23 +151,6 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Fresh notifications not yet acknowledged, oldest first.
-    def watch_notifications(limit: 100)
-      raise ArgumentError, "limit must be 1..100" unless limit.is_a?(Integer) && (1..100).cover?(limit)
-      uri = endpoint("/v1/watch/notifications")
-      uri.query = URI.encode_www_form(limit: limit)
-      perform(uri, Net::HTTP::Get.new(uri.request_uri), "watch notifications").fetch("notifications")
-    end
-
-    def watch_acknowledge(acks)
-      raise ArgumentError, "acks must be 1..100" unless acks.is_a?(Array) && (1..100).cover?(acks.size)
-      uri = endpoint("/v1/watch/notifications/acks")
-      request = Net::HTTP::Post.new(uri.request_uri)
-      request["content-type"] = "application/json"
-      request.body = JSON.generate(acks: acks)
-      perform(uri, request, "watch acknowledge").fetch("recorded")
-    end
-
-    # The trader's 90-day record (Trading Lab reads OKX's public pnl and stats).
     def trader_summary(unique_code)
       uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/summary")
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader summary", read_timeout: 12, named_errors: WATCH_ERRORS)

@@ -92,7 +92,7 @@ raise "TRADING_LAB_ORIGIN and TRADING_LAB_TOKEN must both be present" if lab_ori
 trading_lab_api = unless lab_origin.empty?
                     ZeroXDA::Market::TelegramBot::TradingLabAPI.new(origin: lab_origin, token: lab_token)
                   end
-# Alerts about followed lead traders, with Follow/Unfollow buttons; only with a Trading Lab.
+# Trader Watch subscription controls for the Market bot.
 lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
                  trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
@@ -148,9 +148,6 @@ mini_app = ZeroXDA::Market::TelegramBot::RuntimeEventMiniApp.new(
   notifier: runtime_event_notifier,
   environment: deploy_environment
 )
-
-# One Puma process (config/puma.rb: workers 0), so exactly one poller delivers alerts.
-lead_watch&.start
 
 use Rack::CommonLogger, $stdout
 

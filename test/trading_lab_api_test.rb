@@ -232,22 +232,12 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "  ") }
   end
 
-  def test_watch_notifications_acknowledgements_and_summary
-    with_lab(200, JSON.generate(status: "ok", data: { notifications: [{ id: "1", kind: "opened" }] })) do |client, seen|
-      assert_equal [{ "id" => "1", "kind" => "opened" }], client.watch_notifications(limit: 50)
-      assert_equal "GET /v1/watch/notifications?limit=50 HTTP/1.1", seen.first
-    end
-    with_lab(200, JSON.generate(status: "ok", data: { recorded: 1 })) do |client, seen|
-      assert_equal 1, client.watch_acknowledge([{ "id" => 1, "outcome" => "sent" }])
-      assert_equal "POST /v1/watch/notifications/acks HTTP/1.1", seen.first
-    end
+  def test_trader_summary
     with_lab(200, JSON.generate(status: "ok", data: { pnl_ratio_90d: "5.6511" })) do |client, seen|
       assert_equal "5.6511", client.trader_summary("FE701D3CB0AC0E8F")["pnl_ratio_90d"]
       assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/summary HTTP/1.1", seen.first
     end
     client = build("http://market-trading-lab:1927")
-    assert_raises(ArgumentError) { client.watch_notifications(limit: 0) }
-    assert_raises(ArgumentError) { client.watch_acknowledge([]) }
     assert_raises(ArgumentError) { client.trader_summary("../x") }
   end
 

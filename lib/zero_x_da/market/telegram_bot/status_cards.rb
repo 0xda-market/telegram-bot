@@ -9,7 +9,7 @@ module ZeroXDA::Market::TelegramBot
       ACCOUNT_CALLBACK = "s:a"
       SERVERS_CALLBACK = "s:s"
       # Lead trader alert buttons (see BotLeadWatch): ws follow, wu unfollow, wk keep, wh hide.
-      LEAD_WATCH_CALLBACK = /\Aw([sukh]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
+      LEAD_WATCH_CALLBACK = /\Aw([su]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
 
       private
 
