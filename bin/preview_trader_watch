@@ -1,0 +1,15 @@
+#!/usr/bin/env ruby
+# © 2026 aiaiaiai · aiaiaiai.org
+# frozen_string_literal: true
+
+require_relative "../lib/zero_x_da/market/telegram_bot/trader_watch_preview"
+
+lab = ZeroXDA::Market::TelegramBot::TradingLabAPI.new(
+  origin: ENV.fetch("TRADING_LAB_ORIGIN"), token: ENV.fetch("TRADING_LAB_TOKEN")
+)
+hub = ZeroXDA::Market::TelegramBot::TraderWatchPreview.new(
+  hub_base_url: ENV.fetch("PRISM_HUB_BASE_URL"), token: ENV.fetch("PRISM_MARKET_HUB_TOKEN")
+)
+rows = lab.prism_watch_openings
+rows.each { |row| hub.render(row) }
+puts JSON.generate(rendered: rows.size)
