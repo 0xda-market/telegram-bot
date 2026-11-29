@@ -1,0 +1,123 @@
+# frozen_string_literal: true
+# © 2026 aiaiaiai · aiaiaiai.org
+
+require_relative "namespace"
+
+require "json"
+require "net/http"
+require "openssl"
+require "timeout"
+require "uri"
+
+module ZeroXDA::Market::TelegramBot
+  # What the Market bot asks of Prism Hub on behalf of one broker: a Hub identity and personal
+  # workspace, the bot's own instance there, a private chat bound to Trader Watch, and the delivery
+  # of one rendered opening to that chat. Authenticates with the bot's own Hub credential.
+  #
+  # Failures are told apart by what the caller should do about them:
+  # - Unauthorized: this bot's credential is not accepted. Nothing can be delivered; fix it.
+  # - Denied: Hub refuses this person or destination (no binding, not a member). Set it up again.
+  # - Rejected: the request itself will never succeed as sent (an opening that expired).
+  # - Unavailable: Hub or the network is down for now. Try again later.
+  class PrismHubClient
+    Error = Class.new(StandardError)
+    Unauthorized = Class.new(Error)
+    Denied = Class.new(Error)
+    Rejected = Class.new(Error)
+    Unavailable = Class.new(Error)
+
+    PROVIDER = "telegram"
+    PROVIDER_SCOPE = "global"
+    CHANNEL = "market.trader-watch"
+
+    def initialize(base_url:, token:, transport: PrismHubClient.method(:post))
+      base = URI.parse(base_url.to_s)
+      unless base.is_a?(URI::HTTPS) && base.hostname && !base.userinfo && !base.query && !base.fragment
+        raise ArgumentError, "a trusted HTTPS Hub base URL is required"
+      end
+      raise ArgumentError, "Market Hub credential required" if token.to_s.strip.empty?
+
+      @base = base
+      @token = token.to_s
+      @transport = transport
+    end
+
+    # The person's personal workspace, created on first use (Hub's actors:onboard).
+    def onboard(telegram_user_id:)
+      call("/api/v1/actors/onboard", subject(telegram_user_id)).dig("actor", "workspace_id").tap do |workspace|
+        raise Unavailable, "Hub returned no workspace" unless workspace.is_a?(String) && !workspace.empty?
+      end
+    end
+
+    # Makes sure this bot has its own instance in the person's workspace, which binding needs.
+    def ensure_bot_instance(telegram_user_id:)
+      call("/api/v1/bot-instances/personal/status", subject(telegram_user_id))
+      true
+    end
+
+    # Points the Trader Watch channel of the person's workspace at their private chat.
+    def bind_private_chat(workspace_id:, telegram_user_id:, chat_id:)
+      raise ArgumentError, "a private chat id is positive" unless chat_id.is_a?(Integer) && chat_id.positive?
+
+      call("/api/v1/telegram/surfaces/bind",
+           subject(telegram_user_id).merge("workspace_id" => workspace_id, "logical_channel" => CHANNEL, "chat_id" => chat_id))
+      true
+    end
+
+    # Hands one validated opening (see TraderWatchPreview.opening) to Hub for the bound chat.
+    def deliver_opening(workspace_id:, opening:)
+      artifact_id = opening.dig("artifact", "artifact_id")
+      receipt = call("/api/v1/trader-watch/private-delivery", opening.merge("workspace_id" => workspace_id))
+      raise Unavailable, "Hub receipt mismatch" unless receipt == { "status" => "sent", "artifact_id" => artifact_id }
+
+      true
+    end
+
+    def self.post(uri, token, body)
+      request = Net::HTTP::Post.new(uri.request_uri)
+      request["authorization"] = "Bearer #{token}"
+      request["content-type"] = "application/json"
+      request["accept"] = "application/json"
+      request.body = body
+      response = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true, open_timeout: 3, read_timeout: 15) { |http| http.request(request) }
+      [response.code.to_i, response.body.to_s]
+    end
+
+    private
+
+    def subject(telegram_user_id)
+      { "provider" => PROVIDER, "provider_scope" => PROVIDER_SCOPE, "subject_id" => telegram_user_id.to_s }
+    end
+
+    def call(path, body)
+      uri = @base.dup.tap { |address| address.path = "#{@base.path.delete_suffix("/")}#{path}" }
+      status, raw = @transport.call(uri, @token, JSON.generate(body))
+      case status
+      when 200 then parse(raw)
+      when 401 then raise Unauthorized, "Hub does not accept the Market credential"
+      when 403 then raise Denied, "Hub refused the request (#{error_code(raw)})"
+      when 400, 404, 409, 413, 415, 422 then raise Rejected, "Hub rejected the request (#{error_code(raw)})"
+      else raise Unavailable, "Hub answered #{status}"
+      end
+    rescue IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError => error
+      raise Unavailable, "Hub is unreachable (#{error.class})"
+    end
+
+    def parse(raw)
+      document = JSON.parse(raw)
+      raise Unavailable, "Hub returned an unreadable answer" unless document.is_a?(Hash)
+
+      document
+    rescue JSON::ParserError
+      raise Unavailable, "Hub returned an unreadable answer"
+    end
+
+    # Hub's stable error code, never its free text.
+    def error_code(raw)
+      code = JSON.parse(raw).dig("error", "code")
+      code.is_a?(String) && code.match?(/\Ahub\.[a-z0-9_.]{1,80}\z/) ? code : "no code"
+    rescue JSON::ParserError, NoMethodError
+      "no code"
+    end
+  end
+end

@@ -46,3 +46,29 @@ exist. Publication fails if the secret is missing, like every other production s
 - Telegram's rate limit is answered with 429 and `retry_after_seconds`. A blocked bot or a
   missing chat gets 400 `bot.telegram.recipient_unavailable`, which Hub treats as final. Any
   other Telegram failure gets 502, which Hub retries.
+
+## Delivery of openings (the relay)
+
+`PrismOpeningRelay` carries a fresh opening of a followed trader from Trading Lab to the brokers who
+follow that trader. It runs only when Trading Lab and Hub are both configured (`TRADING_LAB_ORIGIN`,
+`TRADING_LAB_TOKEN`, `PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), as one poller every 15 s.
+
+1. It reads pending openings from Trading Lab's Prism feed (`GET /v1/watch/prism-notifications`). Each
+   belongs to an opaque owner reference.
+2. It finds which active broker or admin that reference is (the same HMAC the subscription uses), who
+   must have a private Telegram chat. Trading Lab never learns who it is; Hub never learns the reference.
+3. At the broker's first delivery it sets them up in Hub, once and idempotently: a Hub identity and
+   personal workspace (`/api/v1/actors/onboard`), the bot's instance there, and the broker's private chat
+   bound to the `market.trader-watch` channel. This is the first time a broker exists in Hub, and it
+   happens only because they follow a trader and are a broker. It is remembered until Hub refuses it.
+4. It sends the opening, rebuilt to its public fields only, to `POST /api/v1/trader-watch/private-delivery`.
+   Hub renders it with Prism Porter and sends it to the chat through this bot's `/api/v1/delivery`.
+5. It acknowledges to Trading Lab (`POST /v1/watch/prism-notifications/acks`): `sent` once Hub accepted it,
+   `undeliverable` when it can never be delivered (the owner is not a broker with a private chat, the
+   opening is invalid or expired, Hub refuses the destination twice). If Hub or Market cannot be used,
+   nothing is acknowledged and the opening stays pending until Trading Lab's 15-minute window closes. After
+   a failure the poller backs off up to 5 minutes. A credential Hub does not accept leaves everything pending.
+
+Delivery is at least once. Nothing here places or copies an order. `loss_streak` and `suggestion`
+notifications use the other feed and are not carried by this relay.
+

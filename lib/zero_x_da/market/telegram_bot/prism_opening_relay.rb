@@ -1,0 +1,137 @@
+# frozen_string_literal: true
+# © 2026 aiaiaiai · aiaiaiai.org
+
+require_relative "namespace"
+require_relative "trading_lab_api"
+require_relative "trader_watch_preview"
+require_relative "prism_hub_client"
+require_relative "lead_watch_alerts"
+
+module ZeroXDA::Market::TelegramBot
+  # Carries fresh lead-trader openings from Trading Lab to the brokers who follow the trader.
+  #
+  #   Trading Lab (pending openings, owned by an opaque reference)
+  #     -> this relay finds which broker the reference is
+  #     -> Prism Hub (renders it with Prism Porter and sends it to the broker's private chat)
+  #     -> acknowledgement back to Trading Lab.
+  #
+  # Trading Lab never learns who a broker is and Hub never learns the owner reference. Nothing here
+  # places or copies an order: a message states what the trader did and the broker decides.
+  #
+  # One poller (the bot runs one process). Delivery is at least once, like the feed it reads:
+  # an opening is acknowledged only after Hub accepted it, or when it can never be delivered. One
+  # that could not be tried (Hub down) stays pending until Trading Lab's delivery window closes.
+  class PrismOpeningRelay
+    POLL_SECONDS = 15
+    BATCH = 20
+    BROKERS_TTL_SECONDS = 60
+    MAX_BACKOFF_SECONDS = 300
+    ROLES = LeadWatchAlerts::ROLES
+
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+      @lab = trading_lab_api
+      @market = market_api
+      @hub = hub
+      @logger = logger
+      @clock = clock
+      @brokers = nil
+      @brokers_read_at = nil
+      @workspaces = {}
+    end
+
+    # Hands one pass of pending openings to Hub. Returns how many were settled (sent or refused for
+    # good). Raises when Hub or Market cannot be used right now, after acknowledging what was settled.
+    def deliver_pending
+      rows = @lab.prism_watch_openings(limit: BATCH)
+      return 0 if rows.empty?
+
+      brokers = brokers_by_owner
+      acks = []
+      failure = nil
+      rows.each do |row|
+        acks << { "id" => row.fetch("notification_id"), "outcome" => settle(row, brokers) }
+      rescue PrismHubClient::Unavailable, PrismHubClient::Unauthorized => error
+        failure = error
+        break
+      end
+      @lab.prism_watch_acknowledge(acks) unless acks.empty?
+      raise failure if failure
+
+      acks.size
+    end
+
+    # One poller. After a failure the pause doubles up to five minutes, so a Hub or Trading Lab that
+    # is down (or not yet upgraded) is not hammered; the first success returns to the normal pace.
+    def start(interval: POLL_SECONDS, sleeper: ->(seconds) { sleep(seconds) })
+      Thread.new do
+        pause = interval
+        loop do
+          begin
+            deliver_pending
+            pause = interval
+          rescue StandardError => error
+            @logger&.puts("prism opening relay: #{error.class}: #{error.message}")
+            pause = [pause * 2, MAX_BACKOFF_SECONDS].min
+          end
+          sleeper.call(pause)
+        end
+      end.tap { |thread| thread.report_on_exception = false }
+    end
+
+    private
+
+    # "sent" or "undeliverable". Raises Unavailable / Unauthorized when nothing can be said yet.
+    def settle(row, brokers)
+      broker = brokers[row.fetch("owner_ref")]
+      return "undeliverable" unless broker
+
+      opening = TraderWatchPreview.opening(row)
+      attempts = 0
+      begin
+        workspace = workspace_for(broker)
+        @hub.deliver_opening(workspace_id: workspace, opening: opening)
+        "sent"
+      rescue PrismHubClient::Denied
+        # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
+        @workspaces.delete(broker.fetch(:user_id))
+        attempts += 1
+        retry if attempts < 2
+        "undeliverable"
+      end
+    rescue PrismHubClient::Rejected, ArgumentError, KeyError
+      "undeliverable"
+    end
+
+    # A person who has never been delivered to is onboarded and bound to their private chat now; the
+    # steps are idempotent, and what worked is remembered until Hub refuses it.
+    def workspace_for(broker)
+      @workspaces[broker.fetch(:user_id)] ||= begin
+        telegram_user_id = broker.fetch(:telegram_user_id)
+        workspace = @hub.onboard(telegram_user_id: telegram_user_id)
+        @hub.ensure_bot_instance(telegram_user_id: telegram_user_id)
+        @hub.bind_private_chat(workspace_id: workspace, telegram_user_id: telegram_user_id, chat_id: telegram_user_id)
+        workspace
+      end
+    end
+
+    # owner reference => the active broker or admin it stands for, with a private chat.
+    def brokers_by_owner
+      now = @clock.call
+      return @brokers if @brokers && now - @brokers_read_at < BROKERS_TTL_SECONDS
+
+      @brokers = @market.active_users.each_with_object({}) do |user, found|
+        attributes = user.fetch("attributes", {})
+        next unless attributes["status"] == "active" && ROLES.include?(attributes["role"])
+
+        telegram_user_id = Integer(attributes["telegram_user_id"].to_s, 10, exception: false)
+        chat_id = Integer(attributes["telegram_chat_id"].to_s, 10, exception: false)
+        # Hub reaches the person through their private chat, whose id is their Telegram id.
+        next unless telegram_user_id&.positive? && chat_id == telegram_user_id
+
+        found[@lab.watch_owner_reference(user.fetch("id"))] = { user_id: user.fetch("id"), telegram_user_id: telegram_user_id }
+      end
+      @brokers_read_at = now
+      @brokers
+    end
+  end
+end

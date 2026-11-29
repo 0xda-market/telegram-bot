@@ -34,6 +34,8 @@ require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_lead_watch"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_registration"
+require_relative "lib/zero_x_da/market/telegram_bot/prism_hub_client"
+require_relative "lib/zero_x_da/market/telegram_bot/prism_opening_relay"
 
 bot_token = ENV.fetch("TELEGRAM_BOT_TOKEN")
 public_url = ENV.fetch("PUBLIC_URL").delete_suffix("/")
@@ -175,6 +177,14 @@ unless hub_base_url.empty? || hub_token.empty?
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
     hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret
   ).start
+  # Carries fresh openings of the traders brokers follow from Trading Lab to Prism Hub, which sends
+  # them to each broker's private chat. It needs Trading Lab as well as Hub.
+  if trading_lab_api
+    ZeroXDA::Market::TelegramBot::PrismOpeningRelay.new(
+      trading_lab_api: trading_lab_api, market_api: market_api,
+      hub: ZeroXDA::Market::TelegramBot::PrismHubClient.new(base_url: hub_base_url, token: hub_token)
+    ).start
+  end
 end
 
 run bot_app

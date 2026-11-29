@@ -20,7 +20,9 @@ module ZeroXDA::Market::TelegramBot
       @token = token
     end
 
-    def render(row)
+    # What one pending opening is allowed to carry across the Market boundary: validated, and rebuilt
+    # at both levels so future private feed metadata (the owner reference, extra fields) cannot leave.
+    def self.opening(row)
       artifact = row.fetch("artifact")
       id = artifact.fetch("artifact_id")
       payload = artifact.fetch("payload")
@@ -31,13 +33,17 @@ module ZeroXDA::Market::TelegramBot
         raise ArgumentError, "invalid Trading Lab opening"
       end
 
-      # Rebuild both levels so future private feed metadata cannot cross the Market boundary.
+      { "expires_at" => row.fetch("expires_at"),
+        "artifact" => { "artifact_id" => id, "artifact_kind" => "trading.lead-opening", "payload" => payload.slice(*FIELDS) } }
+    end
+
+    def render(row)
+      opening = self.class.opening(row)
+      id = opening.dig("artifact", "artifact_id")
       request = Net::HTTP::Post.new(@endpoint.request_uri)
       request["authorization"] = "Bearer #{@token}"
       request["content-type"] = "application/json"
-      request.body = JSON.generate(expires_at: row.fetch("expires_at"), artifact: {
-        artifact_id: id, artifact_kind: "trading.lead-opening", payload: payload.slice(*FIELDS)
-      })
+      request.body = JSON.generate(opening)
       response = Net::HTTP.start(@endpoint.hostname, @endpoint.port, use_ssl: true, open_timeout: 3, read_timeout: 15) do |http|
         http.request(request)
       end

@@ -207,6 +207,16 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.watch_owner_reference("") }
   end
 
+  def test_the_opening_acknowledgement_posts_the_outcomes_to_the_prism_feed
+    with_lab(200, JSON.generate(status: "ok", data: { recorded: 2 })) do |client, seen|
+      assert_equal 2, client.prism_watch_acknowledge([{ "id" => 1, "outcome" => "sent" }, { "id" => 2, "outcome" => "undeliverable" }])
+      assert_equal "POST /v1/watch/prism-notifications/acks HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    assert_raises(ArgumentError) { client.prism_watch_acknowledge([]) }
+    assert_raises(ArgumentError) { client.prism_watch_acknowledge((1..101).map { |id| { "id" => id, "outcome" => "sent" } }) }
+  end
+
   def test_watch_subscribe_sends_owner_code_and_label_and_keeps_named_errors
     owner = "a" * 64
     with_lab(200, JSON.generate(status: "ok", data: { unique_code: "FE701D3CB0AC0E8F", hidden_positions: 0 })) do |client, seen|
