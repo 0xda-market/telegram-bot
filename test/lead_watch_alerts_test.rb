@@ -10,7 +10,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   class FakeLab
     attr_reader :calls
-    attr_accessor :failure, :summary_failure
+    attr_accessor :failure, :summary_failure, :followed
 
     def initialize
       @calls = []
@@ -30,7 +30,9 @@ class LeadWatchAlertsTest < Minitest::Test
       { "removed" => true }
     end
 
-    def watch_subscriptions(owner:) = { "subscriptions" => [{ "unique_code" => CODE, "label" => "Kelcrypto (mine)" }] }
+    def watch_subscriptions(owner:)
+      { "subscriptions" => (@followed || [CODE]).map { |code| { "unique_code" => code, "label" => "Kelcrypto (mine)" } } }
+    end
 
     def trader_summary(unique_code)
       raise @summary_failure if @summary_failure
@@ -100,6 +102,192 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal ["Підписано"], telegram.answers
   end
 
+  def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows
+    lab = FakeLab.new
+    other = "ABCDEF0123456789"
+    service, telegram = alerts(lab, [user(1)])
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }, { "unique_code" => other, "nickname" => "Other" }] } }
+    service.show_watch_menu({ "chat" => { "id" => 1, "type" => "private" }, "from" => { "id" => 1, "language_code" => "uk" } })
+
+    buttons = telegram.sent.last[:reply_markup][:inline_keyboard].flatten
+    assert_equal ["✅ Ви слідкуєте · Kelcrypto · Відписатися", "Підписатися · Other"], buttons.map { |button| button[:text] }
+    assert_equal ["wu:#{CODE}", "ws:#{other}"], buttons.map { |button| button[:callback_data] }
+  end
+
+  OTHER = "ABCDEF0123456789"
+
+  def code_of(number) = format("%016X", number)
+
+  # Subscriptions that follow what the fake does with subscribe / unsubscribe, and a ranking of
+  # traders 1..40 (best first) so the best ones not followed can be offered.
+  def tracking_lab(*codes, ranking: true)
+    lab = FakeLab.new
+    lab.followed = codes
+    lab.define_singleton_method(:watch_unsubscribe) { |owner:, unique_code:| @followed -= [unique_code]; @calls << [:unsubscribe, owner, unique_code]; {} }
+    lab.define_singleton_method(:watch_subscribe) { |owner:, unique_code:, label:| @followed += [unique_code]; @calls << [:subscribe, owner, unique_code, label]; {} }
+    if ranking
+      lab.define_singleton_method(:leaders) do |options:|
+        first = (options.fetch(:page) - 1) * 20
+        { "traders" => (1..20).map { |i| n = first + i; { "unique_code" => format("%016X", n), "nickname" => "Top#{n}", "pnl_ratio_90d" => "1.5" } } }
+      end
+    end
+    lab
+  end
+
+  def list_message(from: 1) = { "chat" => { "id" => from, "type" => "private" }, "from" => { "id" => from, "language_code" => "uk" } }
+  def data_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:callback_data] }
+  def texts_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:text] }
+
+  def test_watch_list_shows_the_subscriptions_on_top_and_the_three_best_others_below
+    service, telegram = alerts(tracking_lab(CODE, code_of(1), code_of(2)), [user(1)])
+    service.show_watch_list(list_message)
+
+    sent = telegram.sent.last
+    assert_equal "📋 Підписки: 3 з 20", sent[:text].lines.first.chomp
+    assert_equal [ "wd:#{CODE}", "wd:#{code_of(1)}", "wd:#{code_of(2)}", "wn", "wr:#{code_of(3)}", "wr:#{code_of(4)}", "wr:#{code_of(5)}", "wc:#{revision_of(CODE, code_of(1), code_of(2))}"], data_of(sent[:reply_markup])
+    assert_equal "✅ Kelcrypto (mine) · Відписатися", texts_of(sent[:reply_markup])[1]
+    assert_equal "➕ Top3 · +150%", texts_of(sent[:reply_markup])[4]
+  end
+
+  def test_following_one_of_the_best_moves_it_up_and_the_next_best_takes_its_place
+    lab = tracking_lab(code_of(1))
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wr:#{code_of(2)}"), "r", code_of(2))
+
+    assert_equal :subscribe, lab.calls.last.first
+    markup = telegram.edits.last[:reply_markup]
+    assert_equal ["wd:#{code_of(1)}", "wd:#{code_of(2)}", "wn", "wr:#{code_of(3)}", "wr:#{code_of(4)}", "wr:#{code_of(5)}", "wc:#{revision_of(code_of(1), code_of(2))}"], data_of(markup)
+    assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_only_the_free_places_are_offered_when_the_limit_is_near_and_none_at_the_limit
+    nineteen = (1..19).map { |i| code_of(i) }
+    service, telegram = alerts(tracking_lab(*nineteen), [user(1)])
+    service.show_watch_list(list_message)
+    assert_equal ["wr:#{code_of(20)}"], data_of(telegram.sent.last[:reply_markup]).grep(/\Awr:/), "one place left, one trader offered"
+
+    service, telegram = alerts(tracking_lab(*nineteen, code_of(20)), [user(1)])
+    service.show_watch_list(list_message)
+    assert_empty data_of(telegram.sent.last[:reply_markup]).grep(/\Aw[rn]/)
+    assert_includes telegram.sent.last[:text], "Досягнуто ліміту підписок"
+  end
+
+  def test_watch_list_without_subscriptions_offers_the_best_and_is_for_brokers_only
+    service, telegram = alerts(tracking_lab, [user(1), user(2, role: "client")])
+    service.show_watch_list(list_message)
+    assert_includes telegram.sent.last[:text], "Ви ще ні за ким не стежите"
+    assert_equal %w[wn wr:0000000000000001 wr:0000000000000002 wr:0000000000000003], data_of(telegram.sent.last[:reply_markup])
+    service.show_watch_list(list_message(from: 2))
+    assert_equal "Стеження за трейдерами доступне брокерам.", telegram.sent.last[:text]
+  end
+
+  def test_unfollowing_offers_that_trader_first_so_it_can_be_undone
+    lab = tracking_lab(CODE, code_of(1))
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wd:#{CODE}"), "d", CODE)
+
+    assert_equal [:unsubscribe, owner(1), CODE], lab.calls.last
+    edit = telegram.edits.last
+    assert_includes edit[:text], "🔕 Ви відписалися від Kelcrypto (mine)."
+    assert_equal ["wd:#{code_of(1)}", "wn", "wr:#{CODE}", "wr:#{code_of(2)}", "wr:#{code_of(3)}"], data_of(edit[:reply_markup])
+    assert_equal "↩️ Kelcrypto (mine)", texts_of(edit[:reply_markup])[2]
+  end
+
+  def test_the_divider_does_nothing_and_a_missing_ranking_leaves_the_list_working
+    service, telegram = alerts(tracking_lab(CODE, ranking: false), [user(1)])
+    service.handle_action(callback("wn"), "n", nil)
+    assert_equal [nil], telegram.answers
+
+    lab = tracking_lab(CODE, ranking: false)
+    lab.define_singleton_method(:leaders) { |options:| raise Bot::TradingLabAPI::Error, "down" }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    assert_equal ["wd:#{CODE}"], data_of(telegram.sent.last[:reply_markup])
+  end
+
+  def revision_of(*codes) = Digest::SHA256.hexdigest(codes.sort.join(","))[0, 16]
+
+  def test_unfollow_all_asks_first_and_only_the_confirmation_deletes
+    lab = tracking_lab(CODE, OTHER)
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    assert_includes data_of(telegram.sent.last[:reply_markup]), "wc:#{revision_of(CODE, OTHER)}"
+
+    service.handle_action(callback("wc:#{revision_of(CODE, OTHER)}"), "c", revision_of(CODE, OTHER))
+    assert_empty lab.calls.select { |call| call.first == :unsubscribe }, "asking deletes nothing"
+    assert_includes telegram.edits.last[:text], "Відписатися від усіх 2 трейдерів?"
+    assert_equal ["wy:#{revision_of(CODE, OTHER)}", "wb"], data_of(telegram.edits.last[:reply_markup])
+
+    service.handle_action(callback("wy:#{revision_of(CODE, OTHER)}"), "y", revision_of(CODE, OTHER))
+    assert_equal [CODE, OTHER], lab.calls.select { |call| call.first == :unsubscribe }.map(&:last)
+    assert_includes telegram.edits.last[:text], "Усі підписки видалено"
+    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup])
+  end
+
+  def test_an_older_list_cannot_clear_subscriptions_added_after_it_was_drawn
+    lab = tracking_lab(CODE, OTHER, code_of(7))
+    service, telegram = alerts(lab, [user(1)])
+    stale = revision_of(CODE, OTHER)
+
+    service.handle_action(callback("wc:#{stale}"), "c", stale)
+    assert_includes telegram.edits.last[:text], "Список підписок змінився"
+    assert_includes data_of(telegram.edits.last[:reply_markup]), "wd:#{code_of(7)}"
+    service.handle_action(callback("wy:#{stale}"), "y", stale)
+
+    assert_empty lab.calls.select { |call| call.first == :unsubscribe }
+    assert_equal [CODE, OTHER, code_of(7)], lab.followed
+  end
+
+  def test_a_bulk_unfollow_that_stops_half_way_shows_what_is_left
+    lab = tracking_lab(CODE, OTHER)
+    lab.define_singleton_method(:watch_unsubscribe) do |owner:, unique_code:|
+      raise Bot::TradingLabAPI::Error, "timeout" if unique_code == OTHER
+      @followed -= [unique_code]
+      {}
+    end
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wy:#{revision_of(CODE, OTHER)}"), "y", revision_of(CODE, OTHER))
+
+    edit = telegram.edits.last
+    assert_includes edit[:text], "Підписки: 1 з 20"
+    assert_includes edit[:text], "Не всі підписки вдалося видалити"
+    assert_includes data_of(edit[:reply_markup]), "wd:#{OTHER}"
+    assert_equal ["Trading Lab тимчасово недоступний. Спробуйте за хвилину."], telegram.answers
+  end
+
+  def test_when_the_list_cannot_be_read_after_a_failed_bulk_unfollow_it_says_so
+    lab = tracking_lab(CODE, OTHER)
+    reads = 0
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      raise Bot::TradingLabAPI::Error, "down" if (reads += 1) > 1
+      { "subscriptions" => [CODE, OTHER].map { |code| { "unique_code" => code, "label" => code } } }
+    end
+    lab.define_singleton_method(:watch_unsubscribe) { |owner:, unique_code:| raise Bot::TradingLabAPI::Error, "down" }
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wy:#{revision_of(CODE, OTHER)}"), "y", revision_of(CODE, OTHER))
+
+    assert_includes telegram.edits.last[:text], "могли видалитися лише частково"
+    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup])
+  end
+
+  def test_cancelling_the_confirmation_returns_to_the_list
+    service, telegram = alerts(tracking_lab(CODE, OTHER), [user(1)])
+    service.handle_action(callback("wb"), "b", nil)
+
+    assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_the_menu_says_unavailable_when_the_subscriptions_cannot_be_read
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
+    lab.define_singleton_method(:watch_subscriptions) { |owner:| raise Bot::TradingLabAPI::Error, "down" }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_menu({ "chat" => { "id" => 1, "type" => "private" }, "from" => { "id" => 1, "language_code" => "uk" } })
+
+    assert_equal "Trading Lab тимчасово недоступний. Спробуйте за хвилину.", telegram.sent.last[:text]
+    assert_nil telegram.sent.last[:reply_markup], "no Follow buttons that could be wrong about who is followed"
+  end
+
   def test_unfollow_replaces_the_message_and_offers_follow_again
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1, language: "en")])
@@ -145,6 +333,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def test_watch_command_offers_a_first_subscription_in_private
     lab = FakeLab.new
+    lab.followed = []
     lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
     service, telegram = alerts(lab, [user(1), user(2, role: "client")])
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)

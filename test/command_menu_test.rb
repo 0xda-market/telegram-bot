@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "zero_x_da/market/telegram_bot/bot_lead_watch"
 require "zero_x_da/market/telegram_bot/bot"
 require "zero_x_da/market/telegram_bot/command_menu"
 
@@ -23,13 +24,48 @@ class CommandMenuTest < Minitest::Test
     assert_equal %w[status servers users set_admin], menu.last(4).map { |item| item.fetch(:command) }
   end
 
+  def test_a_broker_gets_the_trader_watch_commands_only_where_it_is_available
+    names = ->(menu) { menu.map { |item| item.fetch(:command) } }
+    broker = { "attributes" => { "role" => "broker" } }
+    admin = { "attributes" => { "role" => "admin" } }
+    client = { "attributes" => { "role" => "client" } }
+
+    assert_equal %w[buy status ready watch watch_list], names.call(CommandMenu.for_user(broker, locale: "en_US", watch: true))
+    assert_equal %w[buy status ready], names.call(CommandMenu.for_user(broker, locale: "en_US"))
+    assert_equal %w[buy watch watch_list], names.call(CommandMenu.for_user(admin, locale: "en_US", watch: true)).first(3)
+    refute_includes names.call(CommandMenu.for_user(admin, locale: "en_US")), "watch"
+    assert_equal CommandMenu.client, CommandMenu.for_user(client, locale: "en_US", watch: true)
+  end
+
+  def test_the_bot_advertises_the_watch_commands_to_a_broker_only_with_trader_watch_configured
+    broker = { "attributes" => { "role" => "broker", "locale" => "uk_UA" } }
+    advertised = lambda do |bot_options, payments: false|
+      telegram = FakeTelegramAPI.new
+      bot = build_bot(telegram: telegram, **bot_options)
+      if payments
+        terms = Struct.new(:text) { def command_description(locale:) = "terms" }.new
+        bot.instance_variable_set(:@payments, Object.new)
+        bot.instance_variable_set(:@payment_terms, terms)
+      end
+      bot.send(:sync_commands, 9, broker)
+      telegram.command_sets.last.fetch(:commands).map { |item| item.fetch(:command) }
+    end
+
+    [false, true].each do |payments|
+      assert_includes advertised.call({ lead_watch: Object.new }, payments: payments), "watch_list"
+      refute_includes advertised.call({}, payments: payments), "watch_list", "no Trading Lab integration, no Watch commands (payments: #{payments})"
+      refute_includes advertised.call({}, payments: payments), "watch"
+    end
+  end
+
   def test_every_menu_command_is_supported_by_the_dispatcher
     menu_commands = [
       *CommandMenu.start,
       *CommandMenu.client,
-      *CommandMenu.admin
+      *CommandMenu.broker,
+      *CommandMenu.admin(watch: true)
     ].map { |item| "/#{item.fetch(:command)}" }.uniq.sort
-    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready"]).uniq.sort
+    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch", "/watch_list"]).uniq.sort
 
     assert_equal menu_commands, dispatcher_commands
     assert_includes dispatcher_commands, "/ready"
@@ -96,11 +132,12 @@ class CommandMenuTest < Minitest::Test
 
   private
 
-  def build_bot(market: FakeMarketAPI.new, telegram:, status_message_ttl: 0)
+  def build_bot(market: FakeMarketAPI.new, telegram:, status_message_ttl: 0, **options)
     ZeroXDA::Market::TelegramBot::Bot.new(
       market_api: market,
       telegram_api: telegram,
-      status_message_ttl: status_message_ttl
+      status_message_ttl: status_message_ttl,
+      **options
     )
   end
 
