@@ -2,6 +2,7 @@
 # © 2026 aiaiaiai · aiaiaiai.org
 
 require "bundler/setup"
+require "securerandom"
 require "rack/common_logger"
 require_relative "lib/zero_x_da/market/telegram_bot/bot"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_stars_payments"
@@ -32,6 +33,7 @@ require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_notifier"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_lead_watch"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_endpoint"
+require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_registration"
 
 bot_token = ENV.fetch("TELEGRAM_BOT_TOKEN")
 public_url = ENV.fetch("PUBLIC_URL").delete_suffix("/")
@@ -160,13 +162,19 @@ bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
   update_observer: recipient_picker,
   payment_handler: payments
 )
-# Prism Hub hands Trader Watch messages to this bot (POST /api/v1/delivery). Without the shared
-# secret the route does not exist.
-prism_delivery_secret = ENV["PRISM_MARKET_BOT_DELIVERY_SECRET"].to_s
-unless prism_delivery_secret.empty?
+# Prism Hub hands Trader Watch messages to this bot (POST /api/v1/delivery). The bot makes the secret
+# Hub signs them with itself, keeps it in memory and registers it with Hub, using the credential it
+# already has for Hub: nothing is provisioned. Without that credential the route does not exist.
+hub_base_url = ENV["PRISM_HUB_BASE_URL"].to_s.strip
+hub_token = ENV["PRISM_MARKET_HUB_TOKEN"].to_s
+unless hub_base_url.empty? || hub_token.empty?
+  delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
-    app: bot_app, telegram_api: telegram_api, secret: prism_delivery_secret
+    app: bot_app, telegram_api: telegram_api, secret: delivery_secret
   )
+  ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
+    hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret
+  ).start
 end
 
 run bot_app

@@ -23,12 +23,18 @@ It never acknowledges the feed, resolves users, or sends Telegram messages.
 ## Prism delivery endpoint
 
 Prism Hub delivers a rendered Trader Watch opening through this bot with
-`POST /api/v1/delivery` (Hub's `HttpBotDeliveryGateway` contract). Hub learns this address from the
-client itself: Market registers its origin, path prefix and a shared secret with
-`PUT /api/v1/delivery-endpoint` (prism-hub#86), so Hub holds no Market-specific configuration. The
-route exists only when `PRISM_MARKET_BOT_DELIVERY_SECRET` is set here; Hub sends that same value
-in `x-prism-bot-delivery-secret`.
+`POST /api/v1/delivery` (Hub's `HttpBotDeliveryGateway` contract). Nothing about it is
+configured by hand. At start the bot makes a random secret, keeps it in memory to check
+incoming deliveries and registers it with Hub together with its own address
+(`PUT /api/v1/delivery-endpoint`, prism-hub#86): the origin and path of `PUBLIC_URL`. Hub stores
+the secret sealed and sends it back in `x-prism-bot-delivery-secret`. The only credential is the
+one the bot already uses to call Hub (`PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), whose
+Hub principal needs `delivery_endpoints:manage`. Without those two values the route does not exist.
 
+- A restart makes a new secret and registers it again; deliveries between the restart and the
+  registration are refused (401) and retried by Hub. Registration retries with a growing pause
+  (up to 5 minutes) until Hub accepts. The bot runs as one process; a second instance would replace
+  the first one's registration.
 - Only a plain message to a private chat is accepted: `chat_id` (positive), `message_thread_id`
   null, `text` (1–4096 characters) and a 64-hex `idempotency_key`. Edits, deletes, pins and
   group threads are refused with 400.
