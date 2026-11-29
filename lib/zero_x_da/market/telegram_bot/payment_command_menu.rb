@@ -20,7 +20,7 @@ module ZeroXDA::Market::TelegramBot
       return super unless @payments
 
       locale = user.dig("attributes", "locale") || @telegram_update_locale || Locale::DEFAULT
-      commands = admin?(user) ? CommandMenu.admin(locale: locale) : CommandMenu.client(locale: locale)
+      commands = CommandMenu.for_user(user, locale: locale, watch: watch_commands_available?)
       commands = commands + [
         { command: "terms", description: @payment_terms.command_description(locale: locale) },
         { command: "paysupport", description: SUPPORT_COPY.fetch(Locale.normalize(locale), SUPPORT_COPY.fetch(Locale::DEFAULT)) }
