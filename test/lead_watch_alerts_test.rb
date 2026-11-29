@@ -10,7 +10,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   class FakeLab
     attr_reader :calls
-    attr_accessor :failure, :summary_failure
+    attr_accessor :failure, :summary_failure, :followed
 
     def initialize
       @calls = []
@@ -30,7 +30,9 @@ class LeadWatchAlertsTest < Minitest::Test
       { "removed" => true }
     end
 
-    def watch_subscriptions(owner:) = { "subscriptions" => [{ "unique_code" => CODE, "label" => "Kelcrypto (mine)" }] }
+    def watch_subscriptions(owner:)
+      { "subscriptions" => (@followed || [CODE]).map { |code| { "unique_code" => code, "label" => "Kelcrypto (mine)" } } }
+    end
 
     def trader_summary(unique_code)
       raise @summary_failure if @summary_failure
@@ -100,6 +102,18 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal ["Підписано"], telegram.answers
   end
 
+  def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows
+    lab = FakeLab.new
+    other = "ABCDEF0123456789"
+    service, telegram = alerts(lab, [user(1)])
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }, { "unique_code" => other, "nickname" => "Other" }] } }
+    service.show_watch_menu({ "chat" => { "id" => 1, "type" => "private" }, "from" => { "id" => 1, "language_code" => "uk" } })
+
+    buttons = telegram.sent.last[:reply_markup][:inline_keyboard].flatten
+    assert_equal ["✅ Ви слідкуєте · Kelcrypto · Відписатися", "Підписатися · Other"], buttons.map { |button| button[:text] }
+    assert_equal ["wu:#{CODE}", "ws:#{other}"], buttons.map { |button| button[:callback_data] }
+  end
+
   def test_unfollow_replaces_the_message_and_offers_follow_again
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1, language: "en")])
@@ -145,6 +159,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def test_watch_command_offers_a_first_subscription_in_private
     lab = FakeLab.new
+    lab.followed = []
     lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
     service, telegram = alerts(lab, [user(1), user(2, role: "client")])
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
