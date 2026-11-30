@@ -141,14 +141,14 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(lab, [user(1)])
     service.handle_action(callback("ws:#{CODE}"), "s", CODE)
     assert_includes telegram.edits.last[:text].lines.map(&:chomp),
-                    "Для підписника за сигналами Trading Lab: 🟢 рідко промазує · 34 угод · влучання не менше 58.01% · середній +0.8% на угоду"
+                    "Для підписника за сигналами Trading Lab: 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
   end
 
   def test_each_verdict_has_its_own_words_in_both_languages
     {
       "not_copyable" => ["🔴 не копіюється · підписник у мінусі", "🔴 not copyable · a follower loses money"],
-      "mixed" => ["🟡 змішаний · 34 угод", "🟡 mixed · 34 trades"],
-      "rarely_misses" => ["🟢 рідко промазує · 34 угод", "🟢 rarely misses · 34 trades"],
+      "mixed" => ["🟡 змішаний · 34 угоди", "🟡 mixed · 34 trades"],
+      "rarely_misses" => ["🟢 рідко промазує · 34 угоди", "🟢 rarely misses · 34 trades"],
       "insufficient_data" => ["⏳ мало даних · 34 з 20 угод", "⏳ not enough data · 34 of 20 trades"]
     }.each do |verdict, (uk, en)|
       lab = FakeLab.new
@@ -197,10 +197,19 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal ["💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні", "",
                   "Старт 2026-11-30 · 1000 USDT · 10% капіталу на угоду", "Капітал: 1012.4 USDT (+1.24%)",
                   "Закрито угод: 7 · виграшів 5 · програшів 2 · просадка 1.8%", "Відкрито копій: 3 · нереалізовано +2.1 USDT",
-                  "За трейдерами:", "• 89CB0185A6F9BB72: +8.2 USDT за 4 угод", "• F9EB111554B99DC4: −1.5 USDT за 3 угод", "",
+                  "За трейдерами:", "• 89CB0185A6F9BB72: +8.2 USDT за 4 угоди", "• F9EB111554B99DC4: −1.5 USDT за 3 угоди", "",
                   "🔎 Відбір скринера 2026-11-30: пройшли 2 з 50",
                   "1. Exhausted-Gain-Agave — підписник +12.9%, просадка 2.7%, 85 угод", "",
                   "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку."], telegram.sent.last[:text].lines.map(&:chomp)
+  end
+
+  def test_a_number_of_trades_takes_the_form_its_number_asks_for
+    service, = alerts(FakeLab.new, [user(1)])
+    forms = { 1 => "1 угода", 2 => "2 угоди", 4 => "4 угоди", 5 => "5 угод", 11 => "11 угод", 12 => "12 угод", 14 => "14 угод",
+              21 => "21 угода", 22 => "22 угоди", 81 => "81 угода", 85 => "85 угод", 111 => "111 угод", 0 => "0 угод" }
+    forms.each { |count, text| assert_equal text, service.send(:trades_text, "uk", count), count }
+    assert_equal ["1 угоду", "3 угоди", "5 угод", "21 угоду"], [1, 3, 5, 21].map { |count| service.send(:trades_text, "uk", count, accusative: true) }
+    assert_equal ["1 trade", "2 trades"], [1, 2].map { |count| service.send(:trades_text, "en", count) }
   end
 
   def test_bank_before_any_trade_or_screening_says_what_it_waits_for
@@ -285,8 +294,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     lines = telegram.sent.first[:text].lines.map(&:chomp)
-    assert_includes lines, "• Kelcrypto (mine) — 🟢 рідко промазує · 34 угод · влучання не менше 58.01% · середній +0.8% на угоду"
-    assert_includes lines, "• Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угод · влучання не менше 40% · середній −0.4% на угоду"
+    assert_includes lines, "• Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
+    assert_includes lines, "• Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
     assert_equal 2, lab.scorecard_reads.size, "the second screen reuses what was just read"
   end
 
