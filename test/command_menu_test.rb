@@ -30,9 +30,9 @@ class CommandMenuTest < Minitest::Test
     admin = { "attributes" => { "role" => "admin" } }
     client = { "attributes" => { "role" => "client" } }
 
-    assert_equal %w[buy status ready watch watch_list], names.call(CommandMenu.for_user(broker, locale: "en_US", watch: true))
+    assert_equal %w[buy status ready watch watch_list bank], names.call(CommandMenu.for_user(broker, locale: "en_US", watch: true))
     assert_equal %w[buy status ready], names.call(CommandMenu.for_user(broker, locale: "en_US"))
-    assert_equal %w[buy watch watch_list], names.call(CommandMenu.for_user(admin, locale: "en_US", watch: true)).first(3)
+    assert_equal %w[buy watch watch_list bank], names.call(CommandMenu.for_user(admin, locale: "en_US", watch: true)).first(4)
     refute_includes names.call(CommandMenu.for_user(admin, locale: "en_US")), "watch"
     assert_equal CommandMenu.client, CommandMenu.for_user(client, locale: "en_US", watch: true)
   end
@@ -55,6 +55,7 @@ class CommandMenuTest < Minitest::Test
       assert_includes advertised.call({ lead_watch: Object.new }, payments: payments), "watch_list"
       refute_includes advertised.call({}, payments: payments), "watch_list", "no Trading Lab integration, no Watch commands (payments: #{payments})"
       refute_includes advertised.call({}, payments: payments), "watch"
+      refute_includes advertised.call({}, payments: payments), "bank"
     end
   end
 
@@ -65,7 +66,7 @@ class CommandMenuTest < Minitest::Test
       *CommandMenu.broker,
       *CommandMenu.admin(watch: true)
     ].map { |item| "/#{item.fetch(:command)}" }.uniq.sort
-    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch", "/watch_list"]).uniq.sort
+    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch", "/watch_list", "/bank"]).uniq.sort
 
     assert_equal menu_commands, dispatcher_commands
     assert_includes dispatcher_commands, "/ready"

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `/bank` for brokers and admins: Trading Lab's paper bank (virtual 1000 USDT following the screener's choice
+  live: equity, return, closed and open copies, result per trader) and the screener's latest choice of traders
+  with what a follower would have made. Paper only; the message says it is no advice.
 - Trader Watch states how following a trader has paid a follower, not only his own 90-day record: after
   following and in `/watch_list`, a verdict (rarely misses, mixed, not copyable, not enough data) with the
   hit rate's lower bound and the average result per trade, from Trading Lab's scorecard. The relay now also
