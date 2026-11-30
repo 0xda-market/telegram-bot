@@ -29,4 +29,35 @@ class TraderWatchPreviewTest < Minitest::Test
     Net::HTTP.stub(:start, ->(*, **, &block) { block.call(http) }) { preview.render(row) }
     http.verify
   end
+
+  def test_a_v2_opening_is_rebuilt_at_every_level
+    quote = { "status" => "fresh", "last" => "101.0", "bid" => "101.0", "ask" => "102.0", "entry_price" => "102.0",
+              "entry_slippage_bps" => "200.0", "exchange_updated_at" => "a", "fetched_at" => "b" }
+    stake = { "leverage" => "10.0", "margin" => nil, "size" => "2.0", "open_price" => "100.0" }
+    record = { "verdict" => "mixed", "trades_measured" => 25, "min_trades" => 20, "hit_rate" => nil, "hit_rate_lower_bound" => nil,
+               "average_return" => nil }
+    payload = { "schema_version" => "trading-lab.lead-opening.v2", "venue" => "OKX", "trader_code" => "ABC", "instrument" => "BTC-USDT-SWAP",
+                "side" => "long", "exchange_opened_at" => "x", "observed_at" => "y", "detection_lag_seconds" => "1",
+                "stake" => stake, "quote" => quote, "trader_record" => record }
+    row = ->(extra) { { "notification_id" => 3, "expires_at" => "z", "owner_ref" => "private",
+                        "artifact" => { "artifact_id" => "trading-lab-lead-opening-3", "artifact_kind" => "trading.lead-opening",
+                                        "payload" => payload.merge(extra) } } }
+    preview = ZeroXDA::Market::TelegramBot::TraderWatchPreview
+    leaky = row.call("owner_ref" => "private", "stake" => stake.merge("note" => "private"), "quote" => quote.merge("note" => "private"))
+    assert_equal payload, preview.artifact(leaky).dig("artifact", "payload")
+    assert_raises(ArgumentError) { preview.artifact(row.call("stake" => stake.merge("leverage" => 10))) }
+    assert_raises(ArgumentError) { preview.artifact(row.call("trader_record" => record.merge("trades_measured" => "25"))) }
+    assert_raises(ArgumentError) { preview.artifact(row.call("quote" => nil)) }
+    assert_raises(ArgumentError) { preview.artifact(row.call("schema_version" => "trading-lab.lead-opening.v3")) }
+  end
+
+  def test_the_original_opening_reader_is_still_available
+    row = { "notification_id" => 1, "expires_at" => "2026-11-29T00:15:00Z",
+            "artifact" => { "artifact_id" => "trading-lab-lead-opening-1", "artifact_kind" => "trading.lead-opening",
+                            "payload" => { "schema_version" => "trading-lab.lead-opening.v1", "venue" => "OKX", "trader_code" => "ABC",
+                                           "instrument" => "BTC-USDT-SWAP", "side" => "long", "exchange_opened_at" => "x",
+                                           "observed_at" => "y", "detection_lag_seconds" => "1" } } }
+    preview = ZeroXDA::Market::TelegramBot::TraderWatchPreview
+    assert_equal preview.artifact(row), preview.opening(row)
+  end
 end

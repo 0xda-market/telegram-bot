@@ -11,18 +11,20 @@ class PrismOpeningRelayTest < Minitest::Test
   OWNER = ->(user_id) { Digest::SHA256.hexdigest("owner:#{user_id}") }
 
   class FakeLab
-    attr_reader :acks
+    attr_reader :acks, :schemas
     attr_accessor :rows, :failure
 
     def initialize(rows)
       @rows = rows
       @acks = []
+      @schemas = []
     end
 
     def watch_owner_reference(user_id) = OWNER.call(user_id)
 
-    def prism_watch_openings(limit:)
+    def prism_watch_openings(limit:, schema: 1)
       raise @failure if @failure
+      @schemas << schema
       @rows.first(limit)
     end
 
@@ -107,6 +109,67 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal 1, subject.deliver_pending
     assert_equal [{ "id" => 1, "outcome" => "sent" }], @lab.acks
     assert_equal [[:onboard, 42], [:instance, 42], [:bind, "personal-42", 42, 42], [:deliver, "personal-42", "trading-lab-lead-opening-1"]], @hub.calls
+  end
+
+  STAKE = { "leverage" => "10.0", "margin" => "20.0", "size" => "2.0", "open_price" => "100.0" }.freeze
+  RECORD = { "verdict" => "mixed", "trades_measured" => 25, "min_trades" => 20, "hit_rate" => "0.6", "hit_rate_lower_bound" => "0.41",
+             "average_return" => "0.002" }.freeze
+
+  def close_row(id)
+    payload = { "schema_version" => "trading-lab.lead-close.v1", "venue" => "OKX", "trader_code" => "FE701D3CB0AC0E8F",
+                "instrument" => "BTC-USDT-SWAP", "side" => "long", "stake" => STAKE, "close_price" => "112.0",
+                "exchange_opened_at" => "2026-11-29T08:00:00.000Z", "exchange_closed_at" => "2026-11-29T08:01:05.000Z",
+                "observed_at" => "2026-11-29T08:01:10.000000Z", "held_seconds" => "65", "trader_return" => "0.12",
+                "trader_return_levered" => "1.2", "follower_return" => nil, "follower_unmeasured_reason" => "not_seen_opening",
+                "trader_record" => RECORD }
+    { "notification_id" => id, "owner_ref" => OWNER.call("u-1"), "expires_at" => "2026-11-29T08:16:10Z",
+      "artifact" => { "artifact_id" => "trading-lab-lead-close-#{id}", "artifact_kind" => "trading.lead-close", "payload" => payload } }
+  end
+
+  def streak_row(id)
+    payload = { "schema_version" => "trading-lab.lead-loss-streak.v1", "venue" => "OKX", "trader_code" => "FE701D3CB0AC0E8F",
+                "losses" => 2, "last_closed_at" => "2026-11-29T08:01:05.000Z", "pnl_ratios" => %w[-0.2 -0.1],
+                "observed_at" => "2026-11-29T08:01:10.000000Z", "trader_record" => RECORD }
+    { "notification_id" => id, "owner_ref" => OWNER.call("u-1"), "expires_at" => "2026-11-29T08:16:10Z",
+      "artifact" => { "artifact_id" => "trading-lab-lead-loss-streak-#{id}", "artifact_kind" => "trading.lead-loss-streak", "payload" => payload } }
+  end
+
+  def test_the_relay_asks_for_schema_2_and_carries_closes_and_streaks_like_openings
+    subject = relay(rows: [row(1), close_row(2), streak_row(3)])
+    delivered = []
+    @hub.on_deliver = ->(_workspace, opening) { delivered << opening.dig("artifact", "artifact_kind") }
+
+    assert_equal 3, subject.deliver_pending
+    assert_equal [2], @lab.schemas
+    assert_equal %w[trading.lead-opening trading.lead-close trading.lead-loss-streak], delivered
+    assert_equal [[1, "sent"], [2, "sent"], [3, "sent"]], @lab.acks.map { |ack| ack.values_at("id", "outcome") }
+  end
+
+  def test_a_close_carries_only_its_own_fields_to_hub
+    leaky = close_row(2)
+    leaky["artifact"]["payload"] = leaky["artifact"]["payload"].merge("owner_ref" => "secret", "stake" => STAKE.merge("note" => "secret"),
+                                                                      "trader_record" => RECORD.merge("note" => "secret"))
+    seen = nil
+    subject = relay(rows: [leaky])
+    @hub.on_deliver = ->(_workspace, opening) { seen = opening }
+    subject.deliver_pending
+
+    refute_includes JSON.generate(seen), "secret"
+    assert_equal STAKE, seen.dig("artifact", "payload", "stake")
+    assert_equal RECORD, seen.dig("artifact", "payload", "trader_record")
+  end
+
+  def test_news_that_does_not_fit_its_kind_is_undeliverable
+    wrong_id = close_row(4).tap { |item| item["artifact"]["artifact_id"] = "trading-lab-lead-opening-4" }
+    wrong_schema = streak_row(5).tap { |item| item["artifact"]["payload"]["schema_version"] = "trading-lab.lead-close.v1" }
+    missing = close_row(6).tap { |item| item["artifact"]["payload"].delete("trader_record") }
+    wrong_type = streak_row(7).tap { |item| item["artifact"]["payload"]["losses"] = "2" }
+    unknown = close_row(8).tap { |item| item["artifact"]["artifact_kind"] = "trading.lead-anything" }
+    subject = relay(rows: [wrong_id, wrong_schema, missing, wrong_type, unknown])
+    subject.deliver_pending
+
+    assert_equal [4, 5, 6, 7, 8].map { |id| [id, "undeliverable"] }, @lab.acks.map { |ack| ack.values_at("id", "outcome") }
+    assert_empty(@hub.calls.select { |call| call.first == :deliver })
   end
 
   def test_the_broker_is_set_up_once_and_the_next_opening_goes_straight_through
@@ -236,7 +299,7 @@ class PrismOpeningRelayTest < Minitest::Test
     pauses = Queue.new
     subject = relay
     failures = [true, true, false]
-    @lab.define_singleton_method(:prism_watch_openings) { |limit:| failures.shift ? raise(Bot::TradingLabAPI::Error, "down") : [] }
+    @lab.define_singleton_method(:prism_watch_openings) { |limit:, schema:| failures.shift ? raise(Bot::TradingLabAPI::Error, "down") : [] }
     thread = subject.start(interval: 15, sleeper: ->(seconds) { pauses << seconds; Thread.stop if pauses.size >= 4 })
     Timeout.timeout(2) { sleep 0.01 until pauses.size >= 4 }
     thread.kill

@@ -8,6 +8,14 @@ Trading Lab stores the subscription under an opaque owner reference derived sepa
 from copy-replay jobs. A trader the broker already follows is shown in the menu as
 "following" with an unfollow button.
 
+After following, and in `/watch_list` for every trader the broker follows, the bot states the trader's
+**record for a follower**: what following him through Trading Lab's signals has paid, not his own
+leaderboard record. It is read from Trading Lab's `GET /v1/watch/traders/<code>/scorecard` (one quick read
+of its database per trader, reused for a minute) and shows a verdict, with the numbers once there is enough
+data: `🟢 rarely misses` (the hit rate's lower bound is at least 60% over 20 or more trades), `🟡 mixed`,
+`🔴 not copyable` (a follower loses money however often the trader wins) or `⏳ not enough data (n of 20
+trades)`. A record Trading Lab cannot give is left out; it never blocks a screen.
+
 `/watch_list` is one screen that is edited in place. The broker's subscriptions are on top, each
 with its own unfollow button, and below them the best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
@@ -59,11 +67,23 @@ exist. Publication fails if the secret is missing, like every other production s
   missing chat gets 400 `bot.telegram.recipient_unavailable`, which Hub treats as final. Any
   other Telegram failure gets 502, which Hub retries.
 
-## Delivery of openings (the relay)
+## Delivery of Trader Watch news (the relay)
 
-`PrismOpeningRelay` carries a fresh opening of a followed trader from Trading Lab to the brokers who
-follow that trader. It runs only when Trading Lab and Hub are both configured (`TRADING_LAB_ORIGIN`,
-`TRADING_LAB_TOKEN`, `PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), as one poller every 15 s.
+`PrismOpeningRelay` carries Trading Lab's news of a followed trader to the brokers who follow that trader. It
+asks for schema 2 of Trading Lab's Prism feed, which holds three kinds, each with the trader's record:
+
+- **an opening** (`trading.lead-opening`, v2): the trader's stake (margin, leverage, size, entry), the entry
+  a follower could have had at the moment of the signal and how much worse than the trader's own it is;
+- **a close** (`trading.lead-close`): once OKX's history confirms it, the trader's result, what a follower
+  would have made (or why that is unknown) and how long the trade lasted;
+- **a losing streak** (`trading.lead-loss-streak`): consecutive losing closes, newest first.
+
+**Deployment order.** Trading Lab first (it serves schema 2 only on request, so the old feed is unchanged),
+then Prism Porter and Prism Hub (which must accept the three kinds), and the bot last: a bot that asks for
+schema 2 before Hub accepts it has its news refused as `undeliverable`.
+
+The relay runs only when Trading Lab and Hub are both configured (`TRADING_LAB_ORIGIN`, `TRADING_LAB_TOKEN`,
+`PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), as one poller every 15 s. For an opening, as before:
 
 1. It reads pending openings from Trading Lab's Prism feed (`GET /v1/watch/prism-notifications`). Each
    belongs to an opaque owner reference.
@@ -81,6 +101,8 @@ follow that trader. It runs only when Trading Lab and Hub are both configured (`
    nothing is acknowledged and the opening stays pending until Trading Lab's 15-minute window closes. After
    a failure the poller backs off up to 5 minutes. A credential Hub does not accept leaves everything pending.
 
-Delivery is at least once. Nothing here places or copies an order. `loss_streak` and `suggestion`
-notifications use the other feed and are not carried by this relay.
+Delivery is at least once. Nothing here places or copies an order. Each item is rebuilt from a fixed list of
+public fields per kind (nested stake, quote and record included) before it reaches Hub, and one that does not
+fit its kind is acknowledged `undeliverable` without being sent. `suggestion` notifications use the other feed
+and are not carried by this relay.
 

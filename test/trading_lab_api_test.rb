@@ -251,6 +251,31 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.trader_summary("../x") }
   end
 
+  def test_trader_scorecard
+    card = { verdict: "mixed", trades_measured: 25, follower: { hit_rate_lower_bound: "0.4" } }
+    with_lab(200, JSON.generate(status: "ok", data: card)) do |client, seen|
+      assert_equal ["mixed", 25], client.trader_scorecard("FE701D3CB0AC0E8F").values_at("verdict", "trades_measured")
+      assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/scorecard HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    assert_raises(ArgumentError) { client.trader_scorecard("../x") }
+  end
+
+  def test_the_prism_feed_asks_for_schema_2_only_when_told_to
+    feed = JSON.generate(status: "ok", data: { notifications: [] })
+    with_lab(200, feed) do |client, seen|
+      assert_equal [], client.prism_watch_openings(limit: 5)
+      assert_equal "GET /v1/watch/prism-notifications?limit=5 HTTP/1.1", seen.first
+    end
+    with_lab(200, feed) do |client, seen|
+      assert_equal [], client.prism_watch_openings(limit: 5, schema: 2)
+      assert_equal "GET /v1/watch/prism-notifications?limit=5&schema=2 HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    assert_raises(ArgumentError) { client.prism_watch_openings(schema: 3) }
+    assert_raises(ArgumentError) { client.prism_watch_openings(limit: 0, schema: 2) }
+  end
+
   def test_leaders_options_are_checked_before_transport
     client = build("http://market-trading-lab:1927")
     assert_raises(ArgumentError) { client.leaders(options: "sort=pnl") }

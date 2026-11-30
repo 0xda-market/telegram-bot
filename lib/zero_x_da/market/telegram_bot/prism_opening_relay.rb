@@ -8,7 +8,8 @@ require_relative "prism_hub_client"
 require_relative "lead_watch_alerts"
 
 module ZeroXDA::Market::TelegramBot
-  # Carries fresh lead-trader openings from Trading Lab to the brokers who follow the trader.
+  # Carries Trading Lab's news of a followed lead trader (a fresh opening with its stake, a confirmed close
+  # with its result, a losing streak) to the brokers who follow the trader.
   #
   #   Trading Lab (pending openings, owned by an opaque reference)
   #     -> this relay finds which broker the reference is
@@ -27,6 +28,9 @@ module ZeroXDA::Market::TelegramBot
     BROKERS_TTL_SECONDS = 60
     MAX_BACKOFF_SECONDS = 300
     ROLES = LeadWatchAlerts::ROLES
+    # Schema 2 of Trading Lab's Prism feed: openings with the trader's stake and the quote at the signal,
+    # confirmed closes and losing streaks, each with the trader's record.
+    SCHEMA = 2
 
     def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
@@ -42,7 +46,7 @@ module ZeroXDA::Market::TelegramBot
     # Hands one pass of pending openings to Hub. Returns how many were settled (sent or refused for
     # good). Raises when Hub or Market cannot be used right now, after acknowledging what was settled.
     def deliver_pending
-      rows = @lab.prism_watch_openings(limit: BATCH)
+      rows = @lab.prism_watch_openings(limit: BATCH, schema: SCHEMA)
       return 0 if rows.empty?
 
       brokers = brokers_by_owner
@@ -85,7 +89,7 @@ module ZeroXDA::Market::TelegramBot
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
 
-      opening = TraderWatchPreview.opening(row)
+      opening = TraderWatchPreview.artifact(row)
       attempts = 0
       begin
         workspace = workspace_for(broker)
