@@ -66,6 +66,17 @@ module ZeroXDA::Market::TelegramBot
       alias_method :opening, :artifact
     end
 
+    # The original form of a v2 opening, for a Hub that does not accept v2 yet: the same opening without
+    # the stake, the quote and the record. Nil for anything that is not a v2 opening.
+    def self.older(artifact)
+      document = artifact.fetch("artifact")
+      payload = document.fetch("payload")
+      return nil unless document["artifact_kind"] == "trading.lead-opening" && payload["schema_version"] == "trading-lab.lead-opening.v2"
+
+      older = payload.slice(*OPENING_V1.keys).merge("schema_version" => "trading-lab.lead-opening.v1")
+      artifact.merge("artifact" => document.merge("payload" => older))
+    end
+
     def self.rebuild(value, shape)
       raise ArgumentError, "invalid Trading Lab news" unless value.is_a?(Hash) && shape.keys.all? { |field| value.key?(field) }
 
