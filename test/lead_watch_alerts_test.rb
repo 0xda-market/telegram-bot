@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "digest"
+require "tmpdir"
 require "zero_x_da/market/telegram_bot/bot_lead_watch"
 
 class LeadWatchAlertsTest < Minitest::Test
@@ -79,9 +80,9 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def owner(id) = Digest::SHA256.hexdigest("owner:user-#{id}")
 
-  def alerts(lab, users, telegram = FakeTelegram.new)
+  def alerts(lab, users, telegram = FakeTelegram.new, list_state_dir: nil)
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new(users), telegram_api: telegram,
-                              web_app_url: "https://market.example/webapp/"), telegram]
+                              web_app_url: "https://market.example/webapp/", list_state_dir: list_state_dir), telegram]
   end
 
   def callback(data, from: 1, language: "uk")
@@ -163,6 +164,20 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [1, 2], telegram.sent.map { |message| message[:chat_id] }
     assert_equal [55, 55], telegram.edits.map { |message| message[:message_id] }
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_watch_list_reuses_its_message_after_a_bot_restart
+    Dir.mktmpdir do |directory|
+      lab = tracking_lab(code_of(1))
+      service, telegram = alerts(lab, [user(1)], list_state_dir: directory)
+      service.show_watch_list(list_message)
+
+      restarted, _ = alerts(lab, [user(1)], telegram, list_state_dir: directory)
+      restarted.show_watch_list(list_message)
+
+      assert_equal 1, telegram.sent.size
+      assert_equal [55], telegram.edits.map { |message| message[:message_id] }
+    end
   end
 
   def test_watch_list_recreates_a_deleted_message_and_ignores_its_old_buttons

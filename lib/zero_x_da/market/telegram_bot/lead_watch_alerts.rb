@@ -3,6 +3,8 @@
 
 require "bigdecimal"
 require "digest"
+require "fileutils"
+require "pstore"
 
 require_relative "namespace"
 require_relative "telegram_api"
@@ -92,13 +94,15 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil)
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil)
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
       @web_app_url = web_app_url
       @labels = {}
       @labels_lock = Mutex.new
+      @list_state_dir = list_state_dir
+      FileUtils.mkdir_p(@list_state_dir, mode: 0o700) if @list_state_dir
       @list_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
     end
@@ -144,9 +148,9 @@ module ZeroXDA::Market::TelegramBot
 
       chat_id = chat.fetch("id")
       owner = @lab.watch_owner_reference(user.fetch("id"))
-      list_lock(chat_id).synchronize do
+      with_list_message(chat_id) do |message_id|
         body, markup = list_view(locale, subscriptions(owner))
-        show_list_message(chat_id, body, markup)
+        show_list_message(chat_id, message_id, body, markup)
       end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
@@ -167,14 +171,14 @@ module ZeroXDA::Market::TelegramBot
       owner = @lab.watch_owner_reference(user.fetch("id"))
       if LIST_ACTIONS.include?(action)
         chat_id = chat.fetch("id")
-        return list_lock(chat_id).synchronize do
+        return with_list_message(chat_id) do |current_id|
           message_id = callback.fetch("message").fetch("message_id")
-          current_id = @list_messages[chat_id]
           if current_id && current_id != message_id
             answer(callback, text(locale, :list_replaced))
+            current_id
           else
             handle_list_action(callback, action, unique_code, locale, owner)
-            @list_messages[chat_id] = message_id
+            message_id
           end
         end
       end
@@ -197,23 +201,29 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    def list_lock(chat_id)
-      @list_locks[chat_id.hash % @list_locks.length]
+    def with_list_message(chat_id)
+      @list_locks[chat_id.hash % @list_locks.length].synchronize do
+        if @list_state_dir
+          store = PStore.new(File.join(@list_state_dir, "#{Integer(chat_id)}.pstore"))
+          store.transaction { store[:message_id] = yield store[:message_id] }
+        else
+          @list_messages[chat_id] = yield @list_messages[chat_id]
+        end
+      end
     end
 
-    def show_list_message(chat_id, body, markup)
-      message_id = @list_messages[chat_id]
+    def show_list_message(chat_id, message_id, body, markup)
       if message_id
         begin
           edit_message(chat_id, message_id, body, markup)
-          return
+          return message_id
         rescue TelegramAPI::Error => error
           raise unless error.message.include?("message to edit not found")
         end
       end
 
       message = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
-      @list_messages[chat_id] = message.fetch("message_id")
+      message.fetch("message_id")
     end
 
     def handle_list_action(callback, action, unique_code, locale, owner)
