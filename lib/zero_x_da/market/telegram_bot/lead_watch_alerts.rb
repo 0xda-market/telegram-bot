@@ -42,18 +42,18 @@ module ZeroXDA::Market::TelegramBot
         verdict_not_copyable: "🔴 не копіюється · підписник у мінусі",
         verdict_mixed: "🟡 змішаний",
         verdict_rarely_misses: "🟢 рідко промазує",
-        record_numbers: "%<count>s угод · влучання не менше %<bound>s · середній %<avg>s на угоду",
+        record_numbers: "%<trades>s · влучання не менше %<bound>s · середній %<avg>s на угоду",
         bank_title: "💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні",
         bank_start: "Старт %<date>s · %<cash>s USDT · %<share>s капіталу на угоду",
         bank_equity: "Капітал: %<equity>s USDT (%<return>s)",
         bank_trades: "Закрито угод: %<closed>s · виграшів %<wins>s · програшів %<losses>s · просадка %<drawdown>s",
         bank_open: "Відкрито копій: %<count>s · нереалізовано %<pnl>s USDT",
         bank_traders: "За трейдерами:",
-        bank_trader: "• %<code>s: %<pnl>s USDT за %<trades>s угод",
+        bank_trader: "• %<code>s: %<pnl>s USDT за %<trades>s",
         bank_empty: "Угод ще не було: банк чекає на нові відкриття відібраних трейдерів.",
         bank_missing: "Паперовий банк ще не запущено.",
         screen_title: "🔎 Відбір скринера %<date>s: пройшли %<passed>s з %<candidates>s",
-        screen_row: "%<rank>s. %<name>s — підписник %<return>s, просадка %<drawdown>s, %<copied>s угод",
+        screen_row: "%<rank>s. %<name>s — підписник %<return>s, просадка %<drawdown>s, %<trades>s",
         screen_missing: "Скринер ще не завершив перший відбір.",
         bank_disclaimer: "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
@@ -95,18 +95,18 @@ module ZeroXDA::Market::TelegramBot
         verdict_not_copyable: "🔴 not copyable · a follower loses money",
         verdict_mixed: "🟡 mixed",
         verdict_rarely_misses: "🟢 rarely misses",
-        record_numbers: "%<count>s trades · hit rate at least %<bound>s · average %<avg>s per trade",
+        record_numbers: "%<trades>s · hit rate at least %<bound>s · average %<avg>s per trade",
         bank_title: "💼 Trading Lab paper bank — virtual money, not real",
         bank_start: "Started %<date>s · %<cash>s USDT · %<share>s of equity per trade",
         bank_equity: "Equity: %<equity>s USDT (%<return>s)",
         bank_trades: "Closed trades: %<closed>s · won %<wins>s · lost %<losses>s · drawdown %<drawdown>s",
         bank_open: "Open copies: %<count>s · unrealized %<pnl>s USDT",
         bank_traders: "By trader:",
-        bank_trader: "• %<code>s: %<pnl>s USDT over %<trades>s trades",
+        bank_trader: "• %<code>s: %<pnl>s USDT over %<trades>s",
         bank_empty: "No trades yet: the bank waits for new openings of the chosen traders.",
         bank_missing: "The paper bank has not started yet.",
         screen_title: "🔎 Screener's choice of %<date>s: %<passed>s of %<candidates>s passed",
-        screen_row: "%<rank>s. %<name>s — follower %<return>s, drawdown %<drawdown>s, %<copied>s trades",
+        screen_row: "%<rank>s. %<name>s — follower %<return>s, drawdown %<drawdown>s, %<trades>s",
         screen_missing: "The screener has not finished its first screening yet.",
         bank_disclaimer: "A paper result under Trading Lab's rules, not advice and no promise of profit.",
         not_advice: "Information only, not advice. The decision is yours.",
@@ -480,7 +480,8 @@ module ZeroXDA::Market::TelegramBot
       return lines if traders.empty?
 
       lines + [text(locale, :bank_traders)] + traders.map do |item|
-        format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]), trades: item["trades"])
+        format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]),
+                                          trades: trades_text(locale, item["trades"], accusative: true))
       end
     rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
       [text(locale, :bank_missing)]
@@ -497,10 +498,27 @@ module ZeroXDA::Market::TelegramBot
           metrics = item.fetch("metrics")
           name = item["nickname"].to_s.strip.empty? ? item["unique_code"] : item["nickname"].to_s.strip[0, 32]
           format(text(locale, :screen_row), rank: item["rank"], name: name, return: percent(metrics["follower_return"]),
-                                            drawdown: percent(metrics["max_drawdown"], signed: false), copied: metrics["copied"])
+                                            drawdown: percent(metrics["max_drawdown"], signed: false), trades: trades_text(locale, metrics["copied"]))
         end
     rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
       [text(locale, :screen_missing)]
+    end
+
+    # A number of trades with the noun in its form for that number: "1 угода", "3 угоди", "5 угод", "21 угода"
+    # ("1 угоду" after "за"); "1 trade", "2 trades".
+    UK_TRADES = { nominative: %w[угода угоди угод], accusative: %w[угоду угоди угод] }.freeze
+
+    def trades_text(locale, count, accusative: false)
+      number = Integer(count.to_s, 10)
+      return "#{number} #{number == 1 ? 'trade' : 'trades'}" unless locale == "uk"
+
+      one, few, many = UK_TRADES.fetch(accusative ? :accusative : :nominative)
+      form = if (11..14).cover?(number % 100) then many
+             elsif number % 10 == 1 then one
+             elsif (2..4).cover?(number % 10) then few
+             else many
+             end
+      "#{number} #{form}"
     end
 
     # "12.5" -> "+12.5", "-3" -> "−3": a money amount that keeps its sign.
@@ -523,7 +541,7 @@ module ZeroXDA::Market::TelegramBot
       follower = card.fetch("follower")
       return head if verdict == "insufficient_data" || follower["hit_rate_lower_bound"].nil? || follower["average_return"].nil?
 
-      numbers = format(text(locale, :record_numbers), count: count, bound: percent(follower["hit_rate_lower_bound"], signed: false),
+      numbers = format(text(locale, :record_numbers), trades: trades_text(locale, count), bound: percent(follower["hit_rate_lower_bound"], signed: false),
                                                       avg: percent(follower["average_return"]))
       "#{head} · #{numbers}"
     rescue TradingLabAPI::Error, ArgumentError, KeyError
