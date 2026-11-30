@@ -93,7 +93,7 @@ module ZeroXDA::Market::TelegramBot
       attempts = 0
       begin
         workspace = workspace_for(broker)
-        @hub.deliver_opening(workspace_id: workspace, opening: opening)
+        deliver(workspace, opening)
         "sent"
       rescue PrismHubClient::Denied
         # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
@@ -104,6 +104,18 @@ module ZeroXDA::Market::TelegramBot
       end
     rescue PrismHubClient::Rejected, ArgumentError, KeyError
       "undeliverable"
+    end
+
+    # An opening Hub does not accept as v2 (a Hub that has not been updated yet) is sent once more in its
+    # original form, so a Hub that lags behind never costs the openings people already receive. A close or a
+    # losing streak has no older form: Hub's refusal of it stands.
+    def deliver(workspace, opening)
+      @hub.deliver_opening(workspace_id: workspace, opening: opening)
+    rescue PrismHubClient::Rejected
+      older = TraderWatchPreview.older(opening)
+      raise unless older
+
+      @hub.deliver_opening(workspace_id: workspace, opening: older)
     end
 
     # A person who has never been delivered to is onboarded and bound to their private chat now; the

@@ -83,7 +83,11 @@ then Prism Porter and Prism Hub (which must accept the three kinds), and the bot
 schema 2 before Hub accepts it has its news refused as `undeliverable`.
 
 The relay runs only when Trading Lab and Hub are both configured (`TRADING_LAB_ORIGIN`, `TRADING_LAB_TOKEN`,
-`PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), as one poller every 15 s. For an opening, as before:
+`PRISM_HUB_BASE_URL`, `PRISM_MARKET_HUB_TOKEN`), as one poller every 15 s. A Hub that has not been updated refuses a v2 opening; the relay then sends the same opening once more in its
+original form (without the stake, quote and record), so a Hub that lags behind never costs the openings people
+already receive. A close and a losing streak have no older form, so an old Hub's refusal of them stands.
+
+For an opening, as before:
 
 1. It reads pending openings from Trading Lab's Prism feed (`GET /v1/watch/prism-notifications`). Each
    belongs to an opaque owner reference.

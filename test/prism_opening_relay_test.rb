@@ -159,6 +159,55 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal RECORD, seen.dig("artifact", "payload", "trader_record")
   end
 
+  def opening_v2_row(id)
+    row(id).tap do |item|
+      item["artifact"]["payload"] = item["artifact"]["payload"].merge(
+        "schema_version" => "trading-lab.lead-opening.v2", "stake" => STAKE, "trader_record" => RECORD,
+        "quote" => { "status" => "missing", "last" => nil, "bid" => nil, "ask" => nil, "entry_price" => nil, "entry_slippage_bps" => nil,
+                     "exchange_updated_at" => nil, "fetched_at" => nil }
+      )
+    end
+  end
+
+  # A Hub that has not been updated refuses v2 and the news Porter has no card for.
+  def old_hub
+    FakeHub.new.tap do |hub|
+      hub.on_deliver = lambda do |_workspace, opening|
+        payload = opening.dig("artifact", "payload")
+        raise Hub::Rejected, "Hub rejected the request (hub.trader_watch.invalid)" unless payload["schema_version"] == "trading-lab.lead-opening.v1"
+        true
+      end
+    end
+  end
+
+  def test_an_opening_an_old_hub_refuses_is_sent_in_its_original_form
+    seen = []
+    hub = old_hub
+    delivering = hub.on_deliver
+    hub.on_deliver = ->(workspace, opening) { seen << opening.dig("artifact", "payload"); delivering.call(workspace, opening) }
+    subject = relay(rows: [opening_v2_row(1)], hub: hub)
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 1, "outcome" => "sent" }], @lab.acks
+    assert_equal %w[trading-lab.lead-opening.v2 trading-lab.lead-opening.v1], seen.map { |payload| payload["schema_version"] }
+    assert_equal %w[schema_version venue trader_code instrument side exchange_opened_at observed_at detection_lag_seconds].sort, seen.last.keys.sort
+  end
+
+  def test_news_without_an_older_form_stays_refused_by_an_old_hub
+    subject = relay(rows: [close_row(2), streak_row(3)], hub: old_hub)
+    subject.deliver_pending
+
+    assert_equal [[2, "undeliverable"], [3, "undeliverable"]], @lab.acks.map { |ack| ack.values_at("id", "outcome") }
+  end
+
+  def test_an_opening_refused_in_both_forms_is_undeliverable
+    hub = FakeHub.new
+    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "Hub rejected the request (hub.trader_watch.expired)" }
+    relay(rows: [opening_v2_row(1)], hub: hub).deliver_pending
+
+    assert_equal [{ "id" => 1, "outcome" => "undeliverable" }], @lab.acks
+  end
+
   def test_news_that_does_not_fit_its_kind_is_undeliverable
     wrong_id = close_row(4).tap { |item| item["artifact"]["artifact_id"] = "trading-lab-lead-opening-4" }
     wrong_schema = streak_row(5).tap { |item| item["artifact"]["payload"]["schema_version"] = "trading-lab.lead-close.v1" }
