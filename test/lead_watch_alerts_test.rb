@@ -166,6 +166,33 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
   end
 
+  def test_watch_menu_changes_refresh_the_existing_list_after_restart
+    Dir.mktmpdir do |directory|
+      lab = tracking_lab(code_of(1))
+      service, telegram = alerts(lab, [user(1)], list_state_dir: directory)
+      service.show_watch_list(list_message)
+      # The action originates from a separate /watch menu message.
+      menu_id = telegram.send_message(chat_id: 1, text: "Trader menu").fetch("message_id")
+      restarted, _ = alerts(lab, [user(1)], telegram, list_state_dir: directory)
+      trader = code_of(2)
+
+      %w[s u].each do |action|
+        press = callback("w#{action}:#{trader}")
+        press.fetch("message")["message_id"] = menu_id
+        restarted.handle_action(press, action, trader)
+      end
+
+      assert_equal 2, telegram.sent.size
+      list_edits = telegram.edits.select { |edit| edit[:message_id] == 55 }
+      assert_equal ["📋 Підписки: 2 з 20", "📋 Підписки: 1 з 20"],
+                   list_edits.map { |edit| edit[:text].lines.first.chomp }
+      assert_includes data_of(list_edits.first[:reply_markup]), "wd:#{trader}"
+      refute_includes data_of(list_edits.last[:reply_markup]), "wd:#{trader}"
+      assert_equal [[:subscribe, owner(1), trader], [:unsubscribe, owner(1), trader]],
+                   lab.calls.map { |call| call.take(3) }
+    end
+  end
+
   def test_watch_list_reuses_its_message_after_a_bot_restart
     Dir.mktmpdir do |directory|
       lab = tracking_lab(code_of(1))

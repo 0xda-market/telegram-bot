@@ -148,7 +148,7 @@ module ZeroXDA::Market::TelegramBot
 
       chat_id = chat.fetch("id")
       owner = @lab.watch_owner_reference(user.fetch("id"))
-      with_list_message(chat_id) do |message_id|
+      with_list_message(owner, chat_id) do |message_id|
         body, markup = list_view(locale, subscriptions(owner))
         show_list_message(chat_id, message_id, body, markup)
       end
@@ -169,9 +169,9 @@ module ZeroXDA::Market::TelegramBot
       return answer(callback, text(locale, :brokers_only)) unless broker?(user)
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
+      chat_id = chat.fetch("id")
       if LIST_ACTIONS.include?(action)
-        chat_id = chat.fetch("id")
-        return with_list_message(chat_id) do |current_id|
+        return with_list_message(owner, chat_id) do |current_id|
           message_id = callback.fetch("message").fetch("message_id")
           if current_id && current_id != message_id
             answer(callback, text(locale, :list_replaced))
@@ -184,12 +184,19 @@ module ZeroXDA::Market::TelegramBot
       end
 
       label = label_for(owner, unique_code)
+      with_list_message(owner, chat_id) do |message_id|
+        if action == "s"
+          @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
+        else
+          @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
+        end
+        refresh_list_message(owner, chat_id, message_id, locale) if message_id
+      end
+
       if action == "s"
-        @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
         edit(callback, result_text(locale, :subscribed, :subscribed_hint, label, unique_code), following_keyboard(locale, unique_code))
         answer(callback, text(locale, :done_subscribed))
       else
-        @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
         edit(callback, result_text(locale, :unsubscribed, :unsubscribed_hint, label, unique_code), follow_keyboard(locale, unique_code))
         answer(callback, text(locale, :done_unsubscribed))
       end
@@ -201,15 +208,27 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    def with_list_message(chat_id)
+    # Trading Lab owns subscriptions by owner reference and trader code.
+    # This store only maps an owner's list to a message in a Telegram chat.
+    def with_list_message(owner, chat_id)
       @list_locks[chat_id.hash % @list_locks.length].synchronize do
         if @list_state_dir
           store = PStore.new(File.join(@list_state_dir, "#{Integer(chat_id)}.pstore"))
-          store.transaction { store[:message_id] = yield store[:message_id] }
+          store.transaction { store[owner] = yield store[owner] }
         else
-          @list_messages[chat_id] = yield @list_messages[chat_id]
+          key = [owner, chat_id]
+          @list_messages[key] = yield @list_messages[key]
         end
       end
+    end
+
+    def refresh_list_message(owner, chat_id, message_id, locale)
+      body, markup = list_view(locale, subscriptions(owner))
+      show_list_message(chat_id, message_id, body, markup)
+    rescue TradingLabAPI::Error, TelegramAPI::Error => error
+      # The subscription already changed. Keep the binding so /watch_list can retry the refresh.
+      warn "Watch list message refresh failed (#{error.class})"
+      message_id
     end
 
     def show_list_message(chat_id, message_id, body, markup)
