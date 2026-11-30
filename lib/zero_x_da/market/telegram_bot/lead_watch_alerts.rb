@@ -43,6 +43,19 @@ module ZeroXDA::Market::TelegramBot
         verdict_mixed: "🟡 змішаний",
         verdict_rarely_misses: "🟢 рідко промазує",
         record_numbers: "%<count>s угод · влучання не менше %<bound>s · середній %<avg>s на угоду",
+        bank_title: "💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні",
+        bank_start: "Старт %<date>s · %<cash>s USDT · %<share>s капіталу на угоду",
+        bank_equity: "Капітал: %<equity>s USDT (%<return>s)",
+        bank_trades: "Закрито угод: %<closed>s · виграшів %<wins>s · програшів %<losses>s · просадка %<drawdown>s",
+        bank_open: "Відкрито копій: %<count>s · нереалізовано %<pnl>s USDT",
+        bank_traders: "За трейдерами:",
+        bank_trader: "• %<code>s: %<pnl>s USDT за %<trades>s угод",
+        bank_empty: "Угод ще не було: банк чекає на нові відкриття відібраних трейдерів.",
+        bank_missing: "Паперовий банк ще не запущено.",
+        screen_title: "🔎 Відбір скринера %<date>s: пройшли %<passed>s з %<candidates>s",
+        screen_row: "%<rank>s. %<name>s — підписник %<return>s, просадка %<drawdown>s, %<copied>s угод",
+        screen_missing: "Скринер ще не завершив перший відбір.",
+        bank_disclaimer: "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Угорі ті, за ким ви стежите. Внизу найкращі трейдери OKX, яких у вас ще немає: натисніть, щоб підписатися, і наступний найкращий займе його місце.",
@@ -83,6 +96,19 @@ module ZeroXDA::Market::TelegramBot
         verdict_mixed: "🟡 mixed",
         verdict_rarely_misses: "🟢 rarely misses",
         record_numbers: "%<count>s trades · hit rate at least %<bound>s · average %<avg>s per trade",
+        bank_title: "💼 Trading Lab paper bank — virtual money, not real",
+        bank_start: "Started %<date>s · %<cash>s USDT · %<share>s of equity per trade",
+        bank_equity: "Equity: %<equity>s USDT (%<return>s)",
+        bank_trades: "Closed trades: %<closed>s · won %<wins>s · lost %<losses>s · drawdown %<drawdown>s",
+        bank_open: "Open copies: %<count>s · unrealized %<pnl>s USDT",
+        bank_traders: "By trader:",
+        bank_trader: "• %<code>s: %<pnl>s USDT over %<trades>s trades",
+        bank_empty: "No trades yet: the bank waits for new openings of the chosen traders.",
+        bank_missing: "The paper bank has not started yet.",
+        screen_title: "🔎 Screener's choice of %<date>s: %<passed>s of %<candidates>s passed",
+        screen_row: "%<rank>s. %<name>s — follower %<return>s, drawdown %<drawdown>s, %<copied>s trades",
+        screen_missing: "The screener has not finished its first screening yet.",
+        bank_disclaimer: "A paper result under Trading Lab's rules, not advice and no promise of profit.",
         not_advice: "Information only, not advice. The decision is yours.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Your traders are on top. Below are the best OKX traders you do not follow yet: tap one to follow, and the next best takes its place.",
@@ -152,6 +178,21 @@ module ZeroXDA::Market::TelegramBot
                              reply_markup: rows.empty? ? nil : keyboard(rows))
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
+    end
+
+    # The paper bank and the screener's latest choice, in one message for an active broker or admin.
+    # Either part that Trading Lab cannot give says so; the other is still shown.
+    def show_bank(message)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+
+      from = message.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
+
+      lines = [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
+      @telegram.send_message(chat_id: chat.fetch("id"), text: lines.join("\n"))
     end
 
     def show_watch_list(message)
@@ -418,6 +459,56 @@ module ZeroXDA::Market::TelegramBot
     # Not every phrase names the trader; formatting one that does not would warn.
     def labelled(template, label)
       template.include?("%<label>s") ? format(template, label: label) : template
+    end
+
+    def bank_lines(locale)
+      bank = @lab.paper_bank
+      rules = bank.fetch("rules")
+      lines = [
+        format(text(locale, :bank_start), date: bank.fetch("started_at").to_s[0, 10], cash: plain(rules["starting_cash"], places: 2),
+                                          share: percent(rules["stake_share"], signed: false)),
+        format(text(locale, :bank_equity), equity: plain(bank["equity"], places: 2), return: percent(bank["return"]))
+      ]
+      closed = bank.fetch("trades_closed").to_i
+      open = bank.fetch("open_positions").size
+      return lines + [text(locale, :bank_empty)] if closed.zero? && open.zero?
+
+      lines << format(text(locale, :bank_trades), closed: closed, wins: bank["wins"], losses: bank["losses"],
+                                                  drawdown: percent(bank["max_drawdown_realized"], signed: false))
+      lines << format(text(locale, :bank_open), count: open, pnl: signed_plain(bank["unrealized_pnl"]))
+      traders = bank.fetch("by_trader").first(5)
+      return lines if traders.empty?
+
+      lines + [text(locale, :bank_traders)] + traders.map do |item|
+        format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]), trades: item["trades"])
+      end
+    rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
+      [text(locale, :bank_missing)]
+    end
+
+    def screen_lines(locale)
+      screening = @lab.screening(limit: 10)
+      return [text(locale, :screen_missing)] unless screening
+
+      chosen = screening.fetch("results").select { |item| item["passed"] }
+      [format(text(locale, :screen_title), date: screening.fetch("finished_at").to_s[0, 10], passed: screening["passed"],
+                                          candidates: screening["candidates"])] +
+        chosen.map do |item|
+          metrics = item.fetch("metrics")
+          name = item["nickname"].to_s.strip.empty? ? item["unique_code"] : item["nickname"].to_s.strip[0, 32]
+          format(text(locale, :screen_row), rank: item["rank"], name: name, return: percent(metrics["follower_return"]),
+                                            drawdown: percent(metrics["max_drawdown"], signed: false), copied: metrics["copied"])
+        end
+    rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
+      [text(locale, :screen_missing)]
+    end
+
+    # "12.5" -> "+12.5", "-3" -> "−3": a money amount that keeps its sign.
+    def signed_plain(value)
+      amount = plain(value, places: 2)
+      return amount if amount == "—"
+
+      amount.start_with?("-") ? "−#{amount.delete_prefix('-')}" : (BigDecimal(amount).zero? ? "0" : "+#{amount}")
     end
 
     # The trader's record for a follower, in one phrase: the verdict and, once there is enough data, the

@@ -26,6 +26,20 @@ class LeadWatchAlertsTest < Minitest::Test
       @scorecards.fetch(unique_code) { scorecard("insufficient_data", measured: 3) }
     end
 
+    attr_accessor :bank, :screen, :bank_failure
+
+    def paper_bank
+      raise @bank_failure if @bank_failure
+      @bank || { "name" => "screened", "started_at" => "2026-11-30T19:34:11.000Z",
+                 "rules" => { "starting_cash" => "1000.0", "stake_share" => "0.1" }, "equity" => "1000.0", "return" => "0.0",
+                 "trades_closed" => 0, "wins" => 0, "losses" => 0, "max_drawdown_realized" => "0.0", "unrealized_pnl" => "0.0",
+                 "open_positions" => [], "by_trader" => [] }
+    end
+
+    def screening(limit:)
+      @screen
+    end
+
     def scorecard(verdict, measured: 34, bound: "0.5801", average: "0.008")
       { "unique_code" => "x", "verdict" => verdict, "trades_measured" => measured, "method" => { "min_trades" => 20 },
         "follower" => { "hit_rate_lower_bound" => bound, "average_return" => average } }
@@ -163,6 +177,56 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(lab, [user(1)])
     service.handle_action(callback("ws:#{CODE}"), "s", CODE)
     refute_includes telegram.edits.last[:text], "buy_now", "an unknown verdict is never shown"
+  end
+
+  def bank_message(from: 1, language: "uk") = { "chat" => { "id" => from, "type" => "private" }, "from" => { "id" => from, "language_code" => language } }
+
+  def test_bank_shows_the_paper_bank_and_the_screeners_choice
+    lab = FakeLab.new
+    lab.bank = lab.paper_bank.merge("equity" => "1012.4", "return" => "0.0124", "trades_closed" => 7, "wins" => 5, "losses" => 2,
+                                    "max_drawdown_realized" => "0.018", "unrealized_pnl" => "2.1", "open_positions" => [{}, {}, {}],
+                                    "by_trader" => [{ "unique_code" => "89CB0185A6F9BB72", "pnl" => "8.2", "trades" => 4 },
+                                                    { "unique_code" => "F9EB111554B99DC4", "pnl" => "-1.5", "trades" => 3 }])
+    lab.screen = { "finished_at" => "2026-11-30T19:50:00.000000+00:00", "candidates" => 50, "passed" => 2,
+                   "results" => [{ "unique_code" => "89CB0185A6F9BB72", "nickname" => "Exhausted-Gain-Agave", "passed" => true, "rank" => 1,
+                                   "metrics" => { "follower_return" => "0.129", "max_drawdown" => "0.027", "copied" => 85 } },
+                                 { "unique_code" => "CEB867A1A00B6682", "nickname" => "x", "passed" => false, "rank" => nil, "metrics" => {} }] }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+
+    assert_equal ["💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні", "",
+                  "Старт 2026-11-30 · 1000 USDT · 10% капіталу на угоду", "Капітал: 1012.4 USDT (+1.24%)",
+                  "Закрито угод: 7 · виграшів 5 · програшів 2 · просадка 1.8%", "Відкрито копій: 3 · нереалізовано +2.1 USDT",
+                  "За трейдерами:", "• 89CB0185A6F9BB72: +8.2 USDT за 4 угод", "• F9EB111554B99DC4: −1.5 USDT за 3 угод", "",
+                  "🔎 Відбір скринера 2026-11-30: пройшли 2 з 50",
+                  "1. Exhausted-Gain-Agave — підписник +12.9%, просадка 2.7%, 85 угод", "",
+                  "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку."], telegram.sent.last[:text].lines.map(&:chomp)
+  end
+
+  def test_bank_before_any_trade_or_screening_says_what_it_waits_for
+    service, telegram = alerts(FakeLab.new, [user(1)])
+    service.show_bank(bank_message(language: "en"))
+    text = telegram.sent.last[:text]
+    assert_includes text, "Equity: 1000 USDT (0%)"
+    assert_includes text, "No trades yet: the bank waits for new openings of the chosen traders."
+    assert_includes text, "The screener has not finished its first screening yet."
+  end
+
+  def test_bank_says_which_part_is_unavailable_and_is_for_brokers_only_in_private
+    lab = FakeLab.new
+    lab.bank_failure = Bot::TradingLabAPI::Error.new("down")
+    lab.screen = { "finished_at" => "2026-11-30", "candidates" => 50, "passed" => 0, "results" => [] }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+    assert_includes telegram.sent.last[:text], "Паперовий банк ще не запущено."
+    assert_includes telegram.sent.last[:text], "пройшли 0 з 50"
+    client, = alerts(FakeLab.new, [user(1, role: "client")])
+    client_telegram = client.instance_variable_get(:@telegram)
+    client.show_bank(bank_message)
+    assert_equal "Стеження за трейдерами доступне брокерам.", client_telegram.sent.last[:text]
+    group, group_telegram = alerts(FakeLab.new, [user(1)])
+    group.show_bank(bank_message.merge("chat" => { "id" => -5, "type" => "group" }))
+    assert_empty group_telegram.sent
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows

@@ -261,6 +261,18 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.trader_scorecard("../x") }
   end
 
+  def test_paper_bank_and_screening
+    with_lab(200, JSON.generate(status: "ok", data: { name: "screened", equity: "1012.4" })) do |client, seen|
+      assert_equal "1012.4", client.paper_bank["equity"]
+      assert_equal "GET /v1/paper/bank HTTP/1.1", seen.first
+    end
+    with_lab(200, JSON.generate(status: "ok", data: { screening: nil })) do |client, seen|
+      assert_nil client.screening(limit: 3)
+      assert_equal "GET /v1/screen/leaders?limit=3 HTTP/1.1", seen.first
+    end
+    assert_raises(ArgumentError) { build("http://market-trading-lab:1927").screening(limit: 0) }
+  end
+
   def test_the_prism_feed_asks_for_schema_2_only_when_told_to
     feed = JSON.generate(status: "ok", data: { notifications: [] })
     with_lab(200, feed) do |client, seen|

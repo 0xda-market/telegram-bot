@@ -13,6 +13,7 @@ module ZeroXDA::Market::TelegramBot
         "en_US" => {
           watch: "👀 follow a trader",
           watch_list: "📋 my subscriptions",
+          bank: "💼 paper bank",
           start: "🔐 authorization",
           buy: "🛍️ buy",
           status: "👤 account status",
@@ -28,6 +29,7 @@ module ZeroXDA::Market::TelegramBot
         "uk_UA" => {
           watch: "👀 стежити за трейдером",
           watch_list: "📋 мої підписки",
+          bank: "💼 паперовий банк",
           start: "🔐 авторизація",
           buy: "🛍️ купити",
           status: "👤 власний статус",
@@ -43,6 +45,7 @@ module ZeroXDA::Market::TelegramBot
         "ru_RU" => {
           watch: "👀 следить за трейдером",
           watch_list: "📋 мои подписки",
+          bank: "💼 бумажный банк",
           start: "🔐 авторизация",
           buy: "🛍️ купить",
           status: "👤 статус аккаунта",
@@ -58,6 +61,7 @@ module ZeroXDA::Market::TelegramBot
         "fr_FR" => {
           watch: "👀 suivre un trader",
           watch_list: "📋 mes abonnements",
+          bank: "💼 banque fictive",
           start: "🔐 autorisation",
           buy: "🛍️ acheter",
           status: "👤 état du compte",
@@ -73,6 +77,7 @@ module ZeroXDA::Market::TelegramBot
         "es_ES" => {
           watch: "👀 seguir a un trader",
           watch_list: "📋 mis suscripciones",
+          bank: "💼 banco simulado",
           start: "🔐 autorización",
           buy: "🛍️ comprar",
           status: "👤 estado de la cuenta",
@@ -88,6 +93,7 @@ module ZeroXDA::Market::TelegramBot
         "de_DE" => {
           watch: "👀 Trader folgen",
           watch_list: "📋 meine Abos",
+          bank: "💼 Papier-Bank",
           start: "🔐 Autorisierung",
           buy: "🛍️ kaufen",
           status: "👤 Kontostatus",
@@ -103,7 +109,7 @@ module ZeroXDA::Market::TelegramBot
       }.freeze
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
-      WATCH_COMMANDS = %i[watch watch_list].freeze
+      WATCH_COMMANDS = %i[watch watch_list bank].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze

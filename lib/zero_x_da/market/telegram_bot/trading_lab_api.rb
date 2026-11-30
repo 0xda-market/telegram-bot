@@ -179,6 +179,20 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader scorecard")
     end
 
+    # Trading Lab's paper bank: virtual money that follows the screener's choice, never a real balance.
+    def paper_bank
+      uri = endpoint("/v1/paper/bank")
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "paper bank")
+    end
+
+    # The latest screening of lead traders, the ones that passed first by rank; nil before the first.
+    def screening(limit: 10)
+      raise ArgumentError, "limit must be 1..100" unless limit.is_a?(Integer) && (1..100).cover?(limit)
+      uri = endpoint("/v1/screen/leaders")
+      uri.query = URI.encode_www_form(limit: limit)
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "screening").fetch("screening")
+    end
+
     def trader_summary(unique_code)
       uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/summary")
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader summary", read_timeout: 12, named_errors: WATCH_ERRORS)

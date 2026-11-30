@@ -16,6 +16,14 @@ data: `🟢 rarely misses` (the hit rate's lower bound is at least 60% over 20 o
 `🔴 not copyable` (a follower loses money however often the trader wins) or `⏳ not enough data (n of 20
 trades)`. A record Trading Lab cannot give is left out; it never blocks a screen.
 
+`/bank` shows, to the same active brokers and admins in a private chat, Trading Lab's **paper bank** and its
+**screener's choice** in one message: the bank's start and rules, equity and return, closed trades with wins,
+losses and drawdown, open copies with their unrealized result and the result per trader
+(`GET /v1/paper/bank`), then the traders the latest screening chose with what a follower would have made, the
+drawdown and the number of trades (`GET /v1/screen/leaders?limit=10`). The bank is virtual money following the
+screener's choice live; the message says so, and that it is no advice. A part Trading Lab cannot give is said to
+be unavailable while the other is still shown.
+
 `/watch_list` is one screen that is edited in place. The broker's subscriptions are on top, each
 with its own unfollow button, and below them the best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
