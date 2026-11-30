@@ -22,6 +22,9 @@ module ZeroXDA::Market::TelegramBot
     # The same roles that may use the Mini App's Trading tab (TelegramWebAppService).
     ROLES = %w[broker admin].freeze
     MAX_LABELS = 1_000
+    # How long a trader's record is reused: it changes only when a trade closes.
+    RECORD_TTL_SECONDS = 60
+    VERDICTS = %w[insufficient_data not_copyable mixed rarely_misses].freeze
 
     COPY = {
       "uk" => {
@@ -34,6 +37,12 @@ module ZeroXDA::Market::TelegramBot
         rating: "Рейтинг за 90 днів: дохідність %<ninety>s · PnL %<pnl>s USDT",
         rating_days: "Прибуткових днів %<profit>s з %<total>s · частка прибуткових %<win>s · за останній день %<day>s",
         rating_unavailable: "Рейтинг тимчасово недоступний.",
+        record: "Для підписника за сигналами Trading Lab: %<verdict>s",
+        verdict_insufficient_data: "⏳ мало даних · %<count>s з %<needed>s угод",
+        verdict_not_copyable: "🔴 не копіюється · підписник у мінусі",
+        verdict_mixed: "🟡 змішаний",
+        verdict_rarely_misses: "🟢 рідко промазує",
+        record_numbers: "%<count>s угод · влучання не менше %<bound>s · середній %<avg>s на угоду",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Угорі ті, за ким ви стежите. Внизу найкращі трейдери OKX, яких у вас ще немає: натисніть, щоб підписатися, і наступний найкращий займе його місце.",
@@ -68,6 +77,12 @@ module ZeroXDA::Market::TelegramBot
         rating: "90-day record: return %<ninety>s · PnL %<pnl>s USDT",
         rating_days: "Profitable days %<profit>s of %<total>s · win ratio %<win>s · last day %<day>s",
         rating_unavailable: "The record is unavailable right now.",
+        record: "For a follower of Trading Lab's signals: %<verdict>s",
+        verdict_insufficient_data: "⏳ not enough data · %<count>s of %<needed>s trades",
+        verdict_not_copyable: "🔴 not copyable · a follower loses money",
+        verdict_mixed: "🟡 mixed",
+        verdict_rarely_misses: "🟢 rarely misses",
+        record_numbers: "%<count>s trades · hit rate at least %<bound>s · average %<avg>s per trade",
         not_advice: "Information only, not advice. The decision is yours.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Your traders are on top. Below are the best OKX traders you do not follow yet: tap one to follow, and the next best takes its place.",
@@ -101,6 +116,8 @@ module ZeroXDA::Market::TelegramBot
       @web_app_url = web_app_url
       @labels = {}
       @labels_lock = Mutex.new
+      @records = {}
+      @records_lock = Mutex.new
       @list_state_dir = list_state_dir
       FileUtils.mkdir_p(@list_state_dir, mode: 0o700) if @list_state_dir
       @list_messages = {}
@@ -299,6 +316,8 @@ module ZeroXDA::Market::TelegramBot
       lines << format(text(locale, :list_removed), label: removed.last) if removed
       lines << text(locale, notice) if notice
       lines << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
+      records = followed.filter_map { |code, label| (record = record_text(locale, code)) && "• #{label} — #{record}" }
+      lines += ["", *records, ""] unless records.empty?
       rows = followed.map { |code, label| [button("✅ #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
       unless picks.empty?
         rows << [{ text: text(locale, :list_divider), callback_data: "wn" }]
@@ -389,6 +408,8 @@ module ZeroXDA::Market::TelegramBot
 
     def result_text(locale, title, hint, label, unique_code)
       lines = [labelled(text(locale, title), label), ""]
+      record = record_text(locale, unique_code)
+      lines << format(text(locale, :record), verdict: record) if record
       lines += rating_lines(locale, unique_code)
       lines += ["", labelled(text(locale, hint), label), text(locale, :not_advice)]
       lines.join("\n")
@@ -397,6 +418,38 @@ module ZeroXDA::Market::TelegramBot
     # Not every phrase names the trader; formatting one that does not would warn.
     def labelled(template, label)
       template.include?("%<label>s") ? format(template, label: label) : template
+    end
+
+    # The trader's record for a follower, in one phrase: the verdict and, once there is enough data, the
+    # numbers it rests on. Nothing when Trading Lab cannot say, so a missing record never breaks a screen.
+    def record_text(locale, unique_code)
+      card = scorecard(unique_code)
+      verdict = card.fetch("verdict")
+      return nil unless VERDICTS.include?(verdict)
+
+      count = card.fetch("trades_measured")
+      head = format(text(locale, :"verdict_#{verdict}"), count: count, needed: card.dig("method", "min_trades"))
+      follower = card.fetch("follower")
+      return head if verdict == "insufficient_data" || follower["hit_rate_lower_bound"].nil? || follower["average_return"].nil?
+
+      numbers = format(text(locale, :record_numbers), count: count, bound: percent(follower["hit_rate_lower_bound"], signed: false),
+                                                      avg: percent(follower["average_return"]))
+      "#{head} · #{numbers}"
+    rescue TradingLabAPI::Error, ArgumentError, KeyError
+      nil
+    end
+
+    def scorecard(unique_code)
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      cached = @records_lock.synchronize { @records[unique_code] }
+      return cached.last if cached && now - cached.first < RECORD_TTL_SECONDS
+
+      card = @lab.trader_scorecard(unique_code)
+      @records_lock.synchronize do
+        @records.shift while @records.size >= MAX_LABELS && !@records.key?(unique_code)
+        @records[unique_code] = [now, card]
+      end
+      card
     end
 
     def rating_lines(locale, unique_code)

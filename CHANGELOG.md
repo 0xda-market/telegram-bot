@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Trader Watch states how following a trader has paid a follower, not only his own 90-day record: after
+  following and in `/watch_list`, a verdict (rarely misses, mixed, not copyable, not enough data) with the
+  hit rate's lower bound and the average result per trade, from Trading Lab's scorecard. The relay now also
+  carries the trader's stake and the entry a follower could have had with each opening, a confirmed close
+  with its result, and a losing streak (Trading Lab Prism feed, schema 2).
+
 - 0x1 Special for seeds in the chat. The offer asks 0x1 Identity about the
   Telegram account that pressed it: an unconnected account is sent to sign in to
   0x1, and is told when its Bond already has another Telegram account; a

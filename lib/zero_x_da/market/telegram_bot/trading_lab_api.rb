@@ -150,10 +150,13 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "watch unsubscribe")
     end
 
-    def prism_watch_openings(limit: 10)
+    # Pending Trader Watch news. Schema 1 is openings only; schema 2 also carries the trader's stake and
+    # the quote at the signal, confirmed closes and losing streaks, each with the trader's record.
+    def prism_watch_openings(limit: 10, schema: 1)
       raise ArgumentError, "limit must be 1..100" unless limit.is_a?(Integer) && (1..100).cover?(limit)
+      raise ArgumentError, "schema must be 1 or 2" unless [1, 2].include?(schema)
       uri = endpoint("/v1/watch/prism-notifications")
-      uri.query = URI.encode_www_form(limit: limit)
+      uri.query = URI.encode_www_form({ limit: limit }.merge(schema == 2 ? { schema: 2 } : {}))
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "watch opening preview").fetch("notifications")
     end
 
@@ -167,6 +170,13 @@ module ZeroXDA::Market::TelegramBot
       request["content-type"] = "application/json"
       request.body = JSON.generate(acks: acks)
       perform(uri, request, "watch opening acknowledgement").fetch("recorded")
+    end
+
+    # How following this trader has paid a follower, from Trading Lab's own record (a verdict and the
+    # numbers behind it). It reads Trading Lab's database only, so it is quick.
+    def trader_scorecard(unique_code)
+      uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/scorecard")
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader scorecard")
     end
 
     def trader_summary(unique_code)

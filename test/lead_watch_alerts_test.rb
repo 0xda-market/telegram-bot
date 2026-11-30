@@ -10,11 +10,25 @@ class LeadWatchAlertsTest < Minitest::Test
   CODE = "FE701D3CB0AC0E8F"
 
   class FakeLab
-    attr_reader :calls
-    attr_accessor :failure, :summary_failure, :followed
+    attr_reader :calls, :scorecard_reads
+    attr_accessor :failure, :summary_failure, :followed, :scorecards, :scorecard_failure
 
     def initialize
       @calls = []
+      @scorecards = {}
+      @scorecard_reads = []
+    end
+
+    # What Trading Lab says of a follower's record; by default a trader with too few trades.
+    def trader_scorecard(unique_code)
+      raise @scorecard_failure if @scorecard_failure
+      @scorecard_reads << unique_code
+      @scorecards.fetch(unique_code) { scorecard("insufficient_data", measured: 3) }
+    end
+
+    def scorecard(verdict, measured: 34, bound: "0.5801", average: "0.008")
+      { "unique_code" => "x", "verdict" => verdict, "trades_measured" => measured, "method" => { "min_trades" => 20 },
+        "follower" => { "hit_rate_lower_bound" => bound, "average_return" => average } }
     end
 
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
@@ -99,11 +113,56 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [:subscribe, owner(1), CODE, "Kelcrypto (mine)"], lab.calls.last, "the owner label takes precedence"
     edit = telegram.edits.last
     assert_equal [1, 55], [edit[:chat_id], edit[:message_id]]
-    assert_equal ["✅ Ви підписані на Kelcrypto (mine)", "", "Рейтинг за 90 днів: дохідність +565.11% · PnL 692347.63 USDT",
+    assert_equal ["✅ Ви підписані на Kelcrypto (mine)", "", "Для підписника за сигналами Trading Lab: ⏳ мало даних · 3 з 20 угод",
+                  "Рейтинг за 90 днів: дохідність +565.11% · PnL 692347.63 USDT",
                   "Прибуткових днів 22 з 42 · частка прибуткових 52.38% · за останній день +12.76%", "",
                   "Підписку збережено.", "Лише інформація, не порада. Рішення за вами."], edit[:text].lines.map(&:chomp)
     assert_equal "wu:#{CODE}", edit[:reply_markup][:inline_keyboard].first.first[:callback_data]
     assert_equal ["Підписано"], telegram.answers
+  end
+
+  def test_follow_shows_the_verdict_with_the_numbers_it_rests_on
+    lab = FakeLab.new
+    lab.scorecards[CODE] = lab.scorecard("rarely_misses")
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("ws:#{CODE}"), "s", CODE)
+    assert_includes telegram.edits.last[:text].lines.map(&:chomp),
+                    "Для підписника за сигналами Trading Lab: 🟢 рідко промазує · 34 угод · влучання не менше 58.01% · середній +0.8% на угоду"
+  end
+
+  def test_each_verdict_has_its_own_words_in_both_languages
+    {
+      "not_copyable" => ["🔴 не копіюється · підписник у мінусі", "🔴 not copyable · a follower loses money"],
+      "mixed" => ["🟡 змішаний · 34 угод", "🟡 mixed · 34 trades"],
+      "rarely_misses" => ["🟢 рідко промазує · 34 угод", "🟢 rarely misses · 34 trades"],
+      "insufficient_data" => ["⏳ мало даних · 34 з 20 угод", "⏳ not enough data · 34 of 20 trades"]
+    }.each do |verdict, (uk, en)|
+      lab = FakeLab.new
+      lab.scorecards[CODE] = lab.scorecard(verdict)
+      service, telegram = alerts(lab, [user(1)])
+      service.handle_action(callback("ws:#{CODE}"), "s", CODE)
+      assert_includes telegram.edits.last[:text], uk, verdict
+      english = callback("ws:#{CODE}").tap { |item| item["from"]["language_code"] = "en" }
+      service, telegram = alerts(lab, [user(1)])
+      service.handle_action(english, "s", CODE)
+      assert_includes telegram.edits.last[:text], en, verdict
+    end
+  end
+
+  def test_a_record_that_cannot_be_read_never_breaks_the_screen
+    [Bot::TradingLabAPI::Error.new("down"), KeyError.new("shape"), ArgumentError.new("bad")].each do |failure|
+      lab = FakeLab.new
+      lab.scorecard_failure = failure
+      service, telegram = alerts(lab, [user(1)])
+      service.handle_action(callback("ws:#{CODE}"), "s", CODE)
+      refute_includes telegram.edits.last[:text], "Trading Lab:"
+      assert_includes telegram.edits.last[:text], "Рейтинг за 90 днів"
+    end
+    lab = FakeLab.new
+    lab.scorecards[CODE] = lab.scorecard("buy_now")
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("ws:#{CODE}"), "s", CODE)
+    refute_includes telegram.edits.last[:text], "buy_now", "an unknown verdict is never shown"
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows
@@ -151,6 +210,30 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [ "wd:#{CODE}", "wd:#{code_of(1)}", "wd:#{code_of(2)}", "wn", "wr:#{code_of(3)}", "wr:#{code_of(4)}", "wr:#{code_of(5)}", "wc:#{revision_of(CODE, code_of(1), code_of(2))}"], data_of(sent[:reply_markup])
     assert_equal "✅ Kelcrypto (mine) · Відписатися", texts_of(sent[:reply_markup])[1]
     assert_equal "➕ Top3 · +150%", texts_of(sent[:reply_markup])[4]
+  end
+
+  def test_watch_list_names_each_followed_trader_with_the_verdict_and_reads_each_record_once_a_minute
+    lab = tracking_lab(CODE, code_of(1))
+    lab.scorecards[CODE] = lab.scorecard("rarely_misses")
+    lab.scorecards[code_of(1)] = lab.scorecard("not_copyable", bound: "0.4", average: "-0.004")
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.show_watch_list(list_message)
+
+    lines = telegram.sent.first[:text].lines.map(&:chomp)
+    assert_includes lines, "• Kelcrypto (mine) — 🟢 рідко промазує · 34 угод · влучання не менше 58.01% · середній +0.8% на угоду"
+    assert_includes lines, "• Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угод · влучання не менше 40% · середній −0.4% на угоду"
+    assert_equal 2, lab.scorecard_reads.size, "the second screen reuses what was just read"
+  end
+
+  def test_watch_list_without_records_is_the_same_screen_as_before
+    lab = tracking_lab(CODE)
+    lab.scorecard_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    refute_includes telegram.sent.last[:text], "•"
+    assert_equal "📋 Підписки: 1 з 20", telegram.sent.last[:text].lines.first.chomp
   end
 
   def test_watch_list_reuses_the_same_message_for_commands_and_subscription_changes

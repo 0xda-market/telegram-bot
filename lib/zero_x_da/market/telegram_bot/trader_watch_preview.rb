@@ -6,7 +6,33 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class TraderWatchPreview
-    FIELDS = %w[schema_version venue trader_code instrument side exchange_opened_at observed_at detection_lag_seconds].freeze
+    # What each kind of Trading Lab news may carry across the Market boundary. A shape is a Hash of
+    # field => type: :string, :nullable (a string or nil), :integer, :strings (a list of strings) or
+    # a nested shape. The payload is rebuilt from it, so extra private feed metadata cannot leave.
+    RECORD = { "verdict" => :string, "trades_measured" => :integer, "min_trades" => :integer, "hit_rate" => :nullable,
+               "hit_rate_lower_bound" => :nullable, "average_return" => :nullable }.freeze
+    STAKE = { "leverage" => :nullable, "margin" => :nullable, "size" => :nullable, "open_price" => :nullable }.freeze
+    QUOTE = { "status" => :string, "last" => :nullable, "bid" => :nullable, "ask" => :nullable, "entry_price" => :nullable,
+              "entry_slippage_bps" => :nullable, "exchange_updated_at" => :nullable, "fetched_at" => :nullable }.freeze
+    OPENING_V1 = %w[schema_version venue trader_code instrument side exchange_opened_at observed_at detection_lag_seconds]
+                 .to_h { |field| [field, :string] }.freeze
+    OPENING_V2 = OPENING_V1.merge("stake" => STAKE, "quote" => QUOTE, "trader_record" => RECORD).freeze
+    CLOSE_V1 = {
+      "schema_version" => :string, "venue" => :string, "trader_code" => :string, "instrument" => :string, "side" => :string,
+      "stake" => STAKE, "close_price" => :nullable, "exchange_opened_at" => :nullable, "exchange_closed_at" => :string,
+      "observed_at" => :string, "held_seconds" => :nullable, "trader_return" => :nullable, "trader_return_levered" => :nullable,
+      "follower_return" => :nullable, "follower_unmeasured_reason" => :nullable, "trader_record" => RECORD
+    }.freeze
+    LOSS_STREAK_V1 = {
+      "schema_version" => :string, "venue" => :string, "trader_code" => :string, "losses" => :integer,
+      "last_closed_at" => :string, "pnl_ratios" => :strings, "observed_at" => :string, "trader_record" => RECORD
+    }.freeze
+    KINDS = {
+      "trading.lead-opening" => { id: "trading-lab-lead-opening-",
+                                  schemas: { "trading-lab.lead-opening.v1" => OPENING_V1, "trading-lab.lead-opening.v2" => OPENING_V2 } },
+      "trading.lead-close" => { id: "trading-lab-lead-close-", schemas: { "trading-lab.lead-close.v1" => CLOSE_V1 } },
+      "trading.lead-loss-streak" => { id: "trading-lab-lead-loss-streak-", schemas: { "trading-lab.lead-loss-streak.v1" => LOSS_STREAK_V1 } }
+    }.freeze
 
     def initialize(hub_base_url:, token:)
       base = URI.parse(hub_base_url)
@@ -20,25 +46,47 @@ module ZeroXDA::Market::TelegramBot
       @token = token
     end
 
-    # What one pending opening is allowed to carry across the Market boundary: validated, and rebuilt
-    # at both levels so future private feed metadata (the owner reference, extra fields) cannot leave.
-    def self.opening(row)
+    # What one pending item is allowed to carry across the Market boundary: validated, and rebuilt at
+    # both levels so future private feed metadata (the owner reference, extra fields) cannot leave.
+    def self.artifact(row)
       artifact = row.fetch("artifact")
+      kind = KINDS.fetch(artifact.fetch("artifact_kind")) { raise ArgumentError, "invalid Trading Lab news" }
       id = artifact.fetch("artifact_id")
       payload = artifact.fetch("payload")
-      unless id == "trading-lab-lead-opening-#{row.fetch("notification_id")}" &&
-          artifact.fetch("artifact_kind") == "trading.lead-opening" &&
-          payload.is_a?(Hash) && FIELDS.all? { |field| payload[field].is_a?(String) } &&
-          payload["schema_version"] == "trading-lab.lead-opening.v1" && row.fetch("expires_at").is_a?(String)
-        raise ArgumentError, "invalid Trading Lab opening"
+      shape = payload.is_a?(Hash) ? kind.fetch(:schemas)[payload["schema_version"]] : nil
+      unless shape && id == "#{kind.fetch(:id)}#{row.fetch("notification_id")}" && row.fetch("expires_at").is_a?(String)
+        raise ArgumentError, "invalid Trading Lab news"
       end
 
       { "expires_at" => row.fetch("expires_at"),
-        "artifact" => { "artifact_id" => id, "artifact_kind" => "trading.lead-opening", "payload" => payload.slice(*FIELDS) } }
+        "artifact" => { "artifact_id" => id, "artifact_kind" => artifact.fetch("artifact_kind"), "payload" => rebuild(payload, shape) } }
+    end
+
+    class << self
+      alias_method :opening, :artifact
+    end
+
+    def self.rebuild(value, shape)
+      raise ArgumentError, "invalid Trading Lab news" unless value.is_a?(Hash) && shape.keys.all? { |field| value.key?(field) }
+
+      shape.to_h { |field, type| [field, scalar(value.fetch(field), type)] }
+    end
+
+    def self.scalar(value, type)
+      valid = case type
+              when :string then value.is_a?(String)
+              when :nullable then value.nil? || value.is_a?(String)
+              when :integer then value.is_a?(Integer)
+              when :strings then value.is_a?(Array) && value.all?(String)
+              end
+      return value if valid
+      return rebuild(value, type) if type.is_a?(Hash)
+
+      raise ArgumentError, "invalid Trading Lab news"
     end
 
     def render(row)
-      opening = self.class.opening(row)
+      opening = self.class.artifact(row)
       id = opening.dig("artifact", "artifact_id")
       request = Net::HTTP::Post.new(@endpoint.request_uri)
       request["authorization"] = "Bearer #{@token}"
