@@ -49,7 +49,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   class FakeTelegram
     attr_reader :sent, :edits, :answers
-    attr_accessor :failure
+    attr_accessor :failure, :edit_failure
 
     def initialize
       @sent = []
@@ -60,9 +60,12 @@ class LeadWatchAlertsTest < Minitest::Test
     def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil)
       raise @failure if @failure
       @sent << { chat_id: chat_id, text: text, reply_markup: reply_markup }
+      { "message_id" => 54 + @sent.size }
     end
 
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
+      raise @edit_failure if @edit_failure
+
       @edits << { chat_id: chat_id, message_id: message_id, text: text, reply_markup: reply_markup }
     end
 
@@ -149,6 +152,43 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "➕ Top3 · +150%", texts_of(sent[:reply_markup])[4]
   end
 
+  def test_watch_list_reuses_the_same_message_for_commands_and_subscription_changes
+    lab = tracking_lab(code_of(1))
+    service, telegram = alerts(lab, [user(1), user(2)])
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wr:#{code_of(2)}"), "r", code_of(2))
+    service.show_watch_list(list_message)
+    service.show_watch_list(list_message(from: 2))
+
+    assert_equal [1, 2], telegram.sent.map { |message| message[:chat_id] }
+    assert_equal [55, 55], telegram.edits.map { |message| message[:message_id] }
+    assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_watch_list_recreates_a_deleted_message_and_ignores_its_old_buttons
+    lab = tracking_lab(code_of(1))
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
+    service.show_watch_list(list_message)
+    telegram.edit_failure = nil
+    service.handle_action(callback("wd:#{code_of(1)}"), "d", code_of(1))
+    service.show_watch_list(list_message)
+
+    assert_equal 2, telegram.sent.size
+    assert_empty lab.calls
+    assert_equal [56], telegram.edits.map { |message| message[:message_id] }
+  end
+
+  def test_watch_list_does_not_create_duplicates_on_an_edit_error
+    service, telegram = alerts(tracking_lab(code_of(1)), [user(1)])
+    service.show_watch_list(list_message)
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
+
+    assert_raises(Bot::TelegramAPI::Error) { service.show_watch_list(list_message) }
+    assert_equal 1, telegram.sent.size
+  end
+
   def test_following_one_of_the_best_moves_it_up_and_the_next_best_takes_its_place
     lab = tracking_lab(code_of(1))
     service, telegram = alerts(lab, [user(1)])
@@ -221,7 +261,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.handle_action(callback("wy:#{revision_of(CODE, OTHER)}"), "y", revision_of(CODE, OTHER))
     assert_equal [CODE, OTHER], lab.calls.select { |call| call.first == :unsubscribe }.map(&:last)
     assert_includes telegram.edits.last[:text], "Усі підписки видалено"
-    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup])
+    assert_includes data_of(telegram.edits.last[:reply_markup]), "wr:#{code_of(1)}"
   end
 
   def test_an_older_list_cannot_clear_subscriptions_added_after_it_was_drawn

@@ -5,11 +5,13 @@ require "bigdecimal"
 require "digest"
 
 require_relative "namespace"
+require_relative "telegram_api"
 require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
     ACTIONS = %w[s u d r c y b n].freeze
+    LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     SUGGESTIONS = 3
@@ -37,9 +39,10 @@ module ZeroXDA::Market::TelegramBot
         list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
         list_divider: "⭐ Найкращі, яких у вас ще немає",
         list_removed: "🔕 Ви відписалися від %<label>s.",
-        list_cleared: "🔕 Усі підписки видалено. /watch_list покаже найкращих трейдерів.",
+        list_cleared: "🔕 Усі підписки видалено.",
         unsubscribe_all: "Відписатися від усіх",
         list_changed: "ℹ️ Список підписок змінився з часу цього повідомлення. Перевірте його й повторіть.",
+        list_replaced: "Відкрийте поточний список через /watch_list.",
         list_partial: "⚠️ Не всі підписки вдалося видалити. Нижче актуальний список.",
         list_cleared_unknown: "⚠️ Підписки могли видалитися лише частково, а актуальний список зараз недоступний. Відкрийте /watch_list за хвилину.",
         confirm_all: "Відписатися від усіх %<count>d трейдерів?",
@@ -70,9 +73,10 @@ module ZeroXDA::Market::TelegramBot
         list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
         list_divider: "⭐ Best traders you do not follow",
         list_removed: "🔕 You no longer follow %<label>s.",
-        list_cleared: "🔕 All subscriptions removed. /watch_list shows the best traders.",
+        list_cleared: "🔕 All subscriptions removed.",
         unsubscribe_all: "Unfollow all",
         list_changed: "ℹ️ Your subscriptions changed since this message. Check them and try again.",
+        list_replaced: "Open the current list with /watch_list.",
         list_partial: "⚠️ Not every subscription could be removed. The current list is below.",
         list_cleared_unknown: "⚠️ Subscriptions may be removed only in part and the current list is unavailable. Open /watch_list in a minute.",
         confirm_all: "Unfollow all %<count>d traders?",
@@ -95,6 +99,8 @@ module ZeroXDA::Market::TelegramBot
       @web_app_url = web_app_url
       @labels = {}
       @labels_lock = Mutex.new
+      @list_messages = {}
+      @list_locks = Array.new(32) { Mutex.new }
     end
 
     def show_watch_menu(message)
@@ -136,8 +142,12 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
-      body, markup = list_view(locale, subscriptions(@lab.watch_owner_reference(user.fetch("id"))))
-      @telegram.send_message(chat_id: chat.fetch("id"), text: body, reply_markup: markup)
+      chat_id = chat.fetch("id")
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      list_lock(chat_id).synchronize do
+        body, markup = list_view(locale, subscriptions(owner))
+        show_list_message(chat_id, body, markup)
+      end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
@@ -155,6 +165,58 @@ module ZeroXDA::Market::TelegramBot
       return answer(callback, text(locale, :brokers_only)) unless broker?(user)
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
+      if LIST_ACTIONS.include?(action)
+        chat_id = chat.fetch("id")
+        return list_lock(chat_id).synchronize do
+          message_id = callback.fetch("message").fetch("message_id")
+          current_id = @list_messages[chat_id]
+          if current_id && current_id != message_id
+            answer(callback, text(locale, :list_replaced))
+          else
+            handle_list_action(callback, action, unique_code, locale, owner)
+            @list_messages[chat_id] = message_id
+          end
+        end
+      end
+
+      label = label_for(owner, unique_code)
+      if action == "s"
+        @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
+        edit(callback, result_text(locale, :subscribed, :subscribed_hint, label, unique_code), following_keyboard(locale, unique_code))
+        answer(callback, text(locale, :done_subscribed))
+      else
+        @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
+        edit(callback, result_text(locale, :unsubscribed, :unsubscribed_hint, label, unique_code), follow_keyboard(locale, unique_code))
+        answer(callback, text(locale, :done_unsubscribed))
+      end
+    rescue TradingLabAPI::JobError => error
+      answer(callback, COPY.fetch(locale || "en").fetch(error.code.to_sym, text(locale, :unavailable)))
+    rescue TradingLabAPI::Error
+      answer(callback, text(locale, :unavailable))
+    end
+
+    private
+
+    def list_lock(chat_id)
+      @list_locks[chat_id.hash % @list_locks.length]
+    end
+
+    def show_list_message(chat_id, body, markup)
+      message_id = @list_messages[chat_id]
+      if message_id
+        begin
+          edit_message(chat_id, message_id, body, markup)
+          return
+        rescue TelegramAPI::Error => error
+          raise unless error.message.include?("message to edit not found")
+        end
+      end
+
+      message = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
+      @list_messages[chat_id] = message.fetch("message_id")
+    end
+
+    def handle_list_action(callback, action, unique_code, locale, owner)
       case action
       when "d"
         label = label_for(owner, unique_code)
@@ -179,24 +241,8 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, nil)
       when "y"
         clear_all(callback, locale, owner, unique_code)
-      when "s"
-        label = label_for(owner, unique_code)
-        @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
-        edit(callback, result_text(locale, :subscribed, :subscribed_hint, label, unique_code), following_keyboard(locale, unique_code))
-        answer(callback, text(locale, :done_subscribed))
-      when "u"
-        label = label_for(owner, unique_code)
-        @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
-        edit(callback, result_text(locale, :unsubscribed, :unsubscribed_hint, label, unique_code), follow_keyboard(locale, unique_code))
-        answer(callback, text(locale, :done_unsubscribed))
       end
-    rescue TradingLabAPI::JobError => error
-      answer(callback, COPY.fetch(locale || "en").fetch(error.code.to_sym, text(locale, :unavailable)))
-    rescue TradingLabAPI::Error
-      answer(callback, text(locale, :unavailable))
     end
-
-    private
 
     # Codes this broker already follows, so the menu offers to unfollow them instead of following twice.
     # If the list cannot be read the error ends the command with "unavailable": a menu drawn without it
@@ -300,7 +346,7 @@ module ZeroXDA::Market::TelegramBot
         return answer(callback, text(locale, :unavailable))
       end
       if remaining.empty?
-        edit(callback, text(locale, :list_cleared), nil)
+        edit(callback, *list_view(locale, remaining, notice: :list_cleared))
       else
         edit(callback, *list_view(locale, remaining, notice: failed ? :list_partial : nil))
       end
@@ -356,8 +402,12 @@ module ZeroXDA::Market::TelegramBot
 
     def edit(callback, body, markup)
       message = callback.fetch("message")
-      @telegram.edit_message_text(chat_id: message.fetch("chat").fetch("id"), message_id: message.fetch("message_id"),
-                                  text: body, reply_markup: markup || { inline_keyboard: [] })
+      edit_message(message.fetch("chat").fetch("id"), message.fetch("message_id"), body, markup)
+    end
+
+    def edit_message(chat_id, message_id, body, markup)
+      @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
+                                  reply_markup: markup || { inline_keyboard: [] })
     end
 
     def answer(callback, body)
