@@ -10,13 +10,14 @@ class LeadWatchAlertsTest < Minitest::Test
   CODE = "FE701D3CB0AC0E8F"
 
   class FakeLab
-    attr_reader :calls, :scorecard_reads
+    attr_reader :calls, :scorecard_reads, :bank_reads
     attr_accessor :failure, :summary_failure, :followed, :scorecards, :scorecard_failure
 
     def initialize
       @calls = []
       @scorecards = {}
       @scorecard_reads = []
+      @bank_reads = 0
     end
 
     # What Trading Lab says of a follower's record; by default a trader with too few trades.
@@ -29,6 +30,7 @@ class LeadWatchAlertsTest < Minitest::Test
     attr_accessor :bank, :screen, :bank_failure
 
     def paper_bank
+      @bank_reads += 1
       raise @bank_failure if @bank_failure
       @bank || { "name" => "screened", "started_at" => "2026-11-30T19:34:11.000Z",
                  "rules" => { "starting_cash" => "1000.0", "stake_share" => "0.1" }, "equity" => "1000.0", "return" => "0.0",
@@ -98,6 +100,8 @@ class LeadWatchAlertsTest < Minitest::Test
       @sent << { chat_id: chat_id, text: text, reply_markup: reply_markup }
       { "message_id" => 54 + @sent.size }
     end
+
+    def send_tracked_message(**options) = send_message(**options)
 
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
       raise @edit_failure if @edit_failure
@@ -264,6 +268,104 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_empty group_telegram.sent
   end
 
+  def test_bank_edits_after_restart_and_skips_an_unchanged_snapshot
+    lab = FakeLab.new
+    users = [user(1, chat: "1")]
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, users, list_state_dir: dir)
+      service.show_bank(bank_message)
+      restarted, = alerts(lab, users, telegram, list_state_dir: dir)
+      restarted.refresh_bank_messages
+      assert_empty telegram.edits
+
+      lab.bank = lab.paper_bank.merge("equity" => "1015")
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.sent.size
+      assert_equal 55, telegram.edits.last[:message_id]
+      assert_includes telegram.edits.last[:text], "1015"
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.edits.size
+
+      users.clear
+      lab.bank = lab.paper_bank.merge("equity" => "1020")
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.edits.size
+    end
+  end
+
+  def test_bank_reuses_its_message_and_recreates_it_only_when_missing
+    service, telegram = alerts(FakeLab.new, [user(1, chat: "1")])
+    service.show_bank(bank_message)
+    service.show_bank(bank_message)
+    assert_equal [55], telegram.edits.map { |item| item[:message_id] }
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
+    assert_raises(Bot::TelegramAPI::Error) { service.show_bank(bank_message) }
+    assert_equal 1, telegram.sent.size
+
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
+    service.show_bank(bank_message)
+    assert_equal 2, telegram.sent.size
+    telegram.edit_failure = nil
+    service.show_bank(bank_message)
+    assert_equal 56, telegram.edits.last[:message_id]
+  end
+
+  def test_bank_refresh_unbinds_unavailable_chats_until_the_next_command
+    [
+      Bot::TelegramAPI::Error.new("Forbidden: bot was blocked by the user", status: 403),
+      Bot::TelegramAPI::Error.new("Bad Request: chat not found", status: 400)
+    ].each do |error|
+      lab = FakeLab.new
+      users = [user(1, chat: "1")]
+      Dir.mktmpdir do |dir|
+        service, telegram = alerts(lab, users, list_state_dir: dir)
+        service.show_bank(bank_message)
+        lab.bank = lab.paper_bank.merge("equity" => "1015")
+        telegram.edit_failure = error
+        assert_silent { service.refresh_bank_messages }
+
+        telegram.edit_failure = nil
+        restarted, = alerts(lab, users, telegram, list_state_dir: dir)
+        reads = lab.bank_reads
+        restarted.refresh_bank_messages
+        assert_equal reads, lab.bank_reads
+        assert_empty telegram.edits
+        restarted.show_bank(bank_message)
+        assert_equal 2, telegram.sent.size
+
+        lab.bank = lab.paper_bank.merge("equity" => "1020")
+        restarted.refresh_bank_messages
+        assert_equal 56, telegram.edits.last[:message_id]
+      end
+    end
+  end
+
+  def test_bank_refresh_retries_a_temporary_telegram_failure_with_the_same_binding
+    lab = FakeLab.new
+    service, telegram = alerts(lab, [user(1, chat: "1")])
+    service.show_bank(bank_message)
+    lab.bank = lab.paper_bank.merge("equity" => "1015")
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests", status: 429)
+    assert_output(nil, /Paper bank message edit failed/) { service.refresh_bank_messages }
+
+    telegram.edit_failure = nil
+    service.refresh_bank_messages
+    assert_equal 1, telegram.sent.size
+    assert_equal 55, telegram.edits.last[:message_id]
+    assert_includes telegram.edits.last[:text], "1015"
+  end
+
+  def test_private_trading_lab_commands_are_deleted_after_handling
+    service, telegram = alerts(tracking_lab(CODE), [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    message = bank_message.merge("message_id" => 10, "text" => "/bank")
+    bot.handle("message" => message)
+    bot.handle("message" => message.merge("message_id" => 11, "text" => "/watch_list"))
+    bot.handle("message" => message.merge("message_id" => 12, "chat" => { "id" => -1, "type" => "group" }))
+    assert_equal [10, 11], telegram.deleted.map { |item| item[:message_id] }
+    assert_equal 2, telegram.sent.size
+  end
+
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows
     lab = FakeLab.new
     other = "ABCDEF0123456789"
@@ -348,6 +450,27 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [55, 56], telegram.deleted.map { |message| message[:message_id] }
     assert_equal 1, telegram.edits.size, "only the button press edits in place"
     assert_includes telegram.sent[2][:text], "Підписки: 2 з 20"
+  end
+
+  def test_watch_and_watch_list_replace_the_same_panel_and_keep_the_bank
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Trader" }] } }
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, [user(1)], list_state_dir: dir)
+      service.show_bank(bank_message)
+      legacy_store = PStore.new(File.join(dir, "1.pstore"))
+      legacy_store.transaction { legacy_store[owner(1)] = 54 }
+
+      service.show_watch_menu(list_message)
+      service.show_watch_list(list_message)
+      service.show_watch_menu(list_message)
+      service.handle_action(callback("wd:#{CODE}").tap { _1["message"]["message_id"] = 57 }, "d", CODE)
+
+      assert_equal [54, 56, 57], telegram.deleted.map { |message| message[:message_id] }
+      assert_equal 4, telegram.sent.size
+      assert_includes telegram.answers.last, "/watch_list"
+      assert_empty lab.calls
+    end
   end
 
   def test_watch_list_command_still_answers_when_the_old_list_cannot_be_removed

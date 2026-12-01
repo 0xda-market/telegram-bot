@@ -104,6 +104,7 @@ lead_watch = if trading_lab_api
                  web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"]
                )
              end
+lead_watch&.start_bank_refresh
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
   lead_watch: lead_watch,
   special_checkout: special_checkout,
