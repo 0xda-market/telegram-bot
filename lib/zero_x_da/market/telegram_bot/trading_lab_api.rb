@@ -179,6 +179,13 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader scorecard")
     end
 
+    # A trader's return over 7, 30 and 90 days and his latest position with its result; `windows: false`
+    # asks for the latest position only. Trading Lab reads OKX at its own pace, so the wait is bounded.
+    def trader_activity(unique_code, windows: true)
+      uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/activity#{'?windows=0' unless windows}")
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader activity", read_timeout: 8)
+    end
+
     # Trading Lab's paper bank: virtual money that follows the screener's choice, never a real balance.
     def paper_bank
       uri = endpoint("/v1/paper/bank")

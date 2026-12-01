@@ -21,6 +21,17 @@ class LeadWatchAlertsTest < Minitest::Test
     end
 
     # What Trading Lab says of a follower's record; by default a trader with too few trades.
+    attr_accessor :activities, :activity_failure
+
+    def trader_activity(unique_code, windows: true)
+      raise @activity_failure if @activity_failure
+      (@activity_calls ||= []) << [unique_code, windows]
+      data = (@activities || {}).fetch(unique_code) { { "unique_code" => unique_code, "last_position" => nil, "windows" => windows ? {} : nil, "unavailable" => {} } }
+      windows ? data : data.merge("windows" => nil)
+    end
+
+    def activity_calls = @activity_calls || []
+
     def trader_scorecard(unique_code)
       raise @scorecard_failure if @scorecard_failure
       @scorecard_reads << unique_code
@@ -409,8 +420,8 @@ class LeadWatchAlertsTest < Minitest::Test
     sent = telegram.sent.last
     assert_equal "📋 Підписки: 3 з 20", sent[:text].lines.first.chomp
     assert_equal [ "wd:#{CODE}", "wd:#{code_of(1)}", "wd:#{code_of(2)}", "wn", "wr:#{code_of(3)}", "wr:#{code_of(4)}", "wr:#{code_of(5)}", "wc:#{revision_of(CODE, code_of(1), code_of(2))}"], data_of(sent[:reply_markup])
-    assert_equal "✅ Kelcrypto (mine) · Відписатися", texts_of(sent[:reply_markup])[1]
-    assert_equal "➕ Top3 · +150%", texts_of(sent[:reply_markup])[4]
+    assert_equal "✅ 2. Kelcrypto (mine) · Відписатися", texts_of(sent[:reply_markup])[1]
+    assert_equal "➕ 4. Top3 · Підписатися", texts_of(sent[:reply_markup])[4]
   end
 
   def test_watch_list_names_each_followed_trader_with_the_verdict_and_reads_each_record_once_a_minute
@@ -422,8 +433,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     lines = telegram.sent.first[:text].lines.map(&:chomp)
-    assert_includes lines, "• Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
-    assert_includes lines, "• Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
+    assert_includes lines, "1. Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
+    assert_includes lines, "2. Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
     assert_equal 2, lab.scorecard_reads.size, "the second screen reuses what was just read"
   end
 
@@ -578,6 +589,79 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "Стеження за трейдерами доступне брокерам.", telegram.sent.last[:text]
   end
 
+  NOW = Time.utc(2026, 12, 1, 12, 0, 0)
+
+  def activity(code, position: nil, windows: { "7d" => "-0.0182", "30d" => "0.8255", "90d" => "0.5473" })
+    { "unique_code" => code, "last_position" => position,
+      "windows" => windows && windows.transform_values { |ratio| { "pnl" => "1", "pnl_ratio" => ratio } }, "unavailable" => {} }
+  end
+
+  def position(opened_at, pnl, status: "closed")
+    { "instrument" => "BTC-USDT-SWAP", "side" => "long", "status" => status, "opened_at" => opened_at, "closed_at" => nil,
+      "pnl_usdt" => pnl, "pnl_ratio" => "0.1" }
+  end
+
+  def timed_alerts(lab, users)
+    telegram = FakeTelegram.new
+    [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new(users), telegram_api: telegram,
+                              web_app_url: "https://market.example/webapp/", clock: -> { NOW }), telegram]
+  end
+
+  def test_each_followed_trader_shows_his_latest_bet_with_its_result_and_his_7_30_and_90_day_return
+    lab = tracking_lab(CODE)
+    lab.activities = { CODE => activity(CODE, position: position("2026-11-29T12:00:00.000Z", "-12.456")) }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    lines = telegram.sent.first[:text].lines.map(&:chomp)
+    assert_includes lines, "   Остання ставка: BTC-USDT-SWAP LONG · 2 дн тому · −12.46 USDT"
+    assert_includes lines, "   7 дн −1.82% · 30 дн +82.55% · 90 дн +54.73%"
+  end
+
+  def test_an_open_bet_is_shown_with_its_running_result_and_hours_when_it_is_recent
+    lab = tracking_lab(CODE)
+    lab.activities = { CODE => activity(CODE, position: position("2026-12-01T09:00:00.000Z", "4.2", status: "open")) }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    assert_includes telegram.sent.first[:text], "Остання ставка: BTC-USDT-SWAP LONG · 3 год тому · відкрита, зараз +4.2 USDT"
+  end
+
+  def test_offered_traders_show_the_latest_bet_and_cost_one_read_each_without_windows
+    lab = tracking_lab(CODE)
+    lab.activities = { code_of(1) => activity(code_of(1), position: position("2026-11-30T12:00:00.000Z", "0.5")) }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    assert_includes telegram.sent.first[:text], "   90 дн +150% · остання ставка 1 дн тому (+0.5 USDT)"
+    assert_equal [true], lab.activity_calls.select { |code, _| code == CODE }.map(&:last)
+    assert(lab.activity_calls.reject { |code, _| code == CODE }.all? { |_, windows| windows == false })
+  end
+
+  def test_a_trader_whose_activity_cannot_be_read_is_still_listed_without_it
+    lab = tracking_lab(CODE)
+    lab.activity_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    text = telegram.sent.first[:text]
+    assert_includes text, "1. Kelcrypto (mine)"
+    refute_includes text, "Остання ставка"
+    assert_equal "✅ 1. Kelcrypto (mine) · Відписатися", texts_of(telegram.sent.first[:reply_markup]).first
+  end
+
+  def test_a_long_list_drops_detail_before_it_would_pass_telegrams_limit
+    codes = (1..20).map { |index| code_of(index) }
+    lab = tracking_lab(*codes)
+    lab.activities = codes.to_h { |code| [code, activity(code, position: position("2026-11-29T12:00:00.000Z", "1"))] }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    text = telegram.sent.first[:text]
+    assert_operator text.length, :<=, 4096
+    assert_equal 20, text.scan(/^\d+\. /).size, "every trader is still named"
+  end
+
   def test_unfollowing_offers_that_trader_first_so_it_can_be_undone
     lab = tracking_lab(CODE, code_of(1))
     service, telegram = alerts(lab, [user(1)])
@@ -587,7 +671,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert_includes edit[:text], "🔕 Ви відписалися від Kelcrypto (mine)."
     assert_equal ["wd:#{code_of(1)}", "wn", "wr:#{CODE}", "wr:#{code_of(2)}", "wr:#{code_of(3)}"], data_of(edit[:reply_markup])
-    assert_equal "↩️ Kelcrypto (mine)", texts_of(edit[:reply_markup])[2]
+    assert_equal "↩️ 2. Kelcrypto (mine) · Підписатися", texts_of(edit[:reply_markup])[2]
   end
 
   def test_the_divider_does_nothing_and_a_missing_ranking_leaves_the_list_working

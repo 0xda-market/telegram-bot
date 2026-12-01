@@ -20,6 +20,12 @@ module ZeroXDA::Market::TelegramBot
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     SUGGESTIONS = 3
+    # Telegram refuses a text over 4096 characters; the list drops detail before it reaches that.
+    TEXT_LIMIT = 3900
+    # Trading Lab reads OKX for a trader's activity at the lab's own pace, so the list asks for a few at a
+    # time and gives up on the rest after a moment: they show without it and arrive on the next view.
+    ACTIVITY_THREADS = 4
+    ACTIVITY_BUDGET_SECONDS = 7
     LEADER_PAGE = 20
     LEADER_PAGES = 2
     # The same roles that may use the Mini App's Trading tab (TelegramWebAppService).
@@ -66,6 +72,12 @@ module ZeroXDA::Market::TelegramBot
         list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
         list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
         list_divider: "⭐ Найкращі, яких у вас ще немає",
+        last_bet: "Остання ставка: %<bet>s",
+        last_bet_none: "Остання ставка: немає даних",
+        bet_open: "відкрита, зараз %<result>s",
+        windows_line: "7 дн %<week>s · 30 дн %<month>s · 90 дн %<quarter>s",
+        suggestion_line: "90 дн %<quarter>s · остання ставка %<bet>s",
+        ago_now: "щойно", ago_minutes: "%<n>d хв тому", ago_hours: "%<n>d год тому", ago_days: "%<n>d дн тому",
         list_removed: "🔕 Ви відписалися від %<label>s.",
         list_cleared: "🔕 Усі підписки видалено.",
         unsubscribe_all: "Відписатися від усіх",
@@ -120,6 +132,12 @@ module ZeroXDA::Market::TelegramBot
         list_empty: "You do not follow anyone yet. Pick one of the best below.",
         list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
         list_divider: "⭐ Best traders you do not follow",
+        last_bet: "Latest bet: %<bet>s",
+        last_bet_none: "Latest bet: no data",
+        bet_open: "open, now %<result>s",
+        windows_line: "7d %<week>s · 30d %<month>s · 90d %<quarter>s",
+        suggestion_line: "90d %<quarter>s · latest bet %<bet>s",
+        ago_now: "just now", ago_minutes: "%<n>d min ago", ago_hours: "%<n>d h ago", ago_days: "%<n>d d ago",
         list_removed: "🔕 You no longer follow %<label>s.",
         list_cleared: "🔕 All subscriptions removed.",
         unsubscribe_all: "Unfollow all",
@@ -140,7 +158,8 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil)
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, clock: -> { Time.now.utc })
+      @clock = clock
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
@@ -453,28 +472,121 @@ module ZeroXDA::Market::TelegramBot
     def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
-      lines = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
-      lines << format(text(locale, :list_removed), label: removed.last) if removed
-      lines << text(locale, notice) if notice
-      lines << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
-      records = followed.filter_map { |code, label| (record = record_text(locale, code)) && "• #{label} — #{record}" }
-      lines += ["", *records, ""] unless records.empty?
-      rows = followed.map { |code, label| [button("✅ #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
+      head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
+      head << format(text(locale, :list_removed), label: removed.last) if removed
+      head << text(locale, notice) if notice
+      head << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
+      activity = activities(followed.map(&:first), picks.map(&:first))
+      body = nil
+      [2, 1, 0].each do |detail|
+        body = list_text(locale, head, followed, picks, activity, detail)
+        break if body.length <= TEXT_LIMIT
+      end
+      rows = followed.each_with_index.map { |(code, label), index| [button("✅ #{index + 1}. #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
       unless picks.empty?
         rows << [{ text: text(locale, :list_divider), callback_data: "wn" }]
-        rows += picks.map { |code, label, ratio| [button(suggestion_label(code, label, ratio, removed), "wr", code)] }
+        picks.each_with_index do |(code, label, _ratio), index|
+          rows << [button(suggestion_label(code, "#{followed.size + index + 1}. #{label}", removed, locale), "wr", code)]
+        end
       end
       rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
-      [lines.join("\n"), rows.empty? ? nil : keyboard(rows)]
+      [body, rows.empty? ? nil : keyboard(rows)]
     end
 
-    def suggestion_label(code, label, ratio, removed)
+    # One block per trader, numbered like his button. `detail` 2 shows everything, 1 drops the 7/30/90
+    # day line, 0 drops the latest bet as well; the verdict stays.
+    def list_text(locale, head, followed, picks, activity, detail)
+      blocks = followed.each_with_index.map do |(code, label), index|
+        lines = ["#{index + 1}. #{label}#{(record = record_text(locale, code)) ? " — #{record}" : ''}"]
+        data = activity[code]
+        lines << "   #{bet_line(locale, data)}" if detail >= 1 && data
+        lines << "   #{windows_line(locale, data)}" if detail >= 2 && data && data["windows"]&.any?
+        lines.join("\n")
+      end
+      offered = picks.each_with_index.map do |(code, label, ratio), index|
+        suggestion = format(text(locale, :suggestion_line), quarter: percent(ratio), bet: bet_text(locale, activity[code]&.dig("last_position")))
+        "#{followed.size + index + 1}. #{label}\n   #{detail >= 1 ? suggestion : percent(ratio)}"
+      end
+      [*head, *("" unless blocks.empty?), *blocks.flat_map { |block| [block] }, *("" unless offered.empty?),
+       *(text(locale, :list_divider) unless offered.empty?), *offered].join("\n")
+    end
+
+    def bet_line(locale, data)
+      position = data["last_position"]
+      return text(locale, :last_bet_none) unless position
+
+      format(text(locale, :last_bet), bet: bet_text(locale, position, full: true))
+    end
+
+    # "BTC-USDT-SWAP LONG · 2 d ago · +1.74 USDT" in full, "2 d ago (+1.74 USDT)" in short; an open position
+    # is shown with its running result, which is not final.
+    def bet_text(locale, position, full: false)
+      return "—" unless position
+
+      result = "#{signed(position['pnl_usdt'])} USDT"
+      result = format(text(locale, :bet_open), result: result) if position["status"] == "open"
+      ago = ago_text(locale, position["opened_at"])
+      full ? "#{position['instrument']} #{position['side'].to_s.upcase} · #{ago} · #{result}" : "#{ago} (#{result})"
+    end
+
+    def windows_line(locale, data)
+      windows = data["windows"]
+      format(text(locale, :windows_line), week: percent(windows.dig("7d", "pnl_ratio")), month: percent(windows.dig("30d", "pnl_ratio")),
+                                          quarter: percent(windows.dig("90d", "pnl_ratio")))
+    end
+
+    def ago_text(locale, iso)
+      seconds = (@clock.call - Time.iso8601(iso)).to_i
+      return text(locale, :ago_now) if seconds < 60
+      return format(text(locale, :ago_minutes), n: seconds / 60) if seconds < 3600
+      return format(text(locale, :ago_hours), n: seconds / 3600) if seconds < 86_400
+
+      format(text(locale, :ago_days), n: seconds / 86_400)
+    rescue ArgumentError, TypeError
+      "—"
+    end
+
+    # A signed USDT amount: "+1.74", "−0.5".
+    def signed(value)
+      return "—" unless value.to_s.match?(/\A-?\d+(\.\d+)?\z/)
+
+      number = BigDecimal(value.to_s).round(2)
+      body = number.abs.to_s("F").sub(/\.0\z/, "")
+      number.negative? ? "−#{body}" : (number.zero? ? "0" : "+#{body}")
+    end
+
+    # Activity of the followed (7/30/90 days and the latest bet) and of the offered (the latest bet only),
+    # read a few at a time and for a bounded while. A trader whose activity is not in time is shown without it.
+    def activities(followed_codes, offered_codes)
+      wanted = followed_codes.map { |code| [code, true] } + offered_codes.map { |code| [code, false] }
+      results = {}
+      lock = Mutex.new
+      queue = Queue.new
+      wanted.each { |item| queue << item }
+      workers = Array.new([ACTIVITY_THREADS, wanted.size].min) do
+        Thread.new do
+          loop do
+            code, windows = queue.pop(true)
+            data = @lab.trader_activity(code, windows: windows)
+            lock.synchronize { results[code] = data }
+          rescue ThreadError
+            break
+          rescue TradingLabAPI::Error, ArgumentError, KeyError
+            next
+          end
+        end
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ACTIVITY_BUDGET_SECONDS
+      workers.each { |worker| worker.join([deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max) }
+      workers.each(&:kill)
+      lock.synchronize { results.dup }
+    end
+
+    def suggestion_label(code, label, removed, locale)
       mark = removed && removed.first == code ? "↩️" : "➕"
-      ratio ? "#{mark} #{label} · #{percent(ratio)}" : "#{mark} #{label}"
+      "#{mark} #{label} · #{text(locale, :subscribe)}"
     end
 
-    # [[unique_code, label, 90-day return], ...] up to `slots`: the removed trader first, then the best
-    # of OKX's ranking that the broker does not follow. Without a ranking the list is still usable.
     def suggestions(followed, removed, slots)
       return [] unless slots.positive?
 
