@@ -77,13 +77,20 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   class FakeTelegram
-    attr_reader :sent, :edits, :answers
-    attr_accessor :failure, :edit_failure
+    attr_reader :sent, :edits, :answers, :deleted
+    attr_accessor :failure, :edit_failure, :delete_failure
 
     def initialize
       @sent = []
       @edits = []
       @answers = []
+      @deleted = []
+    end
+
+    def delete_message(chat_id:, message_id:)
+      raise @delete_failure if @delete_failure
+
+      @deleted << { chat_id: chat_id, message_id: message_id }
     end
 
     def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil)
@@ -328,17 +335,39 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "📋 Підписки: 1 з 20", telegram.sent.last[:text].lines.first.chomp
   end
 
-  def test_watch_list_reuses_the_same_message_for_commands_and_subscription_changes
+  def test_watch_list_command_puts_a_fresh_list_at_the_bottom_and_removes_the_old_one
     lab = tracking_lab(code_of(1))
     service, telegram = alerts(lab, [user(1), user(2)])
     service.show_watch_list(list_message)
     service.handle_action(callback("wr:#{code_of(2)}"), "r", code_of(2))
     service.show_watch_list(list_message)
+    service.show_watch_list(list_message)
     service.show_watch_list(list_message(from: 2))
 
-    assert_equal [1, 2], telegram.sent.map { |message| message[:chat_id] }
-    assert_equal [55, 55], telegram.edits.map { |message| message[:message_id] }
-    assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+    assert_equal [1, 1, 1, 2], telegram.sent.map { |message| message[:chat_id] }
+    assert_equal [55, 56], telegram.deleted.map { |message| message[:message_id] }
+    assert_equal 1, telegram.edits.size, "only the button press edits in place"
+    assert_includes telegram.sent[2][:text], "Підписки: 2 з 20"
+  end
+
+  def test_watch_list_command_still_answers_when_the_old_list_cannot_be_removed
+    service, telegram = alerts(tracking_lab(code_of(1)), [user(1)])
+    service.show_watch_list(list_message)
+    telegram.delete_failure = Bot::TelegramAPI::Error.new("Bad Request: message can't be deleted")
+    service.show_watch_list(list_message)
+
+    assert_equal 2, telegram.sent.size
+  end
+
+  def test_a_press_on_the_new_list_edits_it_and_the_old_buttons_are_ignored
+    lab = tracking_lab(code_of(1))
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wd:#{code_of(1)}"), "d", code_of(1))
+
+    assert_empty lab.calls, "a press on the replaced list changes nothing"
+    assert_equal [55], telegram.deleted.map { |message| message[:message_id] }
   end
 
   def test_watch_menu_changes_refresh_the_existing_list_after_restart
@@ -368,7 +397,7 @@ class LeadWatchAlertsTest < Minitest::Test
     end
   end
 
-  def test_watch_list_reuses_its_message_after_a_bot_restart
+  def test_watch_list_command_after_a_bot_restart_still_removes_the_previous_list
     Dir.mktmpdir do |directory|
       lab = tracking_lab(code_of(1))
       service, telegram = alerts(lab, [user(1)], list_state_dir: directory)
@@ -377,33 +406,21 @@ class LeadWatchAlertsTest < Minitest::Test
       restarted, _ = alerts(lab, [user(1)], telegram, list_state_dir: directory)
       restarted.show_watch_list(list_message)
 
-      assert_equal 1, telegram.sent.size
-      assert_equal [55], telegram.edits.map { |message| message[:message_id] }
+      assert_equal 2, telegram.sent.size
+      assert_equal [55], telegram.deleted.map { |message| message[:message_id] }
     end
   end
 
-  def test_watch_list_recreates_a_deleted_message_and_ignores_its_old_buttons
-    lab = tracking_lab(code_of(1))
-    service, telegram = alerts(lab, [user(1)])
-    service.show_watch_list(list_message)
-    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
-    service.show_watch_list(list_message)
-    telegram.edit_failure = nil
-    service.handle_action(callback("wd:#{code_of(1)}"), "d", code_of(1))
-    service.show_watch_list(list_message)
-
-    assert_equal 2, telegram.sent.size
-    assert_empty lab.calls
-    assert_equal [56], telegram.edits.map { |message| message[:message_id] }
-  end
-
-  def test_watch_list_does_not_create_duplicates_on_an_edit_error
+  def test_watch_list_keeps_the_old_list_when_the_new_one_cannot_be_sent
     service, telegram = alerts(tracking_lab(code_of(1)), [user(1)])
     service.show_watch_list(list_message)
-    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
+    telegram.failure = Bot::TelegramAPI::Error.new("Too Many Requests")
 
     assert_raises(Bot::TelegramAPI::Error) { service.show_watch_list(list_message) }
-    assert_equal 1, telegram.sent.size
+    assert_empty telegram.deleted
+    telegram.failure = nil
+    service.show_watch_list(list_message)
+    assert_equal [55], telegram.deleted.map { |message| message[:message_id] }
   end
 
   def test_following_one_of_the_best_moves_it_up_and_the_next_best_takes_its_place
