@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `/watch_list` shows each trader as a numbered block with a button of the same number: for a followed trader his
+  verdict, latest bet (how long ago and the result in USDT) and 7, 30 and 90 day return; for an offered one his 90 day
+  return and latest bet. Buttons say Follow or Unfollow. Data comes from Trading Lab's trader activity.
+
 ### Fixed
 
 - `/watch` and `/watch_list` send a new card before removing the previous watch card. Buttons on the active
