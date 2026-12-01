@@ -4,10 +4,11 @@
 require "bigdecimal"
 require "digest"
 require "fileutils"
+require "logger"
 require "pstore"
 
 require_relative "namespace"
-# Prism Bot lifecycle source: aiaiaiai-org/prism-bot@60e78d112dcd9dd66def93a6b556f91afd05d3e5.
+# Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "telegram_api"
 require_relative "trading_lab_api"
@@ -144,7 +145,7 @@ module ZeroXDA::Market::TelegramBot
       @market = market_api
       @telegram = telegram_api
       @messages = PrismBot::Channels::Telegram::MessageLifecycle.new(
-        telegram: telegram_api, delivery_error: TelegramAPI::Error, logger: $stderr
+        telegram: telegram_api, delivery_error: TelegramAPI::Error, logger: Logger.new($stderr)
       )
       @web_app_url = web_app_url
       @labels = {}
