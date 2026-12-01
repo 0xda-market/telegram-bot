@@ -22,19 +22,26 @@ losses and drawdown, open copies with their unrealized result and the result per
 (`GET /v1/paper/bank`), then the traders the latest screening chose with what a follower would have made, the
 drawdown and the number of trades (`GET /v1/screen/leaders?limit=10`). The bank is virtual money following the
 screener's choice live; the message says so, and that it is no advice. A part Trading Lab cannot give is said to
-be unavailable while the other is still shown.
+be unavailable while the other is still shown. The first `/bank` creates the card. While the owner still has
+access, the bot checks it every minute and edits the same message when the displayed data changes. If the
+message disappears, the chat is deleted or the user blocks the bot, automatic edits stop after Telegram
+reports the failure. Running `/bank` in an accessible chat creates a fresh card.
 
-`/watch_list` is one screen. The command sends it as a new message at the bottom of the chat and removes
-the previous one, so the answer is always seen; pressing a button on it edits that message in place. The broker's subscriptions are on top, each
-with its own unfollow button, and below them the best OKX traders (the leaderboard's own order)
+`/watch` and `/watch_list` share one other card. Each command sends a new card at the bottom of the chat,
+then tries to delete the previous card. Telegram limits message deletion to within 48 hours of sending.
+Buttons on the active list edit it in place. The bot also removes the user's `/bank`, `/watch` and `/watch_list`
+messages after handling them in the private chat.
+
+In `/watch_list` the broker's subscriptions are on top, each with its own unfollow button. Below them are the
+best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
 list and the next best takes its place. Only the free places are offered: with 18 of 20
 subscriptions two are offered, with 20 none. Unfollowing one trader offers it first again with a
 button to undo. A button below unfollows everyone, but only after a confirmation that names the
 list it was drawn from: an older message whose list has since changed refreshes instead of deleting.
 If the bulk removal stops half-way the screen shows what is left. The limit is Trading Lab's per-broker limit
-(20 subscriptions, 50 traders in all). Both commands are in the command menu of brokers and
-admins only, and only when Trading Lab is configured for the bot.
+(20 subscriptions, 50 traders in all). All three commands appear in the menu for brokers and admins
+when Trading Lab is configured for the bot.
 
 The opening delivery contract uses the Prism feed in Trading Lab and the private Market
 route in Prism Hub. Delivery activation depends on the remaining Trading Lab #28 work

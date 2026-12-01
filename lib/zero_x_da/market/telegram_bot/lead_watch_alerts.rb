@@ -236,12 +236,13 @@ module ZeroXDA::Market::TelegramBot
                  end
       return if chat_ids.empty?
 
-      brokers = @market.active_users.select { |user| broker?(user) }.to_h { |user| [user.fetch("id"), user] }
+      brokers = nil
       bodies = {}
       chat_ids.each do |chat_id|
         with_bank_message(chat_id) do |binding|
           next binding unless binding && binding[:message_id]
 
+          brokers ||= @market.active_users.select { |user| broker?(user) }.to_h { |user| [user.fetch("id"), user] }
           broker = brokers[binding[:owner]]
           next binding unless broker
 
@@ -259,6 +260,10 @@ module ZeroXDA::Market::TelegramBot
           else
             binding.merge(message_id: nil)
           end
+        rescue TelegramAPI::Error => error
+          raise unless error.chat_unavailable?
+
+          binding.merge(message_id: nil)
         end
       rescue TelegramAPI::Error => error
         warn "Paper bank message edit failed (#{error.class})"

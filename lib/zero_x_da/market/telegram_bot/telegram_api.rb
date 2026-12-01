@@ -9,7 +9,16 @@ require "uri"
 
 module ZeroXDA::Market::TelegramBot
   class TelegramAPI
-    class Error < StandardError; end
+    class Error < StandardError
+      def initialize(message = nil, status: nil)
+        @status = status
+        super(message)
+      end
+
+      def chat_unavailable?
+        @status == 403 || (@status == 400 && message.include?("chat not found"))
+      end
+    end
 
     def initialize(token:)
       raise ArgumentError, "Telegram token must not be empty" if token.to_s.empty?
@@ -32,7 +41,7 @@ module ZeroXDA::Market::TelegramBot
       post("sendMessage", payload)
     end
 
-    alias send_tracked_message send_message
+    def send_tracked_message(**options) = send_message(**options)
 
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
       payload = { chat_id: chat_id, message_id: message_id, text: text }
@@ -155,7 +164,7 @@ module ZeroXDA::Market::TelegramBot
       end
       document = JSON.parse(response.body)
       unless response.is_a?(Net::HTTPSuccess) && document["ok"]
-        raise Error, document["description"] || "Telegram API request failed"
+        raise Error.new(document["description"] || "Telegram API request failed", status: response.code.to_i)
       end
 
       document["result"]

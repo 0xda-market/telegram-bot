@@ -9,15 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `/watch_list` looked dead when the list already existed: the bot edited the old message far up the chat (or
-  was refused an edit that changed nothing). The command now sends the list as a new message and removes the
-  previous one; buttons still edit in place.
+- `/watch` and `/watch_list` send a new card before removing the previous watch card. Buttons on the active
+  list edit it in place. The bot clears incoming `/bank`, `/watch` and `/watch_list` commands after handling
+  them in a private chat.
 
 ### Added
 
 - `/bank` for brokers and admins: Trading Lab's paper bank (virtual 1000 USDT following the screener's choice
   live: equity, return, closed and open copies, result per trader) and the screener's latest choice of traders
-  with what a follower would have made. Paper only; the message says it is no advice.
+  with what a follower would have made. The bot checks the card every minute and edits it when the data
+  changes. If Telegram reports that the message or chat is unavailable, the bot waits for a new `/bank`
+  command before resuming updates. The card describes the results as simulated.
 - Trader Watch states how following a trader has paid a follower, not only his own 90-day record: after
   following and in `/watch_list`, a verdict (rarely misses, mixed, not copyable, not enough data) with the
   hit rate's lower bound and the average result per trade, from Trading Lab's scorecard. The relay now also
