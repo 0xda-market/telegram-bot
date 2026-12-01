@@ -54,6 +54,7 @@ module ZeroXDA::Market::TelegramBot
         bank_missing: "Паперовий банк ще не запущено.",
         screen_title: "🔎 Відбір скринера %<date>s: пройшли %<passed>s з %<candidates>s",
         screen_row: "%<rank>s. %<name>s — підписник %<return>s, просадка %<drawdown>s, %<trades>s",
+        screen_row_split: "%<rank>s. %<name>s — раніше %<return>s, просадка %<drawdown>s, %<trades>s · далі %<later>s, %<later_trades>s",
         screen_missing: "Скринер ще не завершив перший відбір.",
         bank_disclaimer: "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
@@ -107,6 +108,7 @@ module ZeroXDA::Market::TelegramBot
         bank_missing: "The paper bank has not started yet.",
         screen_title: "🔎 Screener's choice of %<date>s: %<passed>s of %<candidates>s passed",
         screen_row: "%<rank>s. %<name>s — follower %<return>s, drawdown %<drawdown>s, %<trades>s",
+        screen_row_split: "%<rank>s. %<name>s — earlier %<return>s, drawdown %<drawdown>s, %<trades>s · later %<later>s, %<later_trades>s",
         screen_missing: "The screener has not finished its first screening yet.",
         bank_disclaimer: "A paper result under Trading Lab's rules, not advice and no promise of profit.",
         not_advice: "Information only, not advice. The decision is yours.",
@@ -497,8 +499,7 @@ module ZeroXDA::Market::TelegramBot
         chosen.map do |item|
           metrics = item.fetch("metrics")
           name = item["nickname"].to_s.strip.empty? ? item["unique_code"] : item["nickname"].to_s.strip[0, 32]
-          format(text(locale, :screen_row), rank: item["rank"], name: name, return: percent(metrics["follower_return"]),
-                                            drawdown: percent(metrics["max_drawdown"], signed: false), trades: trades_text(locale, metrics["copied"]))
+          screen_row(locale, item["rank"], name, metrics)
         end
     rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
       [text(locale, :screen_missing)]
@@ -519,6 +520,21 @@ module ZeroXDA::Market::TelegramBot
              else many
              end
       "#{number} #{form}"
+    end
+
+    # What a follower would have made of a trader the screener chose. Trading Lab divides each window in
+    # time: the earlier part chose him and ranked him, the later part only confirmed him. The row shows
+    # those two parts, not the whole window that mixes the part that was used to choose with the one
+    # that only confirmed. A screening made before the parts were kept has the whole window only.
+    def screen_row(locale, rank, name, metrics)
+      earlier = metrics["selection"]
+      later = metrics["holdout"]
+      return format(text(locale, :screen_row), rank: rank, name: name, return: percent(metrics["follower_return"]),
+                                               drawdown: percent(metrics["max_drawdown"], signed: false), trades: trades_text(locale, metrics["copied"])) unless earlier && later
+
+      format(text(locale, :screen_row_split), rank: rank, name: name, return: percent(earlier["follower_return"]),
+                                              drawdown: percent(earlier["max_drawdown"], signed: false), trades: trades_text(locale, earlier["copied"]),
+                                              later: percent(later["follower_return"]), later_trades: trades_text(locale, later["copied"]))
     end
 
     # "12.5" -> "+12.5", "-3" -> "−3": a money amount that keeps its sign.
