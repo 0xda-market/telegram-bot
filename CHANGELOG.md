@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `/watch_list` looked dead when the list already existed: the bot edited the old message far up the chat (or
+  was refused an edit that changed nothing). The command now sends the list as a new message and removes the
+  previous one; buttons still edit in place.
+
 ### Added
 
 - `/bank` for brokers and admins: Trading Lab's paper bank (virtual 1000 USDT following the screener's choice

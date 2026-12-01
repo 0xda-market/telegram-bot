@@ -208,9 +208,14 @@ module ZeroXDA::Market::TelegramBot
 
       chat_id = chat.fetch("id")
       owner = @lab.watch_owner_reference(user.fetch("id"))
+      # A command is an answer to be seen: the list goes to the bottom of the chat. Editing the old
+      # message in place would change something far up (or nothing, when the text is the same, which
+      # Telegram refuses) and the command would look dead. Presses on the list still edit it in place.
       with_list_message(owner, chat_id) do |message_id|
         body, markup = list_view(locale, subscriptions(owner))
-        show_list_message(chat_id, message_id, body, markup)
+        message = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
+        discard_list_message(chat_id, message_id) if message_id
+        message.fetch("message_id")
       end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
@@ -289,6 +294,14 @@ module ZeroXDA::Market::TelegramBot
       # The subscription already changed. Keep the binding so /watch_list can retry the refresh.
       warn "Watch list message refresh failed (#{error.class})"
       message_id
+    end
+
+    # The replaced list is removed so one live copy of its buttons remains; if it cannot be (older
+    # than Telegram allows, or already gone) it stays as plain history and its buttons are ignored.
+    def discard_list_message(chat_id, message_id)
+      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
+    rescue TelegramAPI::Error => error
+      warn "Watch list message removal failed (#{error.class})"
     end
 
     def show_list_message(chat_id, message_id, body, markup)

@@ -24,7 +24,8 @@ drawdown and the number of trades (`GET /v1/screen/leaders?limit=10`). The bank 
 screener's choice live; the message says so, and that it is no advice. A part Trading Lab cannot give is said to
 be unavailable while the other is still shown.
 
-`/watch_list` is one screen that is edited in place. The broker's subscriptions are on top, each
+`/watch_list` is one screen. The command sends it as a new message at the bottom of the chat and removes
+the previous one, so the answer is always seen; pressing a button on it edits that message in place. The broker's subscriptions are on top, each
 with its own unfollow button, and below them the best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
 list and the next best takes its place. Only the free places are offered: with 18 of 20
