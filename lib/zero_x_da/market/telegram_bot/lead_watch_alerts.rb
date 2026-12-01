@@ -7,6 +7,8 @@ require "fileutils"
 require "pstore"
 
 require_relative "namespace"
+# Prism Bot lifecycle source: aiaiaiai-org/prism-bot@60e78d112dcd9dd66def93a6b556f91afd05d3e5.
+require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "telegram_api"
 require_relative "trading_lab_api"
 
@@ -141,6 +143,9 @@ module ZeroXDA::Market::TelegramBot
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
+      @messages = PrismBot::Channels::Telegram::MessageLifecycle.new(
+        telegram: telegram_api, delivery_error: TelegramAPI::Error, logger: $stderr
+      )
       @web_app_url = web_app_url
       @labels = {}
       @labels_lock = Mutex.new
@@ -149,6 +154,7 @@ module ZeroXDA::Market::TelegramBot
       @list_state_dir = list_state_dir
       FileUtils.mkdir_p(@list_state_dir, mode: 0o700) if @list_state_dir
       @list_messages = {}
+      @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
     end
 
@@ -193,8 +199,67 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
-      lines = [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
-      @telegram.send_message(chat_id: chat.fetch("id"), text: lines.join("\n"))
+      chat_id = chat.fetch("id")
+      with_bank_message(chat_id) do |binding|
+        body = bank_text(locale)
+        previous_id = binding[:message_id] if binding && binding[:owner] == user.fetch("id")
+        message_id = @messages.upsert(chat_id: chat_id, message_id: previous_id, text: body)
+        { owner: user.fetch("id"), locale: locale, message_id: message_id, digest: Digest::SHA256.hexdigest(body) }
+      end
+    end
+
+    def clear_command(message)
+      @messages.clear_command(message)
+    end
+
+    def start_bank_refresh(interval: 60)
+      Thread.new do
+        loop do
+          sleep interval
+          refresh_bank_messages
+        rescue StandardError => error
+          warn "Paper bank refresh failed (#{error.class})"
+        end
+      end
+    end
+
+    def refresh_bank_messages
+      chat_ids = if @list_state_dir
+                   Dir.glob("bank-*.pstore", base: @list_state_dir).filter_map do |filename|
+                     Integer(filename.delete_prefix("bank-").delete_suffix(".pstore"), 10, exception: false)
+                   end
+                 else
+                   @bank_messages.keys
+                 end
+      return if chat_ids.empty?
+
+      brokers = @market.active_users.select { |user| broker?(user) }.to_h { |user| [user.fetch("id"), user] }
+      bodies = {}
+      chat_ids.each do |chat_id|
+        with_bank_message(chat_id) do |binding|
+          next binding unless binding && binding[:message_id]
+
+          broker = brokers[binding[:owner]]
+          next binding unless broker
+
+          attributes = broker.fetch("attributes")
+          next binding unless attributes["telegram_chat_id"].to_s == chat_id.to_s &&
+                              attributes["telegram_user_id"].to_s == chat_id.to_s
+
+          locale = binding.fetch(:locale)
+          body = bodies[locale] ||= bank_text(locale)
+          digest = Digest::SHA256.hexdigest(body)
+          next binding if digest == binding[:digest]
+
+          if @messages.edit(chat_id: chat_id, message_id: binding.fetch(:message_id), text: body)
+            binding.merge(digest: digest)
+          else
+            binding.merge(message_id: nil)
+          end
+        end
+      rescue TelegramAPI::Error => error
+        warn "Paper bank message edit failed (#{error.class})"
+      end
     end
 
     def show_watch_list(message)
@@ -213,9 +278,7 @@ module ZeroXDA::Market::TelegramBot
       # Telegram refuses) and the command would look dead. Presses on the list still edit it in place.
       with_list_message(owner, chat_id) do |message_id|
         body, markup = list_view(locale, subscriptions(owner))
-        message = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
-        discard_list_message(chat_id, message_id) if message_id
-        message.fetch("message_id")
+        @messages.replace(chat_id: chat_id, previous_id: message_id, text: body, reply_markup: markup)
       end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
@@ -287,6 +350,22 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
+    def with_bank_message(chat_id)
+      @list_locks[chat_id.hash % @list_locks.length].synchronize do
+        if @list_state_dir
+          store = PStore.new(File.join(@list_state_dir, "bank-#{Integer(chat_id)}.pstore"))
+          store.transaction { store[:binding] = yield store[:binding] }
+        else
+          @bank_messages[chat_id] = yield @bank_messages[chat_id]
+        end
+      end
+    end
+
+    def bank_text(locale)
+      lines = [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
+      lines.join("\n")
+    end
+
     def refresh_list_message(owner, chat_id, message_id, locale)
       body, markup = list_view(locale, subscriptions(owner))
       show_list_message(chat_id, message_id, body, markup)
@@ -296,26 +375,13 @@ module ZeroXDA::Market::TelegramBot
       message_id
     end
 
-    # The replaced list is removed so one live copy of its buttons remains; if it cannot be (older
-    # than Telegram allows, or already gone) it stays as plain history and its buttons are ignored.
-    def discard_list_message(chat_id, message_id)
-      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
-    rescue TelegramAPI::Error => error
-      warn "Watch list message removal failed (#{error.class})"
-    end
-
     def show_list_message(chat_id, message_id, body, markup)
-      if message_id
-        begin
-          edit_message(chat_id, message_id, body, markup)
-          return message_id
-        rescue TelegramAPI::Error => error
-          raise unless error.message.include?("message to edit not found")
-        end
+      if message_id && @messages.edit(chat_id: chat_id, message_id: message_id, text: body,
+                                      reply_markup: markup || { inline_keyboard: [] })
+        return message_id
       end
 
-      message = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
-      message.fetch("message_id")
+      @messages.replace(chat_id: chat_id, previous_id: nil, text: body, reply_markup: markup)
     end
 
     def handle_list_action(callback, action, unique_code, locale, owner)
@@ -458,7 +524,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def broker?(user)
-      attributes = user.fetch("attributes", {})
+      attributes = user&.fetch("attributes", {}) || {}
       attributes["status"] == "active" && ROLES.include?(attributes["role"])
     end
 

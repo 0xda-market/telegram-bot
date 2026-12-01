@@ -32,6 +32,8 @@ module ZeroXDA::Market::TelegramBot
       post("sendMessage", payload)
     end
 
+    alias send_tracked_message send_message
+
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
       payload = { chat_id: chat_id, message_id: message_id, text: text }
       payload[:reply_markup] = reply_markup if reply_markup

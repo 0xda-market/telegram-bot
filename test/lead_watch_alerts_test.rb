@@ -99,6 +99,8 @@ class LeadWatchAlertsTest < Minitest::Test
       { "message_id" => 54 + @sent.size }
     end
 
+    alias send_tracked_message send_message
+
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
       raise @edit_failure if @edit_failure
 
@@ -262,6 +264,59 @@ class LeadWatchAlertsTest < Minitest::Test
     group, group_telegram = alerts(FakeLab.new, [user(1)])
     group.show_bank(bank_message.merge("chat" => { "id" => -5, "type" => "group" }))
     assert_empty group_telegram.sent
+  end
+
+  def test_bank_edits_after_restart_and_skips_an_unchanged_snapshot
+    lab = FakeLab.new
+    users = [user(1, chat: "1")]
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, users, list_state_dir: dir)
+      service.show_bank(bank_message)
+      restarted, = alerts(lab, users, telegram, list_state_dir: dir)
+      restarted.refresh_bank_messages
+      assert_empty telegram.edits
+
+      lab.bank = lab.paper_bank.merge("equity" => "1015")
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.sent.size
+      assert_equal 55, telegram.edits.last[:message_id]
+      assert_includes telegram.edits.last[:text], "1015"
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.edits.size
+
+      users.clear
+      lab.bank = lab.paper_bank.merge("equity" => "1020")
+      restarted.refresh_bank_messages
+      assert_equal 1, telegram.edits.size
+    end
+  end
+
+  def test_bank_reuses_its_message_and_recreates_it_only_when_missing
+    service, telegram = alerts(FakeLab.new, [user(1, chat: "1")])
+    service.show_bank(bank_message)
+    service.show_bank(bank_message)
+    assert_equal [55], telegram.edits.map { |item| item[:message_id] }
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
+    assert_raises(Bot::TelegramAPI::Error) { service.show_bank(bank_message) }
+    assert_equal 1, telegram.sent.size
+
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
+    service.show_bank(bank_message)
+    assert_equal 2, telegram.sent.size
+    telegram.edit_failure = nil
+    service.show_bank(bank_message)
+    assert_equal 56, telegram.edits.last[:message_id]
+  end
+
+  def test_private_trading_lab_commands_are_deleted_after_handling
+    service, telegram = alerts(tracking_lab(CODE), [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    message = bank_message.merge("message_id" => 10, "text" => "/bank")
+    bot.handle("message" => message)
+    bot.handle("message" => message.merge("message_id" => 11, "text" => "/watch_list"))
+    bot.handle("message" => message.merge("message_id" => 12, "chat" => { "id" => -1, "type" => "group" }))
+    assert_equal [10, 11], telegram.deleted.map { |item| item[:message_id] }
+    assert_equal 2, telegram.sent.size
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows

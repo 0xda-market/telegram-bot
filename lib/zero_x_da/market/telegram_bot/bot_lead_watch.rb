@@ -28,6 +28,7 @@ module ZeroXDA::Market::TelegramBot
       when "/watch_list" then @lead_watch.show_watch_list(message)
       else @lead_watch.show_bank(message)
       end
+      @lead_watch.clear_command(message)
     end
 
     def lead_watch_action(callback, action, unique_code)
