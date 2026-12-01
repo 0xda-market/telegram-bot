@@ -183,8 +183,10 @@ module ZeroXDA::Market::TelegramBot
           [button("#{text(locale, :subscribe)} · #{label}", "ws", code)]
         end
       end
-      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, rows.empty? ? :no_candidates : :watch_menu),
-                             reply_markup: rows.empty? ? nil : keyboard(rows))
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      replace_watch_panel(owner, chat.fetch("id"), list: false) do
+        [text(locale, rows.empty? ? :no_candidates : :watch_menu), rows.empty? ? nil : keyboard(rows)]
+      end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
@@ -277,10 +279,7 @@ module ZeroXDA::Market::TelegramBot
       # A command is an answer to be seen: the list goes to the bottom of the chat. Editing the old
       # message in place would change something far up (or nothing, when the text is the same, which
       # Telegram refuses) and the command would look dead. Presses on the list still edit it in place.
-      with_list_message(owner, chat_id) do |message_id|
-        body, markup = list_view(locale, subscriptions(owner))
-        @messages.replace(chat_id: chat_id, previous_id: message_id, text: body, reply_markup: markup)
-      end
+      replace_watch_panel(owner, chat_id, list: true) { list_view(locale, subscriptions(owner)) }
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
@@ -300,26 +299,29 @@ module ZeroXDA::Market::TelegramBot
       owner = @lab.watch_owner_reference(user.fetch("id"))
       chat_id = chat.fetch("id")
       if LIST_ACTIONS.include?(action)
-        return with_list_message(owner, chat_id) do |current_id|
+        return with_watch_panel(owner, chat_id) do |panel|
           message_id = callback.fetch("message").fetch("message_id")
-          if current_id && current_id != message_id
+          if panel && (!panel[:list] || panel[:message_id] != message_id)
             answer(callback, text(locale, :list_replaced))
-            current_id
+            panel
           else
             handle_list_action(callback, action, unique_code, locale, owner)
-            message_id
+            { message_id: message_id, list: true }
           end
         end
       end
 
       label = label_for(owner, unique_code)
-      with_list_message(owner, chat_id) do |message_id|
+      with_watch_panel(owner, chat_id) do |panel|
         if action == "s"
           @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
         else
           @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
         end
-        refresh_list_message(owner, chat_id, message_id, locale) if message_id
+        next panel unless panel && panel[:list]
+
+        message_id = refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale)
+        panel.merge(message_id: message_id)
       end
 
       if action == "s"
@@ -337,13 +339,24 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    # Trading Lab owns subscriptions by owner reference and trader code.
-    # This store only maps an owner's list to a message in a Telegram chat.
-    def with_list_message(owner, chat_id)
+    def replace_watch_panel(owner, chat_id, list:)
+      with_watch_panel(owner, chat_id) do |panel|
+        body, markup = yield
+        message_id = @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id), text: body, reply_markup: markup)
+        { message_id: message_id, list: list }
+      end
+    end
+
+    # Trading Lab owns subscriptions. This store holds only the chat's current watch panel.
+    def with_watch_panel(owner, chat_id)
       @list_locks[chat_id.hash % @list_locks.length].synchronize do
         if @list_state_dir
           store = PStore.new(File.join(@list_state_dir, "#{Integer(chat_id)}.pstore"))
-          store.transaction { store[owner] = yield store[owner] }
+          store.transaction do
+            panel = store[owner]
+            panel = { message_id: panel, list: true } if panel.is_a?(Integer)
+            store[owner] = yield panel
+          end
         else
           key = [owner, chat_id]
           @list_messages[key] = yield @list_messages[key]

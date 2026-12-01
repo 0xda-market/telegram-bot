@@ -405,6 +405,27 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.sent[2][:text], "Підписки: 2 з 20"
   end
 
+  def test_watch_and_watch_list_replace_the_same_panel_and_keep_the_bank
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Trader" }] } }
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, [user(1)], list_state_dir: dir)
+      service.show_bank(bank_message)
+      legacy_store = PStore.new(File.join(dir, "1.pstore"))
+      legacy_store.transaction { legacy_store[owner(1)] = 54 }
+
+      service.show_watch_menu(list_message)
+      service.show_watch_list(list_message)
+      service.show_watch_menu(list_message)
+      service.handle_action(callback("wd:#{CODE}").tap { _1["message"]["message_id"] = 57 }, "d", CODE)
+
+      assert_equal [54, 56, 57], telegram.deleted.map { |message| message[:message_id] }
+      assert_equal 4, telegram.sent.size
+      assert_includes telegram.answers.last, "/watch_list"
+      assert_empty lab.calls
+    end
+  end
+
   def test_watch_list_command_still_answers_when_the_old_list_cannot_be_removed
     service, telegram = alerts(tracking_lab(code_of(1)), [user(1)])
     service.show_watch_list(list_message)
