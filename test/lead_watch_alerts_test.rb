@@ -212,6 +212,25 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal ["1 trade", "2 trades"], [1, 2].map { |count| service.send(:trades_text, "en", count) }
   end
 
+  def test_bank_shows_the_part_that_chose_the_trader_and_the_part_that_only_confirmed_him
+    lab = FakeLab.new
+    split = { "follower_return" => "0.2", "max_drawdown" => "0.09", "copied" => 90,
+              "selection" => { "follower_return" => "0.0872", "max_drawdown" => "0.0343", "copied" => 69 },
+              "holdout" => { "follower_return" => "0.0075", "max_drawdown" => "0.01", "copied" => 30 } }
+    lab.screen = { "finished_at" => "2026-12-01T10:00:00+00:00", "candidates" => 45, "passed" => 2,
+                   "results" => [{ "unique_code" => "89CB0185A6F9BB72", "nickname" => "Split", "passed" => true, "rank" => 1, "metrics" => split },
+                                 { "unique_code" => "F9EB111554B99DC4", "nickname" => "Old", "passed" => true, "rank" => 2,
+                                   "metrics" => { "follower_return" => "0.2122", "max_drawdown" => "0.0945", "copied" => 71 } }] }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+    lines = telegram.sent.last[:text].lines.map(&:chomp)
+    assert_includes lines, "1. Split — раніше +8.72%, просадка 3.43%, 69 угод · далі +0.75%, 30 угод"
+    refute(lines.any? { |line| line.include?("Split") && line.include?("+20%") }, "the whole window, which mixes the two parts, is not shown for a screening that kept them")
+    assert_includes lines, "2. Old — підписник +21.22%, просадка 9.45%, 71 угода"
+    english = alerts(lab, [user(1)]).then { |svc, tg| svc.show_bank(bank_message(language: "en")); tg.sent.last[:text] }
+    assert_includes english, "1. Split — earlier +8.72%, drawdown 3.43%, 69 trades · later +0.75%, 30 trades"
+  end
+
   def test_bank_before_any_trade_or_screening_says_what_it_waits_for
     service, telegram = alerts(FakeLab.new, [user(1)])
     service.show_bank(bank_message(language: "en"))
