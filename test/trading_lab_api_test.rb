@@ -242,6 +242,24 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "  ") }
   end
 
+  def test_the_budget_is_read_and_set_for_the_owner_and_an_unset_budget_is_nil
+    owner = "a" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { budget: nil })) do |client, seen|
+      assert_nil client.watch_budget(owner: owner)
+      assert_equal "GET /v1/watch/budget HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+    with_lab(200, JSON.generate(status: "ok", data: { budget: "300.00" })) do |client, seen|
+      assert_equal "300.00", client.set_watch_budget(owner: owner, amount: "300")
+      assert_equal "PUT /v1/watch/budget HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("content-length: 16") }, "the body is {\"budget\":\"300\"}")
+    end
+    with_lab(422, JSON.generate(status: "error", error: "invalid_request", message: "budget must be a number of USDT from 10 to 1000000")) do |client, _|
+      assert_raises(ArgumentError) { client.set_watch_budget(owner: owner, amount: "5") }
+    end
+    assert_raises(ArgumentError) { build("http://market-trading-lab:1927").watch_budget(owner: "nope") }
+  end
+
   def test_trader_summary
     with_lab(200, JSON.generate(status: "ok", data: { pnl_ratio_90d: "5.6511" })) do |client, seen|
       assert_equal "5.6511", client.trader_summary("FE701D3CB0AC0E8F")["pnl_ratio_90d"]

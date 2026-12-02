@@ -152,6 +152,21 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, request, "watch subscribe", read_timeout: 12, named_errors: WATCH_ERRORS)
     end
 
+    # What the person will put at risk while following traders, in USDT; nil until they set it.
+    def watch_budget(owner:)
+      uri = endpoint("/v1/watch/budget")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch budget").fetch("budget")
+    end
+
+    # `amount` is a decimal string (10 to 1,000,000 USDT, up to two decimals); Trading Lab refuses anything else.
+    def set_watch_budget(owner:, amount:)
+      uri = endpoint("/v1/watch/budget")
+      request = watch_request(Net::HTTP::Put, uri, owner)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(budget: amount.to_s)
+      perform(uri, request, "watch budget").fetch("budget")
+    end
+
     def watch_unsubscribe(owner:, unique_code:)
       uri = endpoint("/v1/watch/subscriptions/#{watch_code!(unique_code)}")
       perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "watch unsubscribe")

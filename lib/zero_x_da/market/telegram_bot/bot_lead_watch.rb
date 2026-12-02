@@ -24,9 +24,10 @@ module ZeroXDA::Market::TelegramBot
       if @lead_watch && command == "/start" && (focus = /\Afocus_([1-9]\d{0,17})\z/.match(argument.to_s))
         return @lead_watch.focus_opening(message, focus[1])
       end
-      return super unless %w[/watch /watch_list /bank].include?(command) && @lead_watch
+      return super unless %w[/watch /watch_list /bank /budget].include?(command) && @lead_watch
 
       case command
+      when "/budget" then @lead_watch.show_budget(message, argument)
       # One screen for both: the traders followed and the best ones not yet, with their buttons.
       when "/watch", "/watch_list" then @lead_watch.show_watch_list(message)
       else @lead_watch.show_bank(message)
