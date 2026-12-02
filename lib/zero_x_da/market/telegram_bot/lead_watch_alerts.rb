@@ -6,6 +6,7 @@ require "digest"
 require "fileutils"
 require "logger"
 require "pstore"
+require "time"
 
 require_relative "namespace"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
@@ -72,6 +73,9 @@ module ZeroXDA::Market::TelegramBot
         list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
         list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
         list_divider: "⭐ Найкращі, яких у вас ще немає",
+        win_rate: "Вдалих угод: %<rate>s (%<wins>d з %<closed>d)",
+        suggestion_wins: " · вдалих угод %<rate>s",
+        resubscribe: "Підписатися знову",
         last_bet: "Остання ставка: %<bet>s",
         last_bet_none: "Остання ставка: немає даних",
         bet_open: "відкрита, зараз %<result>s",
@@ -132,6 +136,9 @@ module ZeroXDA::Market::TelegramBot
         list_empty: "You do not follow anyone yet. Pick one of the best below.",
         list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
         list_divider: "⭐ Best traders you do not follow",
+        win_rate: "Winning trades: %<rate>s (%<wins>d of %<closed>d)",
+        suggestion_wins: " · %<rate>s winning trades",
+        resubscribe: "Follow again",
         last_bet: "Latest bet: %<bet>s",
         last_bet_none: "Latest bet: no data",
         bet_open: "open, now %<result>s",
@@ -500,15 +507,27 @@ module ZeroXDA::Market::TelegramBot
         lines = ["#{index + 1}. #{label}#{(record = record_text(locale, code)) ? " — #{record}" : ''}"]
         data = activity[code]
         lines << "   #{bet_line(locale, data)}" if detail >= 1 && data
+        lines << "   #{win_rate_line(locale, data)}" if detail >= 1 && data && win_rate_line(locale, data)
         lines << "   #{windows_line(locale, data)}" if detail >= 2 && data && data["windows"]&.any?
         lines.join("\n")
       end
       offered = picks.each_with_index.map do |(code, label, ratio), index|
+        results = activity[code]&.dig("recent_results")
+        wins = results && results["win_rate"] ? format(text(locale, :suggestion_wins), rate: percent(results["win_rate"], signed: false)) : ""
         suggestion = format(text(locale, :suggestion_line), quarter: percent(ratio), bet: bet_text(locale, activity[code]&.dig("last_position")))
+        suggestion = suggestion.sub(" · ", "#{wins} · ") unless wins.empty?
         "#{followed.size + index + 1}. #{label}\n   #{detail >= 1 ? suggestion : percent(ratio)}"
       end
       [*head, *("" unless blocks.empty?), *blocks.flat_map { |block| [block] }, *("" unless offered.empty?),
        *(text(locale, :list_divider) unless offered.empty?), *offered].join("\n")
+    end
+
+    # The share of the trader's newest closed positions that ended in profit; nil without any closed one.
+    def win_rate_line(locale, data)
+      results = data["recent_results"]
+      return nil unless results && results["win_rate"] && results["closed"].to_i.positive?
+
+      format(text(locale, :win_rate), rate: percent(results["win_rate"], signed: false), wins: results["wins"].to_i, closed: results["closed"].to_i)
     end
 
     def bet_line(locale, data)
@@ -565,26 +584,31 @@ module ZeroXDA::Market::TelegramBot
       wanted.each { |item| queue << item }
       workers = Array.new([ACTIVITY_THREADS, wanted.size].min) do
         Thread.new do
+          # A reading that fails for any reason leaves its trader without the extra lines; it must never
+          # take the whole list down (Thread#join would re-raise the failure in the command).
+          Thread.current.report_on_exception = false
           loop do
             code, windows = queue.pop(true)
-            data = @lab.trader_activity(code, windows: windows)
-            lock.synchronize { results[code] = data }
+            begin
+              data = @lab.trader_activity(code, windows: windows)
+              lock.synchronize { results[code] = data }
+            rescue StandardError => error
+              warn "Trader activity read failed (#{error.class})"
+            end
           rescue ThreadError
             break
-          rescue TradingLabAPI::Error, ArgumentError, KeyError
-            next
           end
         end
       end
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ACTIVITY_BUDGET_SECONDS
-      workers.each { |worker| worker.join([deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max) }
+      workers.each { |worker| worker.join([deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max) } # failures are caught in the worker
       workers.each(&:kill)
       lock.synchronize { results.dup }
     end
 
     def suggestion_label(code, label, removed, locale)
       mark = removed && removed.first == code ? "↩️" : "➕"
-      "#{mark} #{label} · #{text(locale, :subscribe)}"
+      "#{mark} #{label} · #{text(locale, mark == '↩️' ? :resubscribe : :subscribe)}"
     end
 
     def suggestions(followed, removed, slots)

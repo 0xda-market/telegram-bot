@@ -650,6 +650,38 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "✅ 1. Kelcrypto (mine) · Відписатися", texts_of(telegram.sent.first[:reply_markup]).first
   end
 
+  def test_the_share_of_winning_trades_is_shown_for_followed_and_offered_traders
+    lab = tracking_lab(CODE)
+    lab.activities = { CODE => activity(CODE).merge("recent_results" => { "closed" => 99, "wins" => 81, "win_rate" => "0.8182" }),
+                       code_of(1) => activity(code_of(1), position: position("2026-11-30T12:00:00.000Z", "0.5"))
+                                       .merge("recent_results" => { "closed" => 10, "wins" => 6, "win_rate" => "0.6" }) }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    text = telegram.sent.first[:text]
+    assert_includes text, "   Вдалих угод: 81.82% (81 з 99)"
+    assert_includes text, "   90 дн +150% · вдалих угод 60% · остання ставка 1 дн тому (+0.5 USDT)"
+  end
+
+  def test_a_trader_without_closed_positions_shows_no_winning_share
+    lab = tracking_lab(CODE)
+    lab.activities = { CODE => activity(CODE).merge("recent_results" => { "closed" => 0, "wins" => 0, "win_rate" => nil }) }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    refute_includes telegram.sent.first[:text], "Вдалих угод"
+  end
+
+  def test_any_failure_reading_a_traders_activity_leaves_the_list_working
+    lab = tracking_lab(CODE)
+    lab.activity_failure = URI::InvalidComponentError.new("bad component")
+    service, telegram = timed_alerts(lab, [user(1)])
+    $stderr.stub(:write, nil) { service.show_watch_list(list_message) }
+
+    assert_equal 1, telegram.sent.size, "the command still answers"
+    assert_includes telegram.sent.first[:text], "1. Kelcrypto (mine)"
+  end
+
   def test_a_long_list_drops_detail_before_it_would_pass_telegrams_limit
     codes = (1..20).map { |index| code_of(index) }
     lab = tracking_lab(*codes)
@@ -671,7 +703,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert_includes edit[:text], "🔕 Ви відписалися від Kelcrypto (mine)."
     assert_equal ["wd:#{code_of(1)}", "wn", "wr:#{CODE}", "wr:#{code_of(2)}", "wr:#{code_of(3)}"], data_of(edit[:reply_markup])
-    assert_equal "↩️ 2. Kelcrypto (mine) · Підписатися", texts_of(edit[:reply_markup])[2]
+    assert_equal "↩️ 2. Kelcrypto (mine) · Підписатися знову", texts_of(edit[:reply_markup])[2]
   end
 
   def test_the_divider_does_nothing_and_a_missing_ranking_leaves_the_list_working
@@ -812,7 +844,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [nil], telegram.answers
   end
 
-  def test_watch_command_offers_a_first_subscription_in_private
+  def test_watch_is_the_same_screen_as_watch_list_and_offers_a_first_subscription_in_private
     lab = FakeLab.new
     lab.followed = []
     lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
@@ -820,7 +852,8 @@ class LeadWatchAlertsTest < Minitest::Test
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
     message = { "text" => "/watch", "from" => { "id" => 1, "language_code" => "uk" }, "chat" => { "id" => 1, "type" => "private" } }
     bot.handle("message" => message)
-    assert_equal({ text: "Підписатися · Kelcrypto", callback_data: "ws:#{CODE}" }, telegram.sent.last[:reply_markup][:inline_keyboard].first.first)
+    assert_equal "📋 Підписки: 0 з 20", telegram.sent.last[:text].lines.first.chomp
+    assert_includes texts_of(telegram.sent.last[:reply_markup]), "➕ 1. Kelcrypto · Підписатися"
     bot.handle("message" => message.merge("chat" => { "id" => -100, "type" => "group" }))
     assert_equal 1, telegram.sent.size
     bot.handle("message" => message.merge("from" => { "id" => 2 }, "chat" => { "id" => 2, "type" => "private" }))

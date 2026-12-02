@@ -109,7 +109,8 @@ module ZeroXDA::Market::TelegramBot
       }.freeze
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
-      WATCH_COMMANDS = %i[watch watch_list bank].freeze
+      # /watch still works, as the same screen as /watch_list, but is not advertised twice.
+      WATCH_COMMANDS = %i[watch_list bank].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze
