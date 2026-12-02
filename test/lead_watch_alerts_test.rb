@@ -203,6 +203,21 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def bank_message(from: 1, language: "uk") = { "chat" => { "id" => from, "type" => "private" }, "from" => { "id" => from, "language_code" => language } }
 
+  def test_focus_displays_the_selected_positions_market_and_channel_readings
+    lab = FakeLab.new
+    lab.define_singleton_method(:focus_opening) do |owner:, id:|
+      calls << [owner, id]
+      { "instrument" => "ETH-USDT-SWAP", "market" => { "fetched_at" => "12:00Z", "funding" => { "rate" => "0.0001" } },
+        "channel_signal" => { "channel" => "example", "side" => "short", "published_at" => "11:45Z" } }
+    end
+    service, telegram = alerts(lab, [user(1)])
+    service.focus_opening(bank_message, "42")
+    assert_equal [[owner(1), "42"]], lab.calls
+    assert_includes telegram.sent.last[:text], "ETH-USDT-SWAP"
+    assert_includes telegram.sent.last[:text], "0.01%"
+    assert_includes telegram.sent.last[:text], "@example · SHORT"
+  end
+
   def test_bank_shows_the_paper_bank_and_the_screeners_choice
     lab = FakeLab.new
     lab.bank = lab.paper_bank.merge("equity" => "1012.4", "return" => "0.0124", "trades_closed" => 7, "wins" => 5, "losses" => 2,

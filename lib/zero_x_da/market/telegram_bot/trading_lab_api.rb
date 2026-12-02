@@ -128,6 +128,13 @@ module ZeroXDA::Market::TelegramBot
       OpenSSL::HMAC.hexdigest("SHA256", @token, "lead-watch-owner:v1:#{user_id}")
     end
 
+    def focus_opening(owner:, id:)
+      raise ArgumentError, "invalid opening" unless /\A[1-9]\d{0,17}\z/.match?(id.to_s)
+      uri = endpoint("/v1/watch/openings/#{id}/focus")
+      perform(uri, watch_request(Net::HTTP::Put, uri, owner), "focus opening", read_timeout: 15,
+              named_errors: %w[position_unavailable position_watch_limit])
+    end
+
     def watch_subscriptions(owner:)
       uri = endpoint("/v1/watch/subscriptions")
       perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")

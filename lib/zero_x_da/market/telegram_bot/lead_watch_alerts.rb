@@ -38,6 +38,13 @@ module ZeroXDA::Market::TelegramBot
 
     COPY = {
       "uk" => {
+        focus: "🔎 Стежу за %<instrument>s. Повідомлю, коли OKX підтвердить закриття.",
+        focus_pending: "Оновлюю дані OKX. Це посилання відкриє свіжий огляд.",
+        focus_market: "OKX · ціна %<price>s · ставка фінансування %<funding>s · дані отримано %<at>s",
+        focus_channel: "Останній сигнал за годину · @%<channel>s · %<side>s · %<at>s",
+        focus_quiet: "За останню годину в зібраних каналах сигналів для цього контракту немає.",
+        position_watch_limit: "Досягнуто ліміту підписок на позиції.",
+        position_unavailable: "Ця позиція вже недоступна для підписки.",
         watch_menu: "Оберіть трейдера OKX, за яким хочете стежити.",
         no_candidates: "OKX поки не повернув трейдерів. Спробуйте /watch пізніше.",
         subscribed: "✅ Ви підписані на %<label>s",
@@ -101,6 +108,13 @@ module ZeroXDA::Market::TelegramBot
         unavailable: "Trading Lab тимчасово недоступний. Спробуйте за хвилину."
       },
       "en" => {
+        focus: "🔎 Following %<instrument>s. I’ll notify you when OKX confirms the close.",
+        focus_pending: "Refreshing OKX data. Reopen the link for the latest reading.",
+        focus_market: "OKX · price %<price>s · funding rate %<funding>s · fetched %<at>s",
+        focus_channel: "Latest signal this hour · @%<channel>s · %<side>s · %<at>s",
+        focus_quiet: "No matching signal was collected from monitored channels in the last hour.",
+        position_watch_limit: "Position subscription limit reached.",
+        position_unavailable: "This position is no longer available to follow.",
         watch_menu: "Choose an OKX trader to follow.",
         no_candidates: "OKX returned no traders. Try /watch again later.",
         subscribed: "✅ You follow %<label>s",
@@ -183,6 +197,37 @@ module ZeroXDA::Market::TelegramBot
       @list_messages = {}
       @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
+    end
+
+    def focus_opening(message, id)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+      from = message.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
+
+      focus = @lab.focus_opening(owner: @lab.watch_owner_reference(user.fetch("id")), id: id)
+      lines = [format(text(locale, :focus), instrument: focus.fetch("instrument"))]
+      market = focus["market"]
+      if market
+        rate = market.dig("funding", "rate")
+        lines << format(text(locale, :focus_market), price: market.dig("change_24h", "last") || "—",
+                        funding: rate ? "#{(BigDecimal(rate) * 100).to_s('F')}%" : "—", at: market.fetch("fetched_at"))
+      else
+        lines << text(locale, :focus_pending)
+      end
+      signal = focus["channel_signal"]
+      lines << if signal
+                 format(text(locale, :focus_channel), channel: signal.fetch("channel"), side: signal.fetch("side").upcase, at: signal.fetch("published_at"))
+               else
+                 text(locale, :focus_quiet)
+               end
+      @telegram.send_message(chat_id: chat.fetch("id"), text: lines.join("\n"))
+    rescue TradingLabAPI::JobError => error
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, error.code.to_sym))
+    rescue TradingLabAPI::Error
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
 
     def show_watch_menu(message)

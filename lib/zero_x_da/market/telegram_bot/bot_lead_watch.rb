@@ -21,6 +21,9 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def dispatch_command(command, message, argument)
+      if @lead_watch && command == "/start" && (focus = /\Afocus_([1-9]\d{0,17})\z/.match(argument.to_s))
+        return @lead_watch.focus_opening(message, focus[1])
+      end
       return super unless %w[/watch /watch_list /bank].include?(command) && @lead_watch
 
       case command
