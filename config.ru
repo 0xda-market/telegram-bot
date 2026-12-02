@@ -97,11 +97,17 @@ raise "TRADING_LAB_ORIGIN and TRADING_LAB_TOKEN must both be present" if lab_ori
 trading_lab_api = unless lab_origin.empty?
                     ZeroXDA::Market::TelegramBot::TradingLabAPI.new(origin: lab_origin, token: lab_token)
                   end
+# The same Hub credential the delivery relay uses: it lets a pressed offer button reach Prism.
+hub_base_url = ENV["PRISM_HUB_BASE_URL"].to_s.strip
+hub_token = ENV["PRISM_MARKET_HUB_TOKEN"].to_s
+hub_client = unless hub_base_url.empty? || hub_token.empty?
+               ZeroXDA::Market::TelegramBot::PrismHubClient.new(base_url: hub_base_url, token: hub_token)
+             end
 # Trader Watch subscription controls for the Market bot.
 lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
                  trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
-                 web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"]
+                 web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client
                )
              end
 lead_watch&.start_bank_refresh
@@ -168,9 +174,7 @@ bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
 # Prism Hub hands Trader Watch messages to this bot (POST /api/v1/delivery). The bot makes the secret
 # Hub signs them with itself, keeps it in memory and registers it with Hub, using the credential it
 # already has for Hub: nothing is provisioned. Without that credential the route does not exist.
-hub_base_url = ENV["PRISM_HUB_BASE_URL"].to_s.strip
-hub_token = ENV["PRISM_MARKET_HUB_TOKEN"].to_s
-unless hub_base_url.empty? || hub_token.empty?
+if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
     app: bot_app, telegram_api: telegram_api, secret: delivery_secret
@@ -183,7 +187,7 @@ unless hub_base_url.empty? || hub_token.empty?
   if trading_lab_api
     ZeroXDA::Market::TelegramBot::PrismOpeningRelay.new(
       trading_lab_api: trading_lab_api, market_api: market_api,
-      hub: ZeroXDA::Market::TelegramBot::PrismHubClient.new(base_url: hub_base_url, token: hub_token)
+      hub: hub_client
     ).start
   end
 end

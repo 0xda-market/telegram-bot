@@ -23,6 +23,13 @@ module ZeroXDA::Market::TelegramBot
     MAX_TEXT_CHARS = 4096
     MAX_REMEMBERED = 10_000
     KEYS = %w[chat_id idempotency_key message_thread_id text].freeze
+    # Hub may add the actions a person can take on the message. This bot draws one button for each:
+    # a press comes back as callback data `o:<offer>:<ref>` (Telegram allows 64 bytes).
+    OFFERS_KEY = "offers"
+    MAX_OFFERS = 4
+    OFFER_ID = /\A[a-z][a-z0-9_]{0,31}\z/
+    OFFER_REF = /\A[0-9]{1,18}\z/
+    OFFER_LABELS = { "follow" => "✅ Працюємо" }.freeze
     IDEMPOTENCY_KEY = /\A[0-9a-f]{64}\z/
     JSON_HEADERS = {
       "content-type" => "application/json; charset=utf-8",
@@ -54,8 +61,8 @@ module ZeroXDA::Market::TelegramBot
       body = request.body.read(MAX_BODY_BYTES + 1).to_s
       return error(413, "bot.delivery.payload_too_large") if body.bytesize > MAX_BODY_BYTES
 
-      chat_id, text, key = parse(body)
-      message_id = deliver(chat_id, text, key)
+      chat_id, text, key, offers = parse(body)
+      message_id = deliver(chat_id, text, key, offers)
       [200, JSON_HEADERS, [JSON.generate("status" => "ok", "delivery" => { "idempotency_key" => key, "provider_message_id" => message_id })]]
     rescue JSON::ParserError, Rejected
       error(400, "bot.delivery.invalid_request")
@@ -67,7 +74,7 @@ module ZeroXDA::Market::TelegramBot
 
     def parse(body)
       document = JSON.parse(body)
-      raise Rejected unless document.is_a?(Hash) && document.keys.sort == KEYS
+      raise Rejected unless document.is_a?(Hash) && (KEYS - document.keys).empty? && (document.keys - KEYS - [OFFERS_KEY]).empty?
 
       chat_id = document["chat_id"]
       text = document["text"]
@@ -76,16 +83,37 @@ module ZeroXDA::Market::TelegramBot
       raise Rejected unless text.is_a?(String) && !text.strip.empty? && text.length <= MAX_TEXT_CHARS
       raise Rejected unless key.is_a?(String) && IDEMPOTENCY_KEY.match?(key)
 
-      [chat_id, text, key]
+      [chat_id, text, key, offers(document[OFFERS_KEY])]
+    end
+
+    # Each offer must be one this bot can draw and a reference it can carry back; anything else refuses the
+    # whole delivery, so a button that could never work is never shown.
+    def offers(list)
+      return [] if list.nil?
+
+      valid = list.is_a?(Array) && list.size <= MAX_OFFERS && list.all? do |offer|
+        offer.is_a?(Hash) && offer.keys.sort == %w[id ref] && OFFER_ID.match?(offer["id"].to_s) && OFFER_REF.match?(offer["ref"].to_s) &&
+          OFFER_LABELS.key?(offer["id"])
+      end
+      raise Rejected unless valid
+
+      list
+    end
+
+    def keyboard(offers)
+      return nil if offers.empty?
+
+      { inline_keyboard: [offers.map { |offer| { text: OFFER_LABELS.fetch(offer["id"]), callback_data: "o:#{offer["id"]}:#{offer["ref"]}" } }] }
     end
 
     # One delivery at a time, so two retries of one key never both send.
-    def deliver(chat_id, text, key)
+    def deliver(chat_id, text, key, offers)
       @lock.synchronize do
         known = @sent[key]
         return known if known
 
-        message = @telegram.send_message(chat_id: chat_id, text: text)
+        markup = keyboard(offers)
+        message = markup ? @telegram.send_message(chat_id: chat_id, text: text, reply_markup: markup) : @telegram.send_message(chat_id: chat_id, text: text)
         message_id = message.fetch("message_id")
         @sent.shift while @sent.size >= MAX_REMEMBERED
         @sent[key] = message_id

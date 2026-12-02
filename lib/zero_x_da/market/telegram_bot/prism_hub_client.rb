@@ -23,7 +23,16 @@ module ZeroXDA::Market::TelegramBot
     Error = Class.new(StandardError)
     Unauthorized = Class.new(Error)
     Denied = Class.new(Error)
-    Rejected = Class.new(Error)
+    # The request will never succeed as sent. `code` is Hub's stable error name (`hub.records.offer_closed`),
+    # or nil when it gave none.
+    class Rejected < Error
+      attr_reader :code
+
+      def initialize(message = nil, code: nil)
+        super(message)
+        @code = code
+      end
+    end
     Unavailable = Class.new(Error)
 
     PROVIDER = "telegram"
@@ -65,12 +74,27 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Hands one validated opening (see TraderWatchPreview.opening) to Hub for the bound chat.
-    def deliver_opening(workspace_id:, opening:)
+    # `offers` are actions the person may take on the message, as [{ "id", "ref" }]; Hub hands them back
+    # to this bot's delivery endpoint to be drawn.
+    def deliver_opening(workspace_id:, opening:, offers: [])
       artifact_id = opening.dig("artifact", "artifact_id")
-      receipt = call("/api/v1/trader-watch/private-delivery", opening.merge("workspace_id" => workspace_id))
+      document = opening.merge("workspace_id" => workspace_id)
+      document = document.merge("offers" => offers) unless offers.empty?
+      receipt = call("/api/v1/trader-watch/private-delivery", document)
       raise Unavailable, "Hub receipt mismatch" unless receipt == { "status" => "sent", "artifact_id" => artifact_id }
 
       true
+    end
+
+    # Brings one record into Prism (idempotent for the same record). Returns Hub's view of it.
+    def issue_record(kind:, subject:, body:, keys:, offers:)
+      call("/api/v1/records", { "kind" => kind, "subject" => subject, "body" => body, "keys" => keys, "offers" => offers })
+    end
+
+    # Reports that a person (an opaque reference of ours) took an offer a record of ours carries. Raises
+    # Rejected with code `hub.records.already_acted`, `hub.records.offer_closed` or `hub.records.not_found`.
+    def act_record(kind:, subject:, offer:, actor:)
+      call("/api/v1/records/act", { "kind" => kind, "subject" => subject, "offer" => offer, "actor" => actor })
     end
 
     def self.post(uri, token, body)
@@ -96,7 +120,9 @@ module ZeroXDA::Market::TelegramBot
       when 200 then parse(raw)
       when 401 then raise Unauthorized, "Hub does not accept the Market credential"
       when 403 then raise Denied, "Hub refused the request (#{error_code(raw)})"
-      when 400, 404, 409, 413, 415, 422 then raise Rejected, "Hub rejected the request (#{error_code(raw)})"
+      when 400, 404, 409, 413, 415, 422
+        code = error_code(raw)
+        raise Rejected.new("Hub rejected the request (#{code})", code: code == "no code" ? nil : code)
       else raise Unavailable, "Hub answered #{status}"
       end
     rescue IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError => error

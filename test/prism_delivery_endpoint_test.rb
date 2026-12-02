@@ -16,9 +16,12 @@ class PrismDeliveryEndpointTest < Minitest::Test
       @sent = []
     end
 
-    def send_message(chat_id:, text:)
+    attr_reader :markups
+
+    def send_message(chat_id:, text:, reply_markup: nil)
       raise Bot::TelegramAPI::Error, @failure if @failure
 
+      (@markups ||= []) << reply_markup
       @sent << [chat_id, text]
       { "message_id" => 700 + @sent.size }
     end
@@ -88,5 +91,25 @@ class PrismDeliveryEndpointTest < Minitest::Test
     @telegram.failure = nil
     assert_equal 200, deliver.status, "a failed attempt is not remembered as sent"
     assert_equal 1, @telegram.sent.size
+  end
+  def test_an_offer_is_drawn_as_a_button_that_carries_the_offer_and_its_reference_back
+    response = deliver({ "offers" => [{ "id" => "follow", "ref" => "42" }] })
+
+    assert_equal 200, response.status
+    assert_equal [{ inline_keyboard: [[{ text: "✅ Працюємо", callback_data: "o:follow:42" }]] }], @telegram.markups
+    assert_operator "o:follow:42".bytesize, :<=, 64
+  end
+
+  def test_a_delivery_without_offers_has_no_keyboard
+    deliver
+    assert_equal [nil], @telegram.markups
+  end
+
+  def test_an_offer_this_bot_cannot_draw_refuses_the_whole_delivery
+    [[{ "id" => "follow", "ref" => "x y" }], [{ "id" => "bogus", "ref" => "1" }], [{ "id" => "follow" }], "follow",
+     Array.new(5) { { "id" => "follow", "ref" => "1" } }, [{ "id" => "follow", "ref" => "1", "extra" => 1 }]].each do |bad|
+      assert_equal 400, deliver({ "offers" => bad }).status, bad.inspect
+    end
+    assert_empty @telegram.sent
   end
 end
