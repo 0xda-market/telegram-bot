@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `/watch_list` did not answer: reading a suggested trader's activity built an invalid request path, and the
+  failure of any such reading took the whole command down. A failed reading now only leaves that trader without the
+  extra lines, and the request is built correctly (covered by a test through the real Trading Lab client).
+
 ### Changed
 
+- `/watch` shows the same screen as `/watch_list` (one list with the buttons inside) and is no longer in the command
+  menu. Each trader's block also gives the share of his newest closed positions that ended in profit; a trader just
+  unfollowed is offered with a Follow again button.
 - `/watch_list` shows each trader as a numbered block with a button of the same number: for a followed trader his
   verdict, latest bet (how long ago and the result in USDT) and 7, 30 and 90 day return; for an offered one his 90 day
   return and latest bet. Buttons say Follow or Unfollow. Data comes from Trading Lab's trader activity.

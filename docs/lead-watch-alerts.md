@@ -34,8 +34,10 @@ messages after handling them in the private chat.
 
 Each trader in `/watch_list` is a numbered block of text with a button of the same number (a button cannot hold
 the details). A followed trader's block gives his verdict, his latest bet (instrument, side, how long ago, and the
-result in USDT; an open bet shows its running result) and his return over 7, 30 and 90 days; an offered trader's
-block gives his 90 day return and his latest bet. It comes from Trading Lab's
+result in USDT; an open bet shows its running result), the share of his newest closed positions that ended in
+profit, and his return over 7, 30 and 90 days; an offered trader's block gives his 90 day return, that share and his
+latest bet. A trader just unfollowed is offered first with a Follow again button. `/watch` is the same screen as
+`/watch_list` and is no longer in the command menu. It comes from Trading Lab's
 `GET /v1/watch/traders/<code>/activity`, which reads OKX at its own pace, so the list asks for four traders at a
 time and waits at most seven seconds: a trader whose activity is not ready is listed without it and has it on the
 next view. A long list drops the 7/30/90 day lines, then the latest bets, before the text would pass Telegram's

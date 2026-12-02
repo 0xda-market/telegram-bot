@@ -261,6 +261,19 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.trader_scorecard("../x") }
   end
 
+  def test_trader_activity_asks_for_windows_by_default_and_for_the_latest_bet_only_with_windows_off
+    data = { unique_code: "FE701D3CB0AC0E8F", last_position: nil, windows: nil, unavailable: {} }
+    with_lab(200, JSON.generate(status: "ok", data: data)) do |client, seen|
+      client.trader_activity("FE701D3CB0AC0E8F")
+      assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/activity HTTP/1.1", seen.first
+    end
+    with_lab(200, JSON.generate(status: "ok", data: data)) do |client, seen|
+      client.trader_activity("FE701D3CB0AC0E8F", windows: false)
+      assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/activity?windows=0 HTTP/1.1", seen.first
+    end
+    assert_raises(ArgumentError) { build("http://market-trading-lab:1927").trader_activity("../x") }
+  end
+
   def test_paper_bank_and_screening
     with_lab(200, JSON.generate(status: "ok", data: { name: "screened", equity: "1012.4" })) do |client, seen|
       assert_equal "1012.4", client.paper_bank["equity"]

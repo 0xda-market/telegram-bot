@@ -24,8 +24,8 @@ module ZeroXDA::Market::TelegramBot
       return super unless %w[/watch /watch_list /bank].include?(command) && @lead_watch
 
       case command
-      when "/watch" then @lead_watch.show_watch_menu(message)
-      when "/watch_list" then @lead_watch.show_watch_list(message)
+      # One screen for both: the traders followed and the best ones not yet, with their buttons.
+      when "/watch", "/watch_list" then @lead_watch.show_watch_list(message)
       else @lead_watch.show_bank(message)
       end
       @lead_watch.clear_command(message)
