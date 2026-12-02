@@ -52,12 +52,21 @@ class PrismOpeningRelayTest < Minitest::Test
 
   # Records what Hub was asked; answers can be scripted per step.
   class FakeHub
-    attr_reader :calls
-    attr_accessor :on_deliver
+    attr_reader :calls, :issued, :offered
+    attr_accessor :on_deliver, :issue_failure
 
     def initialize
       @calls = []
+      @issued = []
+      @offered = []
       @on_deliver = ->(_workspace, _opening) { true }
+    end
+
+    def issue_record(**document)
+      raise @issue_failure if @issue_failure
+
+      @issued << document
+      {}
     end
 
     def onboard(telegram_user_id:)
@@ -75,8 +84,9 @@ class PrismOpeningRelayTest < Minitest::Test
       true
     end
 
-    def deliver_opening(workspace_id:, opening:)
+    def deliver_opening(workspace_id:, opening:, offers: [])
       @calls << [:deliver, workspace_id, opening.dig("artifact", "artifact_id")]
+      @offered << offers
       @on_deliver.call(workspace_id, opening)
     end
   end
@@ -189,7 +199,8 @@ class PrismOpeningRelayTest < Minitest::Test
 
     assert_equal 1, subject.deliver_pending
     assert_equal [{ "id" => 1, "outcome" => "sent" }], @lab.acks
-    assert_equal %w[trading-lab.lead-opening.v2 trading-lab.lead-opening.v1], seen.map { |payload| payload["schema_version"] }
+    # With the offer, then without it (a Hub that knows v2 but not offers), then in the original form.
+    assert_equal %w[trading-lab.lead-opening.v2 trading-lab.lead-opening.v2 trading-lab.lead-opening.v1], seen.map { |payload| payload["schema_version"] }
     assert_equal %w[schema_version venue trader_code instrument side exchange_opened_at observed_at detection_lag_seconds].sort, seen.last.keys.sort
   end
 
@@ -366,5 +377,66 @@ class PrismOpeningRelayTest < Minitest::Test
     refute_includes @log.string, "42"
     refute_includes @log.string, "u-1"
     refute_includes @log.string, "FE701D3CB0AC0E8F"
+  end
+  def v2_row(id)
+    payload = row(id).dig("artifact", "payload").merge(
+      "schema_version" => "trading-lab.lead-opening.v2", "stake" => STAKE,
+      "quote" => { "status" => "fresh", "last" => "100.1", "bid" => "100.0", "ask" => "100.2", "entry_price" => "100.2", "entry_slippage_bps" => "10",
+                   "exchange_updated_at" => "2026-11-29T08:00:03Z", "fetched_at" => "2026-11-29T08:00:04Z" },
+      "trader_record" => RECORD
+    )
+    row(id).merge("artifact" => row(id)["artifact"].merge("payload" => payload))
+  end
+
+  def test_an_opening_becomes_a_record_with_a_follow_offer_and_the_message_carries_its_reference
+    subject = relay(rows: [v2_row(7)])
+    subject.deliver_pending
+
+    assert_equal [{ kind: "market.position-opening", subject: "opening-7", keys: ["FE701D3CB0AC0E8F"],
+                    body: { "trader_code" => "FE701D3CB0AC0E8F", "instrument" => "BTC-USDT-SWAP", "side" => "long" },
+                    offers: [{ "id" => "follow", "until" => "2026-11-29T08:15:00Z" }] }], @hub.issued
+    assert_equal [[{ "id" => "follow", "ref" => "7" }]], @hub.offered
+    assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
+  end
+
+  def test_openings_of_the_old_form_closes_and_streaks_offer_nothing
+    subject = relay(rows: [row(1), close_row(2), streak_row(3)])
+    subject.deliver_pending
+
+    assert_empty @hub.issued
+    assert_equal [[], [], []], @hub.offered
+  end
+
+  def test_when_hub_cannot_take_the_record_the_message_still_goes_without_the_offer
+    [Hub::Rejected.new("no state", code: nil), Hub::Unavailable.new("down")].each do |failure|
+      hub = FakeHub.new
+      hub.issue_failure = failure
+      log = StringIO.new
+      subject = relay(rows: [v2_row(7)], hub: hub, log: log)
+
+      assert_equal 1, subject.deliver_pending
+      assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
+      assert_equal [[]], hub.offered
+      assert_includes log.string, "no offer for 7"
+    end
+  end
+
+  def test_a_hub_that_does_not_know_offers_gets_the_opening_without_them
+    hub = FakeHub.new
+    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown offers" if hub.offered.last.any? }
+    subject = relay(rows: [v2_row(7)], hub: hub)
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [[{ "id" => "follow", "ref" => "7" }], []], hub.offered
+    assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
+  end
+
+  def test_an_unauthorized_credential_stops_the_pass_even_while_issuing_a_record
+    hub = FakeHub.new
+    hub.issue_failure = Hub::Unauthorized.new("no")
+    subject = relay(rows: [v2_row(7)], hub: hub)
+
+    assert_raises(Hub::Unauthorized) { subject.deliver_pending }
+    assert_empty @lab.acks
   end
 end

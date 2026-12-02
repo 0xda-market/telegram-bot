@@ -9,6 +9,8 @@ require "pstore"
 require "time"
 
 require_relative "namespace"
+require_relative "prism_hub_client"
+require_relative "position_offer"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "telegram_api"
@@ -45,6 +47,8 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "За останню годину в зібраних каналах сигналів для цього контракту немає.",
         position_watch_limit: "Досягнуто ліміту підписок на позиції.",
         position_unavailable: "Ця позиція вже недоступна для підписки.",
+        offer_closed: "Ця пропозиція вже неактуальна.",
+        offer_unavailable: "Prism тимчасово недоступний. Спробуйте за хвилину.",
         watch_menu: "Оберіть трейдера OKX, за яким хочете стежити.",
         no_candidates: "OKX поки не повернув трейдерів. Спробуйте /watch пізніше.",
         subscribed: "✅ Ви підписані на %<label>s",
@@ -115,6 +119,8 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "No matching signal was collected from monitored channels in the last hour.",
         position_watch_limit: "Position subscription limit reached.",
         position_unavailable: "This position is no longer available to follow.",
+        offer_closed: "This offer is no longer open.",
+        offer_unavailable: "Prism is unavailable right now. Try again in a minute.",
         watch_menu: "Choose an OKX trader to follow.",
         no_candidates: "OKX returned no traders. Try /watch again later.",
         subscribed: "✅ You follow %<label>s",
@@ -179,8 +185,9 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, clock: -> { Time.now.utc })
       @clock = clock
+      @hub = hub
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
@@ -197,6 +204,31 @@ module ZeroXDA::Market::TelegramBot
       @list_messages = {}
       @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
+    end
+
+    # A person pressed the button an opening carried: "yes, let's work". Prism records it first (Hub adds the
+    # version only while the offer is open and only once per person), then the position is followed as
+    # when its link is opened. Pressing again only shows the same result.
+    def take_offer(callback, offer, ref)
+      chat = callback.dig("message", "chat")
+      return answer(callback, nil) unless @hub && offer == PositionOffer::FOLLOW && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
+
+      from = callback.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return answer(callback, text(locale, :brokers_only)) unless broker?(user)
+
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      begin
+        @hub.act_record(kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(ref), offer: offer, actor: owner)
+      rescue PrismHubClient::Rejected => error
+        # Already taken is fine: the person is simply following. Anything else the offer cannot do.
+        return answer(callback, text(locale, :offer_closed)) unless error.code == "hub.records.already_acted"
+      rescue PrismHubClient::Error
+        return answer(callback, text(locale, :offer_unavailable))
+      end
+      answer(callback, nil)
+      focus_opening({ "chat" => chat, "from" => from }, ref)
     end
 
     def focus_opening(message, id)

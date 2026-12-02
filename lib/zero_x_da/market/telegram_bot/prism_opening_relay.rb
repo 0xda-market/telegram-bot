@@ -6,6 +6,7 @@ require_relative "trading_lab_api"
 require_relative "trader_watch_preview"
 require_relative "prism_hub_client"
 require_relative "lead_watch_alerts"
+require_relative "position_offer"
 
 module ZeroXDA::Market::TelegramBot
   # Carries Trading Lab's news of a followed lead trader (a fresh opening with its stake, a confirmed close
@@ -31,6 +32,8 @@ module ZeroXDA::Market::TelegramBot
     # Schema 2 of Trading Lab's Prism feed: openings with the trader's stake and the quote at the signal,
     # confirmed closes and losing streaks, each with the trader's record.
     SCHEMA = 2
+    OPENING_KIND = "trading.lead-opening"
+    OPENING_V2 = "trading-lab.lead-opening.v2"
 
     def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
@@ -90,10 +93,11 @@ module ZeroXDA::Market::TelegramBot
       return "undeliverable" unless broker
 
       opening = TraderWatchPreview.artifact(row)
+      offers = offers_for(row, opening)
       attempts = 0
       begin
         workspace = workspace_for(broker)
-        deliver(workspace, opening)
+        deliver(workspace, opening, offers)
         "sent"
       rescue PrismHubClient::Denied
         # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
@@ -106,16 +110,26 @@ module ZeroXDA::Market::TelegramBot
       "undeliverable"
     end
 
-    # An opening Hub does not accept as v2 (a Hub that has not been updated yet) is sent once more in its
-    # original form, so a Hub that lags behind never costs the openings people already receive. A close or a
-    # losing streak has no older form: Hub's refusal of it stands.
-    def deliver(workspace, opening)
-      @hub.deliver_opening(workspace_id: workspace, opening: opening)
-    rescue PrismHubClient::Rejected
-      older = TraderWatchPreview.older(opening)
-      raise unless older
+    # What a person may do about an opening: take it up. The opening becomes a record in Prism with that
+    # offer, open for as long as the opening is fresh, and the message carries a reference to it. If Hub
+    # cannot take the record (it has no state service, or is down) the message still goes, without the
+    # offer: the news never waits for the button.
+    def offers_for(row, opening)
+      payload = opening.dig("artifact", "payload")
+      return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND && payload["schema_version"] == OPENING_V2
 
-      @hub.deliver_opening(workspace_id: workspace, opening: older)
+      id = Integer(row.fetch("notification_id").to_s, 10)
+      @hub.issue_record(
+        kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(id), keys: [payload.fetch("trader_code")],
+        body: payload.slice("trader_code", "instrument", "side"),
+        offers: [{ "id" => PositionOffer::FOLLOW, "until" => row.fetch("expires_at") }]
+      )
+      [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
+    rescue PrismHubClient::Unauthorized
+      raise
+    rescue PrismHubClient::Error, ArgumentError, KeyError => error
+      @logger&.puts("prism opening relay: no offer for #{row["notification_id"]}: #{error.class}")
+      []
     end
 
     # A person who has never been delivered to is onboarded and bound to their private chat now; the
@@ -148,6 +162,22 @@ module ZeroXDA::Market::TelegramBot
       end
       @brokers_read_at = now
       @brokers
+    end
+
+    # An opening Hub does not accept as v2 (a Hub that has not been updated yet) is sent once more in its
+    # original form, so a Hub that lags behind never costs the openings people already receive. A Hub
+    # that does not know offers gets the opening without them first. A close or a losing streak has no
+    # older form: Hub's refusal of it stands.
+    def deliver(workspace, opening, offers)
+      @hub.deliver_opening(workspace_id: workspace, opening: opening, **(offers.empty? ? {} : { offers: offers }))
+    rescue PrismHubClient::Rejected
+      raise if offers.empty? && TraderWatchPreview.older(opening).nil?
+
+      if offers.empty?
+        @hub.deliver_opening(workspace_id: workspace, opening: TraderWatchPreview.older(opening))
+      else
+        deliver(workspace, opening, [])
+      end
     end
   end
 end

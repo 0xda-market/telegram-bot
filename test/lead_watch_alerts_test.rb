@@ -889,4 +889,105 @@ class LeadWatchAlertsTest < Minitest::Test
     bot.handle("callback_query" => callback("ws:../x"))
     assert_equal 1, calls.size, "a malformed code never reaches Trading Lab"
   end
+  class FakeHub
+    attr_reader :acts
+    attr_accessor :failure
+
+    def initialize
+      @acts = []
+    end
+
+    def act_record(**document)
+      @acts << document
+      raise @failure if @failure
+
+      {}
+    end
+  end
+
+  def offer_alerts(lab, hub, users = [user(1)])
+    telegram = FakeTelegram.new
+    [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new(users), telegram_api: telegram,
+                              web_app_url: "https://market.example/webapp/", hub: hub), telegram]
+  end
+
+  def focusing_lab
+    lab = FakeLab.new
+    lab.define_singleton_method(:focus_opening) do |owner:, id:|
+      calls << [:focus, owner, id]
+      { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil }
+    end
+    lab
+  end
+
+  def test_pressing_the_offer_is_recorded_in_prism_by_the_hub_and_then_the_position_is_followed
+    lab = focusing_lab
+    hub = FakeHub.new
+    service, telegram = offer_alerts(lab, hub)
+
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+
+    assert_equal [{ kind: "market.position-opening", subject: "opening-42", offer: "follow", actor: owner(1) }], hub.acts
+    assert_equal [[:focus, owner(1), "42"]], lab.calls
+    assert_includes telegram.sent.last[:text], "ETH-USDT-SWAP"
+    assert_equal [nil], telegram.answers
+  end
+
+  def test_pressing_again_only_shows_the_same_result_and_a_closed_offer_stops_there
+    lab = focusing_lab
+    hub = FakeHub.new
+    hub.failure = Bot::PrismHubClient::Rejected.new("x", code: "hub.records.already_acted")
+    service, telegram = offer_alerts(lab, hub)
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_equal [[:focus, owner(1), "42"]], lab.calls
+
+    lab2 = focusing_lab
+    hub2 = FakeHub.new
+    hub2.failure = Bot::PrismHubClient::Rejected.new("x", code: "hub.records.offer_closed")
+    service2, telegram2 = offer_alerts(lab2, hub2)
+    service2.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_empty lab2.calls, "a closed offer follows nothing"
+    assert_equal ["Ця пропозиція вже неактуальна."], telegram2.answers
+    assert_empty telegram.sent.last(0)
+  end
+
+  def test_an_unreachable_hub_asks_to_try_again_and_follows_nothing
+    lab = focusing_lab
+    hub = FakeHub.new
+    hub.failure = Bot::PrismHubClient::Unavailable.new("down")
+    service, telegram = offer_alerts(lab, hub)
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_empty lab.calls
+    assert_equal ["Prism тимчасово недоступний. Спробуйте за хвилину."], telegram.answers
+  end
+
+  def test_only_a_brokers_private_press_of_a_known_offer_counts
+    lab = focusing_lab
+    hub = FakeHub.new
+    service, telegram = offer_alerts(lab, hub, [user(1), user(2, role: "customer")])
+    service.take_offer(callback("o:follow:42", from: 2), "follow", "42")
+    assert_empty hub.acts
+    group = callback("o:follow:42").merge("message" => { "message_id" => 55, "chat" => { "id" => -100, "type" => "group" } })
+    service.take_offer(group, "follow", "42")
+    service.take_offer(callback("o:other:42"), "other", "42")
+    assert_empty hub.acts
+    assert_empty lab.calls
+    without_hub, = offer_alerts(lab, nil)
+    without_hub.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_empty lab.calls
+    assert_equal 3, telegram.answers.size, "each ignored press is answered, none acted on"
+  end
+
+  def test_the_bot_routes_an_offer_press_to_alerts_and_ignores_it_without
+    calls = []
+    watch = Object.new
+    watch.define_singleton_method(:take_offer) { |callback, offer, ref| calls << [callback["data"], offer, ref] }
+    telegram = FakeTelegram.new
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: watch).handle("callback_query" => callback("o:follow:42"))
+    assert_equal [["o:follow:42", "follow", "42"]], calls
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram).handle("callback_query" => callback("o:follow:42"))
+    assert_equal [nil], telegram.answers
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: watch).handle("callback_query" => callback("o:follow:../x"))
+    assert_equal 1, calls.size
+  end
 end

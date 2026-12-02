@@ -75,4 +75,33 @@ class PrismHubClientTest < Minitest::Test
     assert_raises(ArgumentError) { Hub.new(base_url: "https://u:p@hub.example.org", token: "t") }
     assert_raises(ArgumentError) { Hub.new(base_url: "https://hub.example.org", token: " ") }
   end
+  def test_an_opening_can_carry_offers_and_a_delivery_without_them_is_unchanged
+    hub = build([ok("status" => "sent", "artifact_id" => "trading-lab-lead-opening-7"), ok("status" => "sent", "artifact_id" => "trading-lab-lead-opening-7")])
+
+    assert hub.deliver_opening(workspace_id: "personal-1", opening: OPENING, offers: [{ "id" => "follow", "ref" => "7" }])
+    assert hub.deliver_opening(workspace_id: "personal-1", opening: OPENING)
+    assert_equal [{ "id" => "follow", "ref" => "7" }], @calls.fetch(0).last["offers"]
+    refute @calls.fetch(1).last.key?("offers")
+  end
+
+  def test_a_record_is_issued_and_an_offer_taken_through_hub
+    hub = build([ok("kind" => "market.position-opening", "subject" => "opening-7", "version" => 1), ok("kind" => "market.position-opening", "subject" => "opening-7", "version" => 2)])
+
+    hub.issue_record(kind: "market.position-opening", subject: "opening-7", body: { "side" => "long" }, keys: ["T1"], offers: [{ "id" => "follow", "until" => "2026-11-29T08:15:00Z" }])
+    hub.act_record(kind: "market.position-opening", subject: "opening-7", offer: "follow", actor: "owner-ref")
+    assert_equal "https://api.aiaiaiai.org/prism-hub/api/v1/records", @calls.fetch(0).first
+    assert_equal({ "kind" => "market.position-opening", "subject" => "opening-7", "body" => { "side" => "long" }, "keys" => ["T1"],
+                   "offers" => [{ "id" => "follow", "until" => "2026-11-29T08:15:00Z" }] }, @calls.fetch(0).last)
+    assert_equal "https://api.aiaiaiai.org/prism-hub/api/v1/records/act", @calls.fetch(1).first
+    assert_equal({ "kind" => "market.position-opening", "subject" => "opening-7", "offer" => "follow", "actor" => "owner-ref" }, @calls.fetch(1).last)
+  end
+
+  def test_a_rejection_carries_hubs_error_name_and_an_unnamed_one_carries_none
+    refused = [422, JSON.generate("error" => { "code" => "hub.records.already_acted", "message" => "x" })]
+    hub = build([refused, [422, "not json"]])
+
+    error = assert_raises(Hub::Rejected) { hub.act_record(kind: "market.position-opening", subject: "opening-7", offer: "follow", actor: "a") }
+    assert_equal "hub.records.already_acted", error.code
+    assert_nil assert_raises(Hub::Rejected) { hub.act_record(kind: "market.position-opening", subject: "opening-7", offer: "follow", actor: "a") }.code
+  end
 end

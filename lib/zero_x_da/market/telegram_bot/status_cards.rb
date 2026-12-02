@@ -13,6 +13,8 @@ module ZeroXDA::Market::TelegramBot
       LEAD_WATCH_CALLBACK = /\Aw([sudr]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
       # wc asks to unfollow everyone, wy confirms it; both carry the revision of the list they were drawn from.
       LEAD_WATCH_BULK_CALLBACK = /\Aw([cy]):([0-9a-f]{16})\z/
+      # o:<offer>:<ref> takes an offer a delivered message carried (see PrismDeliveryEndpoint).
+      OFFER_CALLBACK = /\Ao:([a-z][a-z0-9_]{0,31}):([0-9]{1,18})\z/
       LEAD_WATCH_BACK_CALLBACK = "wb"
       LEAD_WATCH_NOOP_CALLBACK = "wn"
 
@@ -28,6 +30,8 @@ module ZeroXDA::Market::TelegramBot
           lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         when LEAD_WATCH_BULK_CALLBACK
           lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
+        when OFFER_CALLBACK
+          offer_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         when LEAD_WATCH_BACK_CALLBACK
           lead_watch_action(callback, "b", nil)
         when LEAD_WATCH_NOOP_CALLBACK
@@ -41,6 +45,11 @@ module ZeroXDA::Market::TelegramBot
 
       # Overridden by BotLeadWatch when Trading Lab alerts are configured.
       def lead_watch_action(callback, _action, _unique_code)
+        answer_callback(callback)
+      end
+
+      # Overridden by BotLeadWatch; without it an offer press is only acknowledged.
+      def offer_action(callback, _offer, _ref)
         answer_callback(callback)
       end
 
