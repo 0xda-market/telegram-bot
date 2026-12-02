@@ -36,6 +36,7 @@ module ZeroXDA::Market::TelegramBot
     MAX_LABELS = 1_000
     # How long a trader's record is reused: it changes only when a trade closes.
     RECORD_TTL_SECONDS = 60
+    BUDGET = /\A\d{1,7}(?:\.\d{1,2})?\z/
     VERDICTS = %w[insufficient_data not_copyable mixed rarely_misses].freeze
 
     COPY = {
@@ -47,6 +48,22 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "За останню годину в зібраних каналах сигналів для цього контракту немає.",
         position_watch_limit: "Досягнуто ліміту підписок на позиції.",
         position_unavailable: "Ця позиція вже недоступна для підписки.",
+        plan_header: "🧭 План на ваш бюджет %<budget>s USDT",
+        plan_go: "%<side>s %<instrument>s · плече %<leverage>s×\nМаржа %<margin>s USDT · обсяг %<notional>s USDT (≈ %<quantity>s)\nВхід: зараз %<price>s · у трейдера %<entry>s (%<drift>s)\nСтоп: %<stop>s · найгірший збиток %<loss>s USDT разом з комісіями\nВихід: коли OKX підтвердить закриття трейдера або на стопі.",
+        plan_reduced: "Маржу зменшено: %<why>s.",
+        plan_late: "⏳ Ціна вже пішла за входом трейдера (%<drift>s). Не доганяйте: чекайте відкату або наступної ставки.",
+        plan_blocked: "⛔ Ставку не раджу: %<why>s.",
+        plan_no_budget: "Щоб я порахував ставку під вас, задайте бюджет: /budget 300",
+        plan_no_price: "Свіжої ціни поки немає. Відкрийте посилання ще раз за хвилину.",
+        plan_disclaimer: "Це не фінансова порада: ордер ви ставите самі на OKX.",
+        why_total_exposure: "усі відкриті ставки вже займають ліміт вашого бюджету",
+        why_same_direction: "в цьому контракті й напрямку вже є ставки до ліміту",
+        why_too_small: "бюджет замалий для ставки",
+        why_price_ran_past_entry: "ціна вже пішла за входом",
+        budget_current: "💼 Ваш бюджет: %<budget>s USDT. Змінити: /budget 300",
+        budget_none: "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300",
+        budget_saved: "✅ Бюджет: %<budget>s USDT.",
+        budget_invalid: "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300",
         offer_closed: "Ця пропозиція вже неактуальна.",
         offer_unavailable: "Prism тимчасово недоступний. Спробуйте за хвилину.",
         watch_menu: "Оберіть трейдера OKX, за яким хочете стежити.",
@@ -119,6 +136,22 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "No matching signal was collected from monitored channels in the last hour.",
         position_watch_limit: "Position subscription limit reached.",
         position_unavailable: "This position is no longer available to follow.",
+        plan_header: "🧭 Plan for your budget of %<budget>s USDT",
+        plan_go: "%<side>s %<instrument>s · leverage %<leverage>s×\nMargin %<margin>s USDT · size %<notional>s USDT (≈ %<quantity>s)\nEntry: now %<price>s · trader's %<entry>s (%<drift>s)\nStop: %<stop>s · worst loss %<loss>s USDT with costs\nExit: when OKX confirms the trader's close, or at the stop.",
+        plan_reduced: "Margin reduced: %<why>s.",
+        plan_late: "⏳ The price has already moved past the trader's entry (%<drift>s). Don't chase: wait for a pullback or the next position.",
+        plan_blocked: "⛔ I would not take this one: %<why>s.",
+        plan_no_budget: "To size a stake for you, set a budget: /budget 300",
+        plan_no_price: "No fresh price yet. Open the link again in a minute.",
+        plan_disclaimer: "This is not financial advice: you place the order yourself on OKX.",
+        why_total_exposure: "your open stakes already fill the limit of your budget",
+        why_same_direction: "this contract and direction already holds stakes up to the limit",
+        why_too_small: "the budget is too small for a stake",
+        why_price_ran_past_entry: "the price has already run past the entry",
+        budget_current: "💼 Your budget: %<budget>s USDT. Change it: /budget 300",
+        budget_none: "No budget set. Send the amount in USDT you are ready to risk: /budget 300",
+        budget_saved: "✅ Budget: %<budget>s USDT.",
+        budget_invalid: "Send an amount from 10 to 1000000 USDT, for example: /budget 300",
         offer_closed: "This offer is no longer open.",
         offer_unavailable: "Prism is unavailable right now. Try again in a minute.",
         watch_menu: "Choose an OKX trader to follow.",
@@ -241,6 +274,7 @@ module ZeroXDA::Market::TelegramBot
 
       focus = @lab.focus_opening(owner: @lab.watch_owner_reference(user.fetch("id")), id: id)
       lines = [format(text(locale, :focus), instrument: focus.fetch("instrument"))]
+      lines.concat(plan_lines(locale, focus["plan"], focus.fetch("instrument")))
       market = focus["market"]
       if market
         rate = market.dig("funding", "rate")
@@ -296,6 +330,34 @@ module ZeroXDA::Market::TelegramBot
 
     # The paper bank and the screener's latest choice, in one message for an active broker or admin.
     # Either part that Trading Lab cannot give says so; the other is still shown.
+    # `/budget` shows what the person will put at risk; `/budget 300` sets it. The plan for every position
+    # they follow is sized from it.
+    def show_budget(message, argument)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+
+      from = message.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
+
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      amount = argument.to_s.strip
+      body = if amount.empty?
+               current = @lab.watch_budget(owner: owner)
+               current ? format(text(locale, :budget_current), budget: current) : text(locale, :budget_none)
+             elsif BUDGET.match?(amount)
+               format(text(locale, :budget_saved), budget: @lab.set_watch_budget(owner: owner, amount: amount))
+             else
+               text(locale, :budget_invalid)
+             end
+      @telegram.send_message(chat_id: chat.fetch("id"), text: body)
+    rescue ArgumentError
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :budget_invalid))
+    rescue TradingLabAPI::Error
+      @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
+    end
+
     def show_bank(message)
       chat = message.fetch("chat")
       return unless chat["type"] == "private"
@@ -916,6 +978,32 @@ module ZeroXDA::Market::TelegramBot
 
     def button(label, prefix, code)
       { text: label, callback_data: "#{prefix}:#{code}" }
+    end
+
+    # The plan Trading Lab sized from the person's own budget, in words. Nothing is guessed here: a verdict
+    # Trading Lab did not give shows nothing.
+    def plan_lines(locale, plan, instrument)
+      return [] unless plan.is_a?(Hash)
+
+      case plan["verdict"]
+      when "go", "reduced"
+        lines = [format(text(locale, :plan_header), budget: plan.fetch("budget")), format(text(locale, :plan_go), plan_figures(plan, instrument))]
+        lines << format(text(locale, :plan_reduced), why: text(locale, :"why_#{plan["reason"]}")) if plan["verdict"] == "reduced"
+        lines << text(locale, :plan_disclaimer)
+      when "late"
+        [format(text(locale, :plan_late), drift: percent(plan.fetch("drift")))]
+      when "blocked"
+        [format(text(locale, :plan_blocked), why: text(locale, :"why_#{plan["reason"]}"))]
+      when "no_budget" then [text(locale, :plan_no_budget)]
+      when "no_price" then [text(locale, :plan_no_price)]
+      else []
+      end
+    end
+
+    def plan_figures(plan, instrument)
+      { side: plan.fetch("side").upcase, instrument: instrument, leverage: plan.fetch("leverage"), margin: plan.fetch("margin"),
+        notional: plan.fetch("notional"), quantity: plan.fetch("quantity"), price: plan.fetch("price"), entry: plan.fetch("entry_trader"),
+        drift: percent(plan.fetch("drift")), stop: plan.fetch("stop"), loss: plan.fetch("planned_loss") }
     end
 
     def edit(callback, body, markup)

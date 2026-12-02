@@ -990,4 +990,89 @@ class LeadWatchAlertsTest < Minitest::Test
     Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: watch).handle("callback_query" => callback("o:follow:../x"))
     assert_equal 1, calls.size
   end
+  PLAN_GO = { "verdict" => "go", "reason" => nil, "side" => "long", "leverage" => "5.0", "entry_trader" => "1674.7", "price" => "1675.0",
+              "drift" => "0.0002", "budget" => "1000.0", "margin" => "75.47", "notional" => "377.35", "quantity" => "0.225284",
+              "stop" => "1591.25", "planned_loss" => "20.0" }.freeze
+
+  def focus_with(plan)
+    lab = FakeLab.new
+    lab.define_singleton_method(:focus_opening) do |owner:, id:|
+      calls << [owner, id]
+      { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => plan }
+    end
+    service, telegram = alerts(lab, [user(1)])
+    service.focus_opening(bank_message, "42")
+    telegram.sent.last[:text]
+  end
+
+  def test_focus_shows_the_plan_sized_from_the_persons_budget
+    text = focus_with(PLAN_GO)
+    assert_includes text, "🧭 План на ваш бюджет 1000.0 USDT"
+    assert_includes text, "LONG ETH-USDT-SWAP · плече 5.0×"
+    assert_includes text, "Маржа 75.47 USDT · обсяг 377.35 USDT (≈ 0.225284)"
+    assert_includes text, "Вхід: зараз 1675.0 · у трейдера 1674.7 (+0.02%)"
+    assert_includes text, "Стоп: 1591.25 · найгірший збиток 20.0 USDT разом з комісіями"
+    assert_includes text, "ордер ви ставите самі на OKX"
+  end
+
+  def test_a_reduced_late_blocked_or_unsized_plan_says_why_and_never_invents_numbers
+    reduced = focus_with(PLAN_GO.merge("verdict" => "reduced", "reason" => "same_direction"))
+    assert_includes reduced, "Маржу зменшено: в цьому контракті й напрямку вже є ставки до ліміту."
+    assert_includes focus_with({ "verdict" => "late", "reason" => "price_ran_past_entry", "drift" => "0.015" }), "Ціна вже пішла за входом трейдера (+1.5%)"
+    blocked = focus_with({ "verdict" => "blocked", "reason" => "total_exposure" })
+    assert_includes blocked, "усі відкриті ставки вже займають ліміт вашого бюджету"
+    refute_includes blocked, "Маржа"
+    assert_includes focus_with({ "verdict" => "no_budget" }), "/budget 300"
+    assert_includes focus_with({ "verdict" => "no_price" }), "Свіжої ціни поки немає"
+    refute_includes focus_with(nil), "🧭"
+    refute_includes focus_with({ "verdict" => "something_new" }), "🧭"
+  end
+
+  def budget_lab(current: nil)
+    lab = FakeLab.new
+    lab.define_singleton_method(:watch_budget) { |owner:| current }
+    lab.define_singleton_method(:set_watch_budget) do |owner:, amount:|
+      calls << [:budget, owner, amount]
+      raise ArgumentError, "refused" if amount == "5000000"
+      amount.include?(".") ? amount : "#{amount}.00"
+    end
+    lab
+  end
+
+  def test_budget_shows_sets_and_refuses_what_is_not_an_amount
+    lab = budget_lab(current: "300.00")
+    service, telegram = alerts(lab, [user(1)])
+    service.show_budget(bank_message, nil)
+    assert_equal "💼 Ваш бюджет: 300.00 USDT. Змінити: /budget 300", telegram.sent.last[:text]
+    service.show_budget(bank_message, "450")
+    assert_equal [[:budget, owner(1), "450"]], lab.calls
+    assert_equal "✅ Бюджет: 450.00 USDT.", telegram.sent.last[:text]
+    ["abc", "-5", "10,5", "1e3", "10.123"].each do |bad|
+      service.show_budget(bank_message, bad)
+      assert_equal "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300", telegram.sent.last[:text], bad
+    end
+    service.show_budget(bank_message, "5000000")
+    assert_equal "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300", telegram.sent.last[:text], "Trading Lab's own refusal"
+    assert_equal 2, lab.calls.size, "only well-formed amounts reached Trading Lab"
+    none, telegram2 = alerts(budget_lab, [user(1)])
+    none.show_budget(bank_message, "")
+    assert_includes telegram2.sent.last[:text], "Бюджет не задано"
+  end
+
+  def test_budget_is_for_brokers_in_private_chat_and_the_bot_routes_the_command
+    service, telegram = alerts(budget_lab, [user(1), user(2, role: "customer")])
+    service.show_budget(bank_message(from: 2), "300")
+    assert_includes telegram.sent.last[:text], "доступне брокерам"
+    sent = telegram.sent.size
+    service.show_budget({ "chat" => { "id" => -100, "type" => "group" }, "from" => { "id" => 1 } }, "300")
+    assert_equal sent, telegram.sent.size
+
+    seen = []
+    watch = Object.new
+    watch.define_singleton_method(:show_budget) { |message, argument| seen << argument }
+    watch.define_singleton_method(:clear_command) { |_message| }
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: FakeTelegram.new, lead_watch: watch)
+            .handle("message" => bank_message.merge("text" => "/budget 300"))
+    assert_equal ["300"], seen
+  end
 end
