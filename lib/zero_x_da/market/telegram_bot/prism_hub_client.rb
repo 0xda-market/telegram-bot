@@ -76,10 +76,12 @@ module ZeroXDA::Market::TelegramBot
     # Hands one validated opening (see TraderWatchPreview.opening) to Hub for the bound chat.
     # `offers` are actions the person may take on the message, as [{ "id", "ref" }]; Hub hands them back
     # to this bot's delivery endpoint to be drawn.
-    def deliver_opening(workspace_id:, opening:, offers: [])
+    # `edit_message_id` asks Hub to change that earlier message of this bot instead of sending a new one.
+    def deliver_opening(workspace_id:, opening:, offers: [], edit_message_id: nil)
       artifact_id = opening.dig("artifact", "artifact_id")
       document = opening.merge("workspace_id" => workspace_id)
       document = document.merge("offers" => offers) unless offers.empty?
+      document = document.merge("edit_message_id" => edit_message_id) if edit_message_id
       receipt = call("/api/v1/trader-watch/private-delivery", document)
       raise Unavailable, "Hub receipt mismatch" unless receipt == { "status" => "sent", "artifact_id" => artifact_id }
 
