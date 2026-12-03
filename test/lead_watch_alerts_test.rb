@@ -1099,6 +1099,9 @@ class LeadWatchAlertsTest < Minitest::Test
       calls << [:focus, owner, id]
       { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
     end
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      focus_opening(owner: owner, id: id).then { |preview| preview.merge("accepted" => %w[go reduced].include?(preview.dig("plan", "verdict"))) }
+    end
     current = status
     lab.define_singleton_method(:opening_status) { |owner:, id:| current.call }
     lab
@@ -1116,6 +1119,64 @@ class LeadWatchAlertsTest < Minitest::Test
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
   end
 
+  def test_accept_and_cancel_change_only_the_card_and_remove_the_separate_prompt
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    cards.annotate(1, "42", decision_message_id: 56)
+    status = card_status
+    lab = card_lab(-> { status })
+    calls = []
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      calls << [:accept, owner, id]
+      { "accepted" => true, "instrument" => "ETH-USDT-SWAP", "plan" => CARD_PLAN }
+    end
+    lab.define_singleton_method(:cancel_accepted_opening) do |owner:, id:|
+      calls << [:cancel, owner, id]
+      { "cancelled" => true }
+    end
+    service, telegram = card_service(lab, cards)
+    accept = callback("o:paper_accept:42")
+    service.take_offer(accept, "paper_accept", "42")
+    assert_empty calls, "the card itself is not the decision prompt"
+    accept.fetch("message")["message_id"] = 56
+    service.take_offer(accept, "paper_accept", "42")
+    service.take_offer(accept, "paper_accept", "42")
+
+    assert_equal [[:accept, owner(1), "42"]], calls
+    assert_equal [{ chat_id: 1, message_id: 56 }], telegram.deleted
+    assert_equal 55, telegram.edits.last[:message_id]
+    assert_equal "o:paper_cancel:42", telegram.edits.last[:reply_markup][:inline_keyboard].first.first[:callback_data]
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    status = card_status(mark_price: "104.0")
+    service.refresh_cards
+    assert_equal "o:paper_cancel:42", telegram.edits.last[:reply_markup][:inline_keyboard].first.first[:callback_data]
+
+    cancel = callback("o:paper_cancel:42")
+    service.take_offer(cancel, "paper_cancel", "42")
+    assert_equal [:cancel, owner(1), "42"], calls.last
+    assert_equal [[:pin, 1, 55], [:unpin, 1, 55]], telegram.pins
+    assert_equal 55, telegram.edits.last[:message_id]
+    assert_includes telegram.edits.last[:text], "Паперову підписку скасовано"
+    assert_empty telegram.sent, "no new position card or result message"
+  end
+
+  def test_skip_removes_only_the_prompt_and_makes_stale_accept_inert
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    cards.annotate(1, "42", decision_message_id: 56)
+    service, telegram = card_service(card_lab(-> { card_status }), cards)
+    pressed = callback("o:paper_skip:42")
+    pressed.fetch("message")["message_id"] = 56
+    service.take_offer(pressed, "paper_skip", "42")
+    service.take_offer(pressed, "paper_accept", "42")
+
+    assert_equal [{ chat_id: 1, message_id: 56 }], telegram.deleted
+    assert_equal "skipped", cards.find(chat_id: 1, ref: "42")[:decision]
+    assert_empty telegram.pins
+    assert_empty telegram.edits
+    assert_empty telegram.sent
+  end
+
   def test_saying_yes_turns_the_opening_message_into_the_card_of_the_copy
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
@@ -1130,7 +1191,7 @@ class LeadWatchAlertsTest < Minitest::Test
       Маржа 75.47 USDT · стоп 95.0 · ризик ≤ 20.0 USDT
       Трейдер: 102 (+2% від входу 100) · 12:31 UTC
     TEXT
-    assert_equal({ inline_keyboard: [] }, edit[:reply_markup], "the button is gone")
+    assert_equal "o:paper_cancel:42", edit[:reply_markup][:inline_keyboard].first.first[:callback_data]
     assert_equal [[:pin, 1, 55]], telegram.pins
     assert_empty telegram.sent, "nothing new is sent"
     assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]

@@ -135,6 +135,22 @@ module ZeroXDA::Market::TelegramBot
               named_errors: %w[position_unavailable position_watch_limit])
     end
 
+    def accept_opening(owner:, id:)
+      raise ArgumentError, "invalid opening" unless /\A[1-9]\d{0,17}\z/.match?(id.to_s)
+
+      uri = endpoint("/v1/watch/openings/#{id}/accept")
+      perform(uri, watch_request(Net::HTTP::Put, uri, owner), "accept paper opening", read_timeout: 15,
+              named_errors: %w[opening_not_found position_unavailable position_watch_limit])
+    end
+
+    def cancel_accepted_opening(owner:, id:)
+      raise ArgumentError, "invalid opening" unless /\A[1-9]\d{0,17}\z/.match?(id.to_s)
+
+      uri = endpoint("/v1/watch/openings/#{id}/accept")
+      perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "cancel paper opening",
+              named_errors: %w[opening_not_found])
+    end
+
     def watch_subscriptions(owner:)
       uri = endpoint("/v1/watch/subscriptions")
       perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")
