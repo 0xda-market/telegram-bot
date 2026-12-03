@@ -117,6 +117,17 @@ module ZeroXDA::Market::TelegramBot
 
     # One delivery at a time, so two retries of one key never both send.
     def deliver(chat_id, text, key, offers, edit)
+      # Do not hold the endpoint's global delivery lock while acquiring the card lock.
+      # The close relay can already hold the card lock while Hub calls back to edit.
+      if !edit && @cards && offers.size == 1 && offers.first["id"] == "follow"
+        ref = offers.first.fetch("ref")
+        message_id = deliver_opening(chat_id, ref, text)
+        return @lock.synchronize do
+          @sent.shift while @sent.size >= MAX_REMEMBERED
+          @sent[key] = message_id
+        end
+      end
+
       @lock.synchronize do
         known = @sent[key]
         return known if known
@@ -134,6 +145,26 @@ module ZeroXDA::Market::TelegramBot
         offers.each { |offer| @cards&.remember(chat_id: chat_id, ref: offer.fetch("ref"), message_id: message_id) } unless edit
         @sent.shift while @sent.size >= MAX_REMEMBERED
         @sent[key] = message_id
+      end
+    end
+
+    def deliver_opening(chat_id, ref, text)
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        unless card
+          message = @telegram.send_message(chat_id: chat_id, text: text)
+          card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
+        end
+
+        if card[:state] == "offered" && !card[:decision] && !card[:decision_message_id]
+          buttons = { inline_keyboard: [[{ text: "✅ Погодитися на папері", callback_data: "o:paper_accept:#{ref}" },
+                                          { text: "Пропустити", callback_data: "o:paper_skip:#{ref}" }]] }
+          prompt = @telegram.send_reply(chat_id: chat_id, text: "Додати цю позицію в паперовий бюджет? №#{ref}",
+                                        reply_to_message_id: card.fetch(:message_id), reply_markup: buttons)
+          @cards.annotate(chat_id, ref, decision_message_id: prompt.fetch("message_id"))
+        end
+
+        card.fetch(:message_id)
       end
     end
 
