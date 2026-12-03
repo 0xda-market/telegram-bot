@@ -97,10 +97,11 @@ module ZeroXDA::Market::TelegramBot
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
+      edit = offered_card(broker, row["opening_notification_id"])
       attempts = 0
       begin
         workspace = workspace_for(broker)
-        deliver(workspace, opening, offers)
+        deliver(workspace, opening, offers, edit)
         "sent"
       rescue PrismHubClient::Denied
         # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
@@ -111,6 +112,14 @@ module ZeroXDA::Market::TelegramBot
       end
     rescue PrismHubClient::Rejected, ArgumentError, KeyError
       "undeliverable"
+    end
+
+    # The message of an opening nobody copied: its close replaces it, so one card follows the position.
+    def offered_card(broker, opening_id)
+      return unless @cards && opening_id
+
+      card = @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
+      card[:message_id] if card && card[:state] == "offered"
     end
 
     def living_card?(broker, opening_id)
@@ -178,9 +187,13 @@ module ZeroXDA::Market::TelegramBot
     # original form, so a Hub that lags behind never costs the openings people already receive. A Hub
     # that does not know offers gets the opening without them first. A close or a losing streak has no
     # older form: Hub's refusal of it stands.
-    def deliver(workspace, opening, offers)
-      @hub.deliver_opening(workspace_id: workspace, opening: opening, **(offers.empty? ? {} : { offers: offers }))
+    def deliver(workspace, opening, offers, edit = nil)
+      extra = offers.empty? ? {} : { offers: offers }
+      extra[:edit_message_id] = edit if edit
+      @hub.deliver_opening(workspace_id: workspace, opening: opening, **extra)
     rescue PrismHubClient::Rejected
+      # A Hub that does not know an edit sends the close as a new message, as it always did.
+      return deliver(workspace, opening, offers) if edit
       raise if offers.empty? && TraderWatchPreview.older(opening).nil?
 
       if offers.empty?

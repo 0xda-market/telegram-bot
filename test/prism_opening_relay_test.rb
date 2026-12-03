@@ -85,9 +85,12 @@ class PrismOpeningRelayTest < Minitest::Test
       true
     end
 
-    def deliver_opening(workspace_id:, opening:, offers: [])
+    def edits = (@edits ||= [])
+
+    def deliver_opening(workspace_id:, opening:, offers: [], edit_message_id: nil)
       @calls << [:deliver, workspace_id, opening.dig("artifact", "artifact_id")]
       @offered << offers
+      edits << edit_message_id
       @on_deliver.call(workspace_id, opening)
     end
   end
@@ -455,5 +458,31 @@ class PrismOpeningRelayTest < Minitest::Test
 
     assert_equal [{ "id" => 2, "outcome" => "sent" }, { "id" => 3, "outcome" => "sent" }], @lab.acks
     assert_equal ["trading-lab-lead-close-3"], @hub.calls.select { |call| call.first == :deliver }.map(&:last), "only the close without a living card is sent"
+  end
+  def test_the_close_of_an_opening_nobody_copied_replaces_its_card
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5"), close_row(3)])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
+
+    subject.deliver_pending
+
+    assert_equal [9, nil], @hub.edits, "the known card is changed; a close without one is sent anew"
+  end
+
+  def test_a_hub_that_does_not_know_an_edit_sends_the_close_as_a_new_message
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5")])
+    @market = FakeMarket.new([user("u-1")])
+    hub = FakeHub.new
+    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown edit_message_id" if hub.edits.last }
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [9, nil], hub.edits
+    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
   end
 end
