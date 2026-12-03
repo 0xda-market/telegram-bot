@@ -427,7 +427,9 @@ module ZeroXDA::Market::TelegramBot
 
           locale = binding.fetch(:locale)
           report = reports[locale] ||= bank_report(locale)
-          body = bank_text(locale, binding.fetch(:owner), report: report)
+          body = bank_text(locale, binding.fetch(:owner), report: report, refresh: true)
+          next binding unless body
+
           digest = Digest::SHA256.hexdigest(body)
           next binding if digest == binding[:digest]
 
@@ -599,14 +601,17 @@ module ZeroXDA::Market::TelegramBot
       [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
     end
 
-    def bank_text(locale, user_id, report: bank_report(locale))
-      budget, positions = bank_budget(locale, user_id)
+    def bank_text(locale, user_id, report: bank_report(locale), refresh: false)
+      snapshot = bank_budget(locale, user_id, refresh: refresh)
+      return unless snapshot
+
+      budget, positions = snapshot
       lines = [text(locale, :budget_heading), budget, "", *report]
       lines.concat(["", *positions]) unless positions.empty?
       lines.join("\n")
     end
 
-    def bank_budget(locale, user_id)
+    def bank_budget(locale, user_id, refresh:)
       snapshot = @lab.watch_budget_snapshot(owner: @lab.watch_owner_reference(user_id))
       amount = snapshot["budget"]
       budget = amount ? format(text(locale, :budget_current), budget: amount) : text(locale, :budget_none)
@@ -616,7 +621,7 @@ module ZeroXDA::Market::TelegramBot
 
       [budget, bank_positions(locale, positions, amount)]
     rescue TradingLabAPI::Error
-      [text(locale, :budget_unavailable), []]
+      refresh ? nil : [text(locale, :budget_unavailable), []]
     end
 
     def budget_position?(item)

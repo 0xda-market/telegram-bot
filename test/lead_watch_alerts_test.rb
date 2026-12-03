@@ -38,9 +38,11 @@ class LeadWatchAlertsTest < Minitest::Test
       @scorecards.fetch(unique_code) { scorecard("insufficient_data", measured: 3) }
     end
 
-    attr_accessor :bank, :screen, :bank_failure, :budgets, :active_positions
+    attr_accessor :bank, :screen, :bank_failure, :budgets, :active_positions, :budget_failure
 
     def watch_budget_snapshot(owner:)
+      raise @budget_failure if @budget_failure
+
       { "budget" => @budgets&.fetch(owner, nil), "active_positions" => @active_positions ? @active_positions[owner] : [] }
     end
 
@@ -338,6 +340,26 @@ class LeadWatchAlertsTest < Minitest::Test
       assert_equal 1, telegram.edits.size
       assert_equal [[:pin, 1, 55]], telegram.pins
     end
+  end
+
+  def test_bank_refresh_keeps_the_last_budget_when_the_snapshot_fails
+    lab = FakeLab.new
+    lab.budgets = { owner(1) => "300" }
+    service, telegram = alerts(lab, [user(1, chat: "1")])
+    service.show_bank(bank_message)
+    assert_includes telegram.sent.last[:text], "Ваш бюджет: 300 USDT"
+
+    lab.budget_failure = Bot::TradingLabAPI::Error.new("down")
+    service.refresh_bank_messages
+    assert_empty telegram.edits
+
+    service.show_bank(bank_message)
+    assert_includes telegram.edits.last[:text], "Не вдалося прочитати твій бюджет."
+
+    lab.budget_failure = nil
+    service.refresh_bank_messages
+    assert_includes telegram.edits.last[:text], "Ваш бюджет: 300 USDT"
+    assert_equal [55, 55], telegram.edits.map { |edit| edit[:message_id] }
   end
 
   def test_bank_tracks_only_the_owners_active_paper_positions_and_restores_free_margin
