@@ -10,6 +10,7 @@ module ZeroXDA::Market::TelegramBot
       TRANSLATIONS = {
         "en_US" => {
           server_starting: "Server is starting…",
+          bank_reopened: "📌 The bank panel is above. Tap this reply to jump to it.",
           access_denied: "Access denied.",
           command_failed: "Could not complete the command. Please try again.",
           authorization_success: "Authorization successful ✅",
@@ -40,6 +41,7 @@ module ZeroXDA::Market::TelegramBot
         },
         "uk_UA" => {
           server_starting: "Сервер запускається…",
+          bank_reopened: "📌 Панель банку вище. Натисніть на цитату, щоб перейти до неї.",
           access_denied: "Доступ заборонено.",
           command_failed: "не вдалося виконати команду. спробуй ще раз.",
           authorization_success: "авторизація успішна ✅",
@@ -70,6 +72,7 @@ module ZeroXDA::Market::TelegramBot
         },
         "ru_RU" => {
           server_starting: "Сервер запускается…",
+          bank_reopened: "📌 Панель банка выше. Нажмите на цитату, чтобы перейти к ней.",
           access_denied: "Доступ запрещён.",
           command_failed: "Не удалось выполнить команду. Попробуйте ещё раз.",
           authorization_success: "Авторизация успешна ✅",
@@ -100,6 +103,7 @@ module ZeroXDA::Market::TelegramBot
         },
         "fr_FR" => {
           server_starting: "Le serveur démarre…",
+          bank_reopened: "📌 Le panneau de budget est plus haut. Touchez la citation pour y accéder.",
           access_denied: "Accès refusé.",
           command_failed: "Impossible d’exécuter la commande. Réessayez.",
           authorization_success: "Autorisation réussie ✅",
@@ -130,6 +134,7 @@ module ZeroXDA::Market::TelegramBot
         },
         "es_ES" => {
           server_starting: "El servidor se está iniciando…",
+          bank_reopened: "📌 El panel del presupuesto está arriba. Toca la cita para ir al panel.",
           access_denied: "Acceso denegado.",
           command_failed: "No se pudo completar el comando. Inténtalo de nuevo.",
           authorization_success: "Autorización completada ✅",
@@ -160,6 +165,7 @@ module ZeroXDA::Market::TelegramBot
         },
         "de_DE" => {
           server_starting: "Der Server wird gestartet…",
+          bank_reopened: "📌 Das Budgetfenster steht weiter oben. Tippe auf das Zitat, um es zu öffnen.",
           access_denied: "Zugriff verweigert.",
           command_failed: "Der Befehl konnte nicht ausgeführt werden. Bitte erneut versuchen.",
           authorization_success: "Autorisierung erfolgreich ✅",

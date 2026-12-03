@@ -808,15 +808,18 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def show_bank_panel(chat_id, user_id, locale)
+      reopened_id = nil
       with_bank_message(chat_id) do |binding|
         body = bank_text(locale, user_id)
         previous_id = binding[:message_id] if binding && binding[:owner] == user_id
         message_id = show_list_message(chat_id, previous_id, body, bank_keyboard(locale))
+        reopened_id = message_id if previous_id == message_id
         # Save the message ID even when pinning fails. The next explicit open retries on the same message.
         pinned = (previous_id == message_id && binding[:pinned] == true) || pin_bank_message(chat_id, message_id)
         { owner: user_id, locale: locale, message_id: message_id,
           digest: Digest::SHA256.hexdigest(body), pinned: pinned }
       end
+      reopened_id
     end
 
     def replace_watch_panel(owner, chat_id, list:)

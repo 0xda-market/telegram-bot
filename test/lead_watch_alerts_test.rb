@@ -523,13 +523,17 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def test_private_trading_lab_commands_are_deleted_after_handling
     service, telegram = alerts(tracking_lab(CODE), [user(1)])
-    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service, status_message_ttl: 0)
     message = bank_message.merge("message_id" => 10, "text" => "/bank")
     bot.handle("message" => message)
     bot.handle("message" => message.merge("message_id" => 11, "text" => "/watch_list"))
-    bot.handle("message" => message.merge("message_id" => 12, "chat" => { "id" => -1, "type" => "group" }))
-    assert_equal [10, 11], telegram.deleted.map { |item| item[:message_id] }
-    assert_equal 1, telegram.sent.size
+    bot.handle("message" => message.merge("message_id" => 12))
+    bot.handle("message" => message.merge("message_id" => 13, "chat" => { "id" => -1, "type" => "group" }))
+
+    assert_equal 3, telegram.sent.size
+    assert_includes telegram.sent[1][:text], "Kelcrypto (mine)"
+    assert_equal 55, telegram.sent[2][:reply_to]
+    assert_equal [10, 11, 57, 12], telegram.deleted.map { |item| item[:message_id] }
     assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
   end
 
