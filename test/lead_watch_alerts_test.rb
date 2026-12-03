@@ -94,22 +94,14 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   class FakeTelegram
-    attr_reader :sent, :edits, :answers, :deleted, :pins
-    attr_accessor :failure, :edit_failure, :delete_failure, :pin_failure
+    attr_reader :sent, :edits, :answers, :deleted
+    attr_accessor :failure, :edit_failure, :delete_failure
 
     def initialize
       @sent = []
       @edits = []
       @answers = []
       @deleted = []
-      @pins = []
-    end
-
-    def pin_chat_message(chat_id:, message_id:)
-      @pins << { chat_id: chat_id, message_id: message_id }
-      raise @pin_failure if @pin_failure
-
-      true
     end
 
     def delete_message(chat_id:, message_id:)
@@ -135,6 +127,19 @@ class LeadWatchAlertsTest < Minitest::Test
     def answer_callback_query(callback_query_id:, text: nil) = @answers << text
   end
 
+  class BudgetTelegram < FakeTelegram
+    attr_accessor :pin_failure
+
+    def pins = (@pins ||= [])
+
+    def pin_chat_message(chat_id:, message_id:)
+      pins << [:pin, chat_id, message_id]
+      raise @pin_failure if @pin_failure
+
+      true
+    end
+  end
+
   def user(id, role: "broker", status: "active", chat: "9#{id}", language: "uk")
     { "id" => "user-#{id}", "attributes" => { "role" => role, "status" => status, "telegram_user_id" => id.to_s,
                                                "telegram_chat_id" => chat, "language_code" => language } }
@@ -142,7 +147,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def owner(id) = Digest::SHA256.hexdigest("owner:user-#{id}")
 
-  def alerts(lab, users, telegram = FakeTelegram.new, list_state_dir: nil)
+  def alerts(lab, users, telegram = BudgetTelegram.new, list_state_dir: nil)
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new(users), telegram_api: telegram,
                               web_app_url: "https://market.example/webapp/", list_state_dir: list_state_dir), telegram]
   end
@@ -331,7 +336,7 @@ class LeadWatchAlertsTest < Minitest::Test
       lab.bank = lab.paper_bank.merge("equity" => "1020")
       restarted.refresh_bank_messages
       assert_equal 1, telegram.edits.size
-      assert_equal [{ chat_id: 1, message_id: 55 }], telegram.pins
+      assert_equal [[:pin, 1, 55]], telegram.pins
     end
   end
 
@@ -390,7 +395,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     2.times { bot.handle("callback_query" => callback("wl")) }
     assert_equal 2, telegram.sent.size
-    assert_equal [55], telegram.pins.map { |pin| pin[:message_id] }
+    assert_equal [55], telegram.pins.map(&:last)
     assert_equal [56], telegram.edits.map { |edit| edit[:message_id] }
     assert_operator telegram.sent.last[:text].index("Kelcrypto (mine)"), :<, telegram.sent.last[:text].index("Candidate")
   end
@@ -410,7 +415,7 @@ class LeadWatchAlertsTest < Minitest::Test
     telegram.edit_failure = nil
     service.show_bank(bank_message)
     assert_equal 56, telegram.edits.last[:message_id]
-    assert_equal [55, 56], telegram.pins.map { |item| item[:message_id] }
+    assert_equal [55, 56], telegram.pins.map(&:last)
   end
 
   def test_bank_retries_a_failed_pin_on_the_same_message_after_restart
@@ -424,12 +429,12 @@ class LeadWatchAlertsTest < Minitest::Test
       telegram.pin_failure = nil
       restarted, = alerts(lab, users, telegram, list_state_dir: dir)
       restarted.refresh_bank_messages
-      assert_equal [55], telegram.pins.map { |item| item[:message_id] }
+      assert_equal [55], telegram.pins.map(&:last)
 
       restarted.show_bank(bank_message)
       restarted.show_bank(bank_message)
       assert_equal 1, telegram.sent.size
-      assert_equal [55, 55], telegram.pins.map { |item| item[:message_id] }
+      assert_equal [55, 55], telegram.pins.map(&:last)
       assert_equal [55, 55], telegram.edits.map { |item| item[:message_id] }
     end
   end

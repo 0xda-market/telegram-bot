@@ -54,14 +54,14 @@ module ZeroXDA::Market::TelegramBot
       raise
     end
 
+    def pin_chat_message(chat_id:, message_id:)
+      post("pinChatMessage", { chat_id: chat_id, message_id: message_id, disable_notification: true })
+    end
+
     def answer_callback_query(callback_query_id:, text: nil)
       payload = { callback_query_id: callback_query_id }
       payload[:text] = text if text
       post("answerCallbackQuery", payload)
-    end
-
-    def pin_chat_message(chat_id:, message_id:)
-      post("pinChatMessage", { chat_id: chat_id, message_id: message_id, disable_notification: true })
     end
 
     def delete_message(chat_id:, message_id:)
