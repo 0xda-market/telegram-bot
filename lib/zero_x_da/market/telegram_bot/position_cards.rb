@@ -3,6 +3,7 @@
 
 require "pstore"
 require "fileutils"
+require "monitor"
 
 require_relative "namespace"
 
@@ -10,25 +11,34 @@ module ZeroXDA::Market::TelegramBot
   # Which Telegram message shows which trader opening, per chat, and how far the person has gone with it:
   #
   #   offered    the opening card was sent with its button
-  #   following  the person said yes: the card shows their plan (or that they only watch), is pinned and kept current
+  #   following  the person said yes: the card shows their plan (or that they only watch) and is kept current
   #   closing    the trader closed and the card is being changed; a close that failed half-way is retried from here
-  #   closed     the card asks the person to close their copy; its one reply has been claimed
+  #   closed     the card asks the person to close their copy
   #   done       nothing more happens: the person closed their copy, they only watched, or the close replaced
   #              a card nobody followed
   #
-  # A card only ever moves forward, and each move is claimed atomically (`advance`), so two writers (the relay,
-  # the refresher, a press) never both act on the same step: the one that claims it acts, the other does not.
+  # Advance claims a forward-only state change. Card writers use with_card_lock around
+  # the check, Telegram edit, and transition so no delayed writer can overwrite a close.
   #
   # This is the interface's own state, kept by the bot that draws the cards. It survives restarts when a
   # directory is given (one PStore per chat); otherwise it lives in memory.
   class PositionCards
     STATES = %w[offered following closing closed done].freeze
+    CARD_LOCK_COUNT = 64
 
     def initialize(state_dir: nil)
       @state_dir = state_dir
       FileUtils.mkdir_p(@state_dir, mode: 0o700) if @state_dir
       @memory = Hash.new { |hash, chat| hash[chat] = {} }
       @lock = Mutex.new
+      @card_locks = Array.new(CARD_LOCK_COUNT) { Monitor.new }
+    end
+
+    # Keep the state check, Telegram edit, and transition in one operation per card.
+    # Bounded stripes avoid retaining a lock for every opening. Do not hold the
+    # PStore transaction across a Telegram request.
+    def with_card_lock(chat_id, ref, &block)
+      @card_locks[[Integer(chat_id), ref.to_s].hash % CARD_LOCK_COUNT].synchronize(&block)
     end
 
     # The message an opening's card is. A card that is already known keeps its message and its state: a

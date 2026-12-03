@@ -1112,7 +1112,7 @@ class LeadWatchAlertsTest < Minitest::Test
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
   end
 
-  def test_saying_yes_turns_the_opening_message_into_the_pinned_card_of_the_copy
+  def test_saying_yes_turns_the_opening_message_into_the_card_of_the_copy
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
     service, telegram = card_service(card_lab(-> { card_status }), cards)
@@ -1127,7 +1127,7 @@ class LeadWatchAlertsTest < Minitest::Test
       Трейдер: 102 (+2% від входу 100) · 12:31 UTC
     TEXT
     assert_equal({ inline_keyboard: [] }, edit[:reply_markup], "the button is gone")
-    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_empty telegram.pins
     assert_empty telegram.sent, "nothing new is sent"
     assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]
   end
@@ -1141,7 +1141,7 @@ class LeadWatchAlertsTest < Minitest::Test
     [service, telegram, cards]
   end
 
-  def test_a_followed_card_is_kept_current_and_its_close_asks_for_the_persons_own_close_once
+  def test_a_followed_card_is_kept_current_and_its_close_edits_that_same_message
     status = card_status
     service, telegram, cards = followed(-> { status })
     edits = telegram.edits.size
@@ -1164,11 +1164,64 @@ class LeadWatchAlertsTest < Minitest::Test
       Гіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій
     TEXT
     assert_equal [[{ text: "✅ Я закрив", callback_data: "k:42" }]], closed[:reply_markup][:inline_keyboard]
-    assert_equal ["🔴 Трейдер закрив LONG ETH. Закрийте копію.", 55], telegram.sent.last.values_at(:text, :reply_to)
+    assert_equal 55, closed[:message_id]
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
     assert service.close_living_card(1, "42"), "a card that shows its close says so"
     service.refresh_cards
-    assert_equal 1, telegram.sent.size, "the close makes its sound once"
+    assert_empty telegram.sent, "the existing card is the only notification"
+  end
+
+  def test_a_stale_open_snapshot_never_overwrites_a_confirmed_close
+    refresh_started = Queue.new
+    release_refresh = Queue.new
+    status = card_status
+    status_reader = lambda do
+      if Thread.current[:position_refresh]
+        refresh_started << true
+        release_refresh.pop(timeout: 5) || raise("refresh was not released")
+        card_status(mark_price: "111.0")
+      else
+        status
+      end
+    end
+    service, telegram, cards = followed(status_reader)
+    refresh = Thread.new do
+      Thread.current[:position_refresh] = true
+      service.refresh_cards
+    end
+    assert refresh_started.pop(timeout: 5), "refresh has read the prior card state"
+
+    status = card_status(status: "closed", close_price: "103.0")
+    assert service.close_living_card(1, "42")
+    closed_edit = telegram.edits.last
+    release_refresh << true
+    refresh.value
+
+    assert_equal closed_edit, telegram.edits.last
+    assert_equal "k:42", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+    assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
+  ensure
+    release_refresh << true if refresh&.alive?
+    refresh&.join
+  end
+
+  def test_two_openings_for_the_same_instrument_keep_separate_cards
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    cards.remember(chat_id: 1, ref: "43", message_id: 56)
+    status = card_status
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    second = callback("o:follow:43").tap { |value| value["message"]["message_id"] = 56 }
+    service.take_offer(second, "follow", "43")
+
+    assert_equal [55, 56], telegram.edits.map { |edit| edit[:message_id] }
+    assert_empty telegram.sent
+    status = card_status(status: "closed", close_price: "103.0")
+    assert service.close_living_card(1, "42")
+    assert_equal 55, telegram.edits.last[:message_id]
+    assert_equal "following", cards.find(chat_id: 1, ref: "43")[:state]
   end
 
   def test_a_close_the_relay_never_showed_is_shown_after_its_window
@@ -1176,7 +1229,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram, cards = followed(-> { status })
     service.refresh_cards
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
-    assert_equal 1, telegram.sent.size
+    assert_empty telegram.sent
   end
 
   def test_someone_who_only_watched_gets_what_happened_not_a_request_to_close_a_copy
@@ -1189,8 +1242,8 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal "⏹ Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%)", telegram.edits.last[:text]
     assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup], "no copy, no button")
-    assert_equal "⏹ Трейдер закрив LONG ETH.", telegram.sent.last[:text]
-    assert_equal [:unpin, 1, 55], telegram.pins.last
+    assert_empty telegram.sent
+    assert_empty telegram.pins
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
   end
 
@@ -1205,18 +1258,36 @@ class LeadWatchAlertsTest < Minitest::Test
 
     telegram.edit_failure = nil
     assert service.close_living_card(1, "42")
-    assert_equal 1, telegram.sent.size
+    assert_empty telegram.sent
   end
 
-  def test_two_closers_at_once_send_one_reply
+  def test_an_ambiguous_close_edit_error_keeps_the_same_message_pending
+    status = card_status
+    service, telegram, cards = followed(-> { status })
+    status = card_status(status: "closed", close_price: "103.0")
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Telegram API request timed out")
+
+    assert_raises(Bot::PrismHubClient::Unavailable) { service.close_living_card(1, "42") }
+    assert_empty telegram.sent
+    assert_equal "closing", cards.find(chat_id: 1, ref: "42")[:state]
+
+    telegram.edit_failure = nil
+    assert service.close_living_card(1, "42")
+    assert_equal 55, telegram.edits.last[:message_id]
+    assert_empty telegram.sent
+  end
+
+  def test_two_closers_at_once_edit_once
     status = card_status
     service, telegram, = followed(-> { status })
     status = card_status(status: "closed", close_price: "103.0")
-    4.times.map { Thread.new { service.close_living_card(1, "42") } }.each(&:join)
-    assert_equal 1, telegram.sent.size
+    edits = telegram.edits.size
+    4.times.map { Thread.new { service.close_living_card(1, "42") } }.each(&:value)
+    assert_equal edits + 1, telegram.edits.size
+    assert_empty telegram.sent
   end
 
-  def test_a_restart_after_the_claim_never_repeats_the_reply
+  def test_a_restart_never_repeats_the_close_edit
     Dir.mktmpdir do |dir|
       status = card_status
       service, telegram, = followed(-> { status }, cards: Bot::PositionCards.new(state_dir: dir))
@@ -1226,23 +1297,24 @@ class LeadWatchAlertsTest < Minitest::Test
       restarted, telegram2 = card_service(card_lab(-> { status }), Bot::PositionCards.new(state_dir: dir))
       assert restarted.close_living_card(1, "42")
       restarted.refresh_cards
-      assert_equal [1, 0], [telegram.sent.size, telegram2.sent.size]
+      assert_empty telegram.sent
+      assert_empty telegram2.sent
+      assert_empty telegram2.edits
     end
   end
 
-  def test_i_closed_it_leaves_a_summary_unpins_the_card_and_removes_the_reply
+  def test_i_closed_it_leaves_a_summary_in_the_same_message
     status = card_status
     service, telegram, cards = followed(-> { status })
     status = card_status(status: "closed", close_price: "103.0")
     service.close_living_card(1, "42")
-    reply_id = 54 + telegram.sent.size
 
     service.copy_closed(callback("k:42"), "42")
 
     assert_equal "✅ Копію закрито · LONG ETH · вхід 100 → вихід 103 (+3%)\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій",
                  telegram.edits.last[:text]
-    assert_equal [:unpin, 1, 55], telegram.pins.last
-    assert_includes telegram.deleted, { chat_id: 1, message_id: reply_id }
+    assert_empty telegram.pins
+    assert_empty telegram.deleted
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
     edits = telegram.edits.size
     service.copy_closed(callback("k:42"), "42")
