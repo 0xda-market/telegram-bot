@@ -372,7 +372,12 @@ module ZeroXDA::Market::TelegramBot
         body = bank_text(locale)
         previous_id = binding[:message_id] if binding && binding[:owner] == user.fetch("id")
         message_id = @messages.upsert(chat_id: chat_id, message_id: previous_id, text: body)
-        { owner: user.fetch("id"), locale: locale, message_id: message_id, digest: Digest::SHA256.hexdigest(body) }
+        # Persist the binding even if pinning fails. The next explicit /bank retries the pin
+        # on the same message; background refresh only edits and never re-pins.
+        pinned = (previous_id == message_id && binding[:pinned] == true) ||
+                 pin_bank_message(chat_id, message_id)
+        { owner: user.fetch("id"), locale: locale, message_id: message_id,
+          digest: Digest::SHA256.hexdigest(body), pinned: pinned }
       end
     end
 
@@ -543,6 +548,13 @@ module ZeroXDA::Market::TelegramBot
           @bank_messages[chat_id] = yield @bank_messages[chat_id]
         end
       end
+    end
+
+    def pin_bank_message(chat_id, message_id)
+      @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id) == true
+    rescue TelegramAPI::Error => error
+      warn "Trading Lab main panel pin failed (#{error.class})"
+      false
     end
 
     def bank_text(locale)

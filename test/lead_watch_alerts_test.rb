@@ -90,14 +90,22 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   class FakeTelegram
-    attr_reader :sent, :edits, :answers, :deleted
-    attr_accessor :failure, :edit_failure, :delete_failure
+    attr_reader :sent, :edits, :answers, :deleted, :pins
+    attr_accessor :failure, :edit_failure, :delete_failure, :pin_failure
 
     def initialize
       @sent = []
       @edits = []
       @answers = []
       @deleted = []
+      @pins = []
+    end
+
+    def pin_chat_message(chat_id:, message_id:)
+      @pins << { chat_id: chat_id, message_id: message_id }
+      raise @pin_failure if @pin_failure
+
+      true
     end
 
     def delete_message(chat_id:, message_id:)
@@ -292,6 +300,8 @@ class LeadWatchAlertsTest < Minitest::Test
     group, group_telegram = alerts(FakeLab.new, [user(1)])
     group.show_bank(bank_message.merge("chat" => { "id" => -5, "type" => "group" }))
     assert_empty group_telegram.sent
+    assert_empty group_telegram.pins
+    assert_empty client_telegram.pins
   end
 
   def test_bank_edits_after_restart_and_skips_an_unchanged_snapshot
@@ -316,6 +326,7 @@ class LeadWatchAlertsTest < Minitest::Test
       lab.bank = lab.paper_bank.merge("equity" => "1020")
       restarted.refresh_bank_messages
       assert_equal 1, telegram.edits.size
+      assert_equal [{ chat_id: 1, message_id: 55 }], telegram.pins
     end
   end
 
@@ -334,6 +345,28 @@ class LeadWatchAlertsTest < Minitest::Test
     telegram.edit_failure = nil
     service.show_bank(bank_message)
     assert_equal 56, telegram.edits.last[:message_id]
+    assert_equal [55, 56], telegram.pins.map { |item| item[:message_id] }
+  end
+
+  def test_bank_retries_a_failed_pin_on_the_same_message_after_restart
+    lab = FakeLab.new
+    users = [user(1, chat: "1")]
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, users, list_state_dir: dir)
+      telegram.pin_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
+      assert_output(nil, /Trading Lab main panel pin failed/) { service.show_bank(bank_message) }
+
+      telegram.pin_failure = nil
+      restarted, = alerts(lab, users, telegram, list_state_dir: dir)
+      restarted.refresh_bank_messages
+      assert_equal [55], telegram.pins.map { |item| item[:message_id] }
+
+      restarted.show_bank(bank_message)
+      restarted.show_bank(bank_message)
+      assert_equal 1, telegram.sent.size
+      assert_equal [55, 55], telegram.pins.map { |item| item[:message_id] }
+      assert_equal [55, 55], telegram.edits.map { |item| item[:message_id] }
+    end
   end
 
   def test_bank_refresh_unbinds_unavailable_chats_until_the_next_command

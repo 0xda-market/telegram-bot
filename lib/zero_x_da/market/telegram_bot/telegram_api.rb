@@ -60,6 +60,10 @@ module ZeroXDA::Market::TelegramBot
       post("answerCallbackQuery", payload)
     end
 
+    def pin_chat_message(chat_id:, message_id:)
+      post("pinChatMessage", { chat_id: chat_id, message_id: message_id, disable_notification: true })
+    end
+
     def delete_message(chat_id:, message_id:)
       post("deleteMessage", { chat_id: chat_id, message_id: message_id })
     end

@@ -96,6 +96,21 @@ menus and are intentionally not listed in the public README. Non-admin chats do
 not receive those controls, and the core independently checks the internal admin
 role for every privileged operation.
 
+## Trading Lab message protocols
+
+In a private chat, an active broker or admin opens the Trading Lab main Slot UI
+panel with `/bank`. It is the paper bank, not an exchange balance. The bot pins
+that message silently and edits it in place. It reuses a saved panel on the first
+`/bank` after rollout. If Telegram confirms the old message is gone, an explicit
+`/bank` creates and pins its replacement. Background refresh only edits: it does
+not create or pin a message. A failed pin does not discard the saved message ID;
+the next `/bank` retries pinning that same message.
+
+The main panel has its own identity. The position feed remains separate: a card
+is keyed to the position it represents, not to the main panel's Telegram
+message ID. Optional messages such as confirmations are separate from both
+protocol slots and are not part of this rollout.
+
 ## Catalog and purchase journey
 
 `/buy` loads active products and localized USDT prices from
