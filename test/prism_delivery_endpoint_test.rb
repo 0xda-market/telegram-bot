@@ -120,11 +120,33 @@ class PrismDeliveryEndpointTest < Minitest::Test
     end
     assert_empty @telegram.sent
   end
-  def test_an_edit_changes_the_earlier_message_and_keeps_its_id
-    response = deliver({ "edit_message_id" => 701, "text" => "⏹ LONG BTC · трейдер закрив" })
+  def card_client(cards)
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
+  end
+
+  def post(client, document)
+    base = { "chat_id" => 42, "message_thread_id" => nil, "text" => "⏹ LONG BTC · трейдер закрив", "idempotency_key" => KEY }
+    client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET,
+                                    input: JSON.generate(base.merge(document)))
+  end
+
+  def test_an_edit_changes_a_known_card_of_this_chat_and_keeps_its_id
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    response = post(card_client(cards), { "edit_message_id" => 701 })
     assert_equal [200, 701], [response.status, json(response).dig("delivery", "provider_message_id")]
     assert_equal [[42, 701, "⏹ LONG BTC · трейдер закрив", { inline_keyboard: [] }]], @telegram.edits
     assert_empty @telegram.sent, "nothing new is sent"
+  end
+
+  def test_an_edit_of_a_message_that_is_not_a_card_of_this_chat_is_refused
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 7, ref: "77", message_id: 701)
+    assert_equal 400, post(card_client(cards), { "edit_message_id" => 701 }).status, "another chat's card"
+    assert_equal 400, post(card_client(cards), { "edit_message_id" => 999 }).status, "an unknown message"
+    assert_equal 400, deliver({ "edit_message_id" => 701 }).status, "a bot without cards edits nothing"
+    assert_nil @telegram.edits
   end
 
   def test_the_message_an_offer_rides_on_is_remembered_as_the_card_of_that_opening

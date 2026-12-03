@@ -35,11 +35,12 @@ module ZeroXDA::Market::TelegramBot
     OPENING_KIND = "trading.lead-opening"
     OPENING_V2 = "trading-lab.lead-opening.v2"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
       @cards = cards
+      @close_card = close_card
       @logger = logger
       @clock = clock
       @brokers = nil
@@ -92,8 +93,10 @@ module ZeroXDA::Market::TelegramBot
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
-      # A close of a position the person copies is shown by its own card, which the bot keeps current.
-      return "sent" if living_card?(broker, row["opening_notification_id"])
+      # A close of a position the person follows is shown on its own card, and is acknowledged only once the
+      # card shows it. If the card cannot (the message is gone, Telegram or the lab refuses), the close goes
+      # as a message like any other, so it is never lost.
+      return "sent" if shown_on_card?(broker, row["opening_notification_id"])
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
@@ -113,11 +116,14 @@ module ZeroXDA::Market::TelegramBot
       "undeliverable"
     end
 
-    def living_card?(broker, opening_id)
-      return false unless @cards && opening_id
+    def shown_on_card?(broker, opening_id)
+      return false unless @cards && @close_card && opening_id
 
-      card = @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
-      card && %w[following closed done].include?(card[:state])
+      chat_id = broker.fetch(:telegram_user_id)
+      card = @cards.find(chat_id: chat_id, ref: opening_id)
+      return false unless card && %w[following closing closed done].include?(card[:state])
+
+      @close_card.call(chat_id, opening_id.to_s) == true
     end
 
     # What a person may do about an opening: take it up. The opening becomes a record in Prism with that

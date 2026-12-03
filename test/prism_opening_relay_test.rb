@@ -440,20 +440,44 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_raises(Hub::Unauthorized) { subject.deliver_pending }
     assert_empty @lab.acks
   end
-  def test_a_close_of_a_position_the_person_copies_is_shown_by_its_card_not_a_new_message
-    cards = Bot::PositionCards.new
-    cards.update(42, "5") { { message_id: 9, state: "following" } }
-    lab_close = close_row(2).merge("opening_notification_id" => "5")
-    other_close = close_row(3).merge("opening_notification_id" => "6")
-    @lab = FakeLab.new([lab_close, other_close])
+  def close_relay(cards, rows, closer)
+    @lab = FakeLab.new(rows)
     @market = FakeMarket.new([user("u-1")])
     @hub = FakeHub.new
-    @time = 0
-    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { @time })
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
+                               close_card: closer, clock: -> { 0 })
+  end
 
+  def followed_cards
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    cards.advance(42, "5", from: "offered", to: "following")
+    cards
+  end
+
+  def delivered = @hub.calls.select { |call| call.first == :deliver }.map(&:last)
+
+  def test_a_close_shown_on_its_card_is_acknowledged_only_then_and_not_sent_again
+    shown = []
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5"), close_row(3).merge("opening_notification_id" => "6")],
+                          ->(chat, ref) { shown << [chat, ref] && true })
     subject.deliver_pending
 
+    assert_equal [[42, "5"]], shown
     assert_equal [{ "id" => 2, "outcome" => "sent" }, { "id" => 3, "outcome" => "sent" }], @lab.acks
-    assert_equal ["trading-lab-lead-close-3"], @hub.calls.select { |call| call.first == :deliver }.map(&:last), "only the close without a living card is sent"
+    assert_equal ["trading-lab-lead-close-3"], delivered, "only the close without a followed card is sent as a message"
+  end
+
+  def test_a_card_that_cannot_show_the_close_falls_back_to_a_message
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { false })
+    subject.deliver_pending
+    assert_equal ["trading-lab-lead-close-2"], delivered
+    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
+  end
+
+  def test_without_a_card_closer_every_close_is_sent_as_before
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], nil)
+    subject.deliver_pending
+    assert_equal ["trading-lab-lead-close-2"], delivered
   end
 end

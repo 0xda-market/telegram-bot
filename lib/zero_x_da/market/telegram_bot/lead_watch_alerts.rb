@@ -70,7 +70,9 @@ module ZeroXDA::Market::TelegramBot
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
         card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
-        card_result: "Ваш план: ≈ %<result>s USDT до комісій",
+        card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
+        card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_observed_reply: "⏹ Трейдер закрив %<side>s %<asset>s.",
         card_close_reply: "🔴 Трейдер закрив %<side>s %<asset>s. Закрийте копію.",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
@@ -167,7 +169,9 @@ module ZeroXDA::Market::TelegramBot
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
         card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
-        card_result: "Your plan: ≈ %<result>s USDT before costs",
+        card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
+        card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_observed_reply: "⏹ The trader closed %<side>s %<asset>s.",
         card_close_reply: "🔴 The trader closed %<side>s %<asset>s. Close your copy.",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
@@ -286,25 +290,51 @@ module ZeroXDA::Market::TelegramBot
       follow_card(chat.fetch("id"), callback.dig("message", "message_id"), owner, locale, ref)
     end
 
-    # The opening's own message becomes the card of the person's copy: their plan, the trader's position,
-    # pinned. Nothing new is sent.
+    # The opening's own message becomes the card of the person's copy: their plan (or that they only watch),
+    # the trader's position, pinned. Nothing new is sent. The card is claimed first, so a close that arrives at
+    # the same moment and this press never both change it.
     def follow_card(chat_id, message_id, owner, locale, ref)
       focus = @lab.focus_opening(owner: owner, id: ref)
       status = @lab.opening_status(owner: owner, id: ref) || {}
-      body = following_text(locale, focus.fetch("instrument"), focus["plan"], status)
-      edit_message(chat_id, message_id, body, nil)
+      plan = focus["plan"]
+      @cards.remember(chat_id: chat_id, ref: ref, message_id: message_id)
+      card = @cards.advance(chat_id, ref, from: "offered", to: "following",
+                            owner: owner, locale: locale, copying: actionable_plan?(plan))
+      return unless card
+
+      body = following_text(locale, focus.fetch("instrument"), plan, status)
+      edit_message(chat_id, card.fetch(:message_id), body, nil)
       begin
-        @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id)
+        @telegram.pin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
       rescue TelegramAPI::Error => error
         warn "Position card pin failed (#{error.class})"
       end
-      @cards.update(chat_id, ref) do |card|
-        (card || {}).merge(message_id: message_id, state: "following", owner: owner, locale: locale, digest: Digest::SHA256.hexdigest(body))
-      end
+      @cards.annotate(chat_id, ref, digest: Digest::SHA256.hexdigest(body))
     rescue TradingLabAPI::JobError => error
       @telegram.send_message(chat_id: chat_id, text: text(locale, error.code.to_sym))
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable))
+    end
+
+    # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
+    # it (now or already); false when it cannot, so the caller sends the close as a message instead and the
+    # person is never left without it. Only the writer that claims a step acts on it: one reply at most.
+    def close_living_card(chat_id, ref)
+      return false unless @cards
+
+      card = @cards.find(chat_id: chat_id, ref: ref)
+      return false unless card
+      return true if %w[closed done].include?(card[:state])
+      return false unless %w[following closing].include?(card[:state])
+
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return false unless status && status["status"] == "closed"
+
+      @cards.advance(chat_id, ref, from: "following", to: "closing")
+      show_close(chat_id, ref, card, status, card.fetch(:locale, "uk"))
+    rescue TradingLabAPI::Error, TelegramAPI::Error => error
+      warn "Position card #{ref} could not show its close (#{error.class})"
+      false
     end
 
     # Keeps every followed card current: the trader's latest price, and when the trader has closed, the
@@ -323,7 +353,7 @@ module ZeroXDA::Market::TelegramBot
     def refresh_cards
       return unless @cards
 
-      @cards.each_in("following").each do |chat_id, ref, card|
+      @cards.each_in("following", "closing").each do |chat_id, ref, card|
         refresh_card(chat_id, ref, card)
       rescue TradingLabAPI::Error, TelegramAPI::Error => error
         warn "Position card #{ref} not refreshed (#{error.class})"
@@ -336,8 +366,11 @@ module ZeroXDA::Market::TelegramBot
       return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
 
       chat_id = chat.fetch("id")
-      card = @cards.find(chat_id: chat_id, ref: ref)
-      return answer(callback, nil) unless card && card[:state] == "closed" && card[:message_id] == callback.dig("message", "message_id")
+      known = @cards.find(chat_id: chat_id, ref: ref)
+      return answer(callback, nil) unless known && known[:message_id] == callback.dig("message", "message_id")
+
+      card = @cards.advance(chat_id, ref, from: "closed", to: "done")
+      return answer(callback, nil) unless card
 
       edit_message(chat_id, card[:message_id], card.fetch(:summary), nil)
       [-> { @telegram.unpin_chat_message(chat_id: chat_id, message_id: card[:message_id]) },
@@ -346,7 +379,6 @@ module ZeroXDA::Market::TelegramBot
       rescue TelegramAPI::Error => error
         warn "Position card cleanup failed (#{error.class})"
       end
-      @cards.update(chat_id, ref) { |known| known&.merge(state: "done") }
       answer(callback, nil)
     end
 
@@ -1066,31 +1098,69 @@ module ZeroXDA::Market::TelegramBot
       { text: label, callback_data: "#{prefix}:#{code}" }
     end
 
+    # A close the relay could not show within its delivery window is shown here, so no card stays open for a
+    # position that has ended. Before that, the relay's confirmed delivery owns the close.
+    RELAY_GRACE_SECONDS = 20 * 60
+
     def refresh_card(chat_id, ref, card)
       status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
       return unless status
 
       locale = card.fetch(:locale, "uk")
-      return close_card(chat_id, ref, card, status, locale) if status["status"] == "closed"
+      if status["status"] == "closed"
+        closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
+        return close_living_card(chat_id, ref) if card[:state] == "closing" || (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
+
+        return
+      end
+      return unless card[:state] == "following"
 
       body = following_text(locale, status.fetch("instrument"), status["plan"], status)
       digest = Digest::SHA256.hexdigest(body)
       return if digest == card[:digest]
 
       edit_message(chat_id, card.fetch(:message_id), body, nil)
-      @cards.update(chat_id, ref) { |known| known&.merge(digest: digest) }
+      @cards.annotate(chat_id, ref, digest: digest)
     end
 
-    def close_card(chat_id, ref, card, status, locale)
+    # The card changes first (an edit is harmless to repeat); then the next step is claimed, and only then is the
+    # one reply sent. A restart after the claim can lose the reply's sound, never repeat it.
+    def show_close(chat_id, ref, card, status, locale)
       words = card_words(status)
-      body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
-      keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
-      edit_message(chat_id, card.fetch(:message_id), body, keyboard)
-      reply = @telegram.send_reply(chat_id: chat_id, text: format(text(locale, :card_close_reply), **words), reply_to_message_id: card.fetch(:message_id))
-      summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
-      @cards.update(chat_id, ref) do |known|
-        known&.merge(state: "closed", reply_id: reply&.fetch("message_id", nil), summary: summary)
+      message_id = card.fetch(:message_id)
+      if card[:copying]
+        body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
+        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
+        edit_message(chat_id, message_id, body, keyboard)
+        summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
+        return true unless @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
+
+        send_close_reply(chat_id, ref, message_id, format(text(locale, :card_close_reply), **words))
+      else
+        # Someone who only watched has no copy to close: the card says what happened and is let go.
+        edit_message(chat_id, message_id, format(text(locale, :card_observed), **words), nil)
+        return true unless @cards.advance(chat_id, ref, from: "closing", to: "done")
+
+        begin
+          @telegram.unpin_chat_message(chat_id: chat_id, message_id: message_id)
+        rescue TelegramAPI::Error => error
+          warn "Position card unpin failed (#{error.class})"
+        end
+        send_close_reply(chat_id, ref, message_id, format(text(locale, :card_observed_reply), **words))
       end
+      true
+    end
+
+    def send_close_reply(chat_id, ref, message_id, body)
+      reply = @telegram.send_reply(chat_id: chat_id, text: body, reply_to_message_id: message_id)
+      @cards.annotate(chat_id, ref, reply_id: reply&.fetch("message_id", nil))
+    rescue TelegramAPI::Error => error
+      # The card already shows the close; only the sound is missing.
+      warn "Position card reply failed (#{error.class})"
+    end
+
+    def actionable_plan?(plan)
+      plan.is_a?(Hash) && %w[go reduced].include?(plan["verdict"])
     end
 
     # The card of a copy: what is copied, the plan's figures, and where the trader's position stands.
