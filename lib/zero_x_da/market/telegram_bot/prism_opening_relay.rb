@@ -28,6 +28,7 @@ module ZeroXDA::Market::TelegramBot
     BATCH = 20
     BROKERS_TTL_SECONDS = 60
     MAX_BACKOFF_SECONDS = 300
+    MAX_CLOSE_EDIT_ATTEMPTS = 8
     ROLES = LeadWatchAlerts::ROLES
     # Schema 2 of Trading Lab's Prism feed: openings with the trader's stake and the quote at the signal,
     # confirmed closes and losing streaks, each with the trader's record.
@@ -58,7 +59,8 @@ module ZeroXDA::Market::TelegramBot
       acks = []
       failure = nil
       rows.each do |row|
-        acks << { "id" => row.fetch("notification_id"), "outcome" => settle(row, brokers) }
+        outcome = settle(row, brokers)
+        acks << { "id" => row.fetch("notification_id"), "outcome" => outcome } if outcome
       rescue PrismHubClient::Unavailable, PrismHubClient::Unauthorized => error
         failure = error
         break
@@ -89,70 +91,97 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    # "sent" or "undeliverable". Raises Unavailable / Unauthorized when nothing can be said yet.
+    # "sent", "undeliverable", or nil when this row should retry independently.
+    # Authentication and shared failures outside a known card still stop the current poll.
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
-      opening_id = row["opening_notification_id"]
-      if @cards && opening_id
-        # Serialize the decision to close against an acceptance on this same opening.
-        @cards.with_card_lock(broker.fetch(:telegram_user_id), opening_id) { settle_for_broker(row, broker) }
-      else
-        settle_for_broker(row, broker)
-      end
-    end
 
-    def settle_for_broker(row, broker)
-      # A known position is edited in place. Only an absent card uses the original delivery path.
-      return "sent" if shown_on_card?(broker, row["opening_notification_id"])
+      opening_id = row["opening_notification_id"]
+      decision, edit = close_target(broker, opening_id)
+      return decision if decision
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
-      edit = replace_card(broker, row["opening_notification_id"])
       attempts = 0
       begin
         workspace = workspace_for(broker)
         deliver(workspace, opening, offers, edit)
-        finish_replacement(broker, row["opening_notification_id"]) if edit
+        finish_replacement(broker, opening_id) if edit
         "sent"
       rescue PrismHubClient::Denied
-        # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
         @workspaces.delete(broker.fetch(:user_id))
         attempts += 1
         retry if attempts < 2
+        finish_replacement(broker, opening_id, outcome: "undeliverable") if edit
         "undeliverable"
       end
+    rescue PrismHubClient::Unavailable
+      raise unless @cards && opening_id && broker &&
+                   @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
+
+      defer_close(broker, opening_id)
     rescue PrismHubClient::Rejected, ArgumentError, KeyError
       "undeliverable"
     end
 
-    # The card of an opening nobody followed is replaced by its close, so one card follows the position. The
-    # replacement is claimed first (offered -> closing, marked `replacing`): a "yes" pressed at that moment
-    # finds the card taken and changes nothing, and a retry after an unclear failure edits the same card again.
-    def replace_card(broker, opening_id)
-      return unless @cards && opening_id
+    # Claim under the per-card lock, then release it before the Hub edit/bind request.
+    # The persisted replacing flag keeps a later accept from taking the same opening.
+    def close_target(broker, opening_id)
+      return [nil, nil] unless @cards && opening_id
 
       chat_id = broker.fetch(:telegram_user_id)
-      card = @cards.advance(chat_id, opening_id, from: "offered", to: "closing", replacing: true) ||
-             @cards.find(chat_id: chat_id, ref: opening_id)
-      card[:message_id] if card && card[:state] == "closing" && card[:replacing]
+      @cards.with_card_lock(chat_id, opening_id) do
+        card = @cards.find(chat_id: chat_id, ref: opening_id)
+        return [nil, nil] unless card
+        return ["undeliverable", nil] if card[:close_delivery] == "undeliverable"
+        return ["sent", nil] if card[:state] == "done"
+        if card[:state] == "unavailable"
+          return [card[:delivery] == :undeliverable ? "undeliverable" : nil, nil]
+        end
+
+        if card[:state] == "offered"
+          card = @cards.advance(chat_id, opening_id, from: "offered", to: "closing", replacing: true)
+        end
+        return [nil, card.fetch(:message_id)] if card[:replacing]
+
+        raise PrismHubClient::Unavailable, "Position close handler unavailable" unless @close_card
+
+        case @close_card.call(chat_id, opening_id.to_s)
+        when true then ["sent", nil]
+        when :undeliverable then ["undeliverable", nil]
+        else [nil, nil] # definitely missing message; there is no original to duplicate
+        end
+      end
     end
 
-    def finish_replacement(broker, opening_id)
-      @cards.advance(broker.fetch(:telegram_user_id), opening_id, from: "closing", to: "done")
-    end
-
-    def shown_on_card?(broker, opening_id)
-      return false unless @cards && opening_id
-
+    def finish_replacement(broker, opening_id, outcome: "sent")
       chat_id = broker.fetch(:telegram_user_id)
-      card = @cards.find(chat_id: chat_id, ref: opening_id)
-      return false unless card
-      return true if card[:state] == "done"
-      return false if card[:replacing] || card[:state] == "offered"
-      raise PrismHubClient::Unavailable, "Position close handler unavailable" unless @close_card
+      @cards.with_card_lock(chat_id, opening_id) do
+        @cards.advance(chat_id, opening_id, from: "closing", to: "done", close_delivery: outcome)
+      end
+    end
 
-      @close_card.call(chat_id, opening_id.to_s) == true
+    # Do not stall other recipients or turn an ambiguous edit into a second message.
+    # Keep the retry budget with the card so restarting the bot does not reset it.
+    def defer_close(broker, opening_id)
+      chat_id = broker.fetch(:telegram_user_id)
+      @cards.with_card_lock(chat_id, opening_id) do
+        card = @cards.find(chat_id: chat_id, ref: opening_id)
+        return "undeliverable" if card[:close_delivery] == "undeliverable"
+        return "sent" if card[:state] == "done"
+
+        attempts = card.fetch(:close_edit_attempts, 0) + 1
+        if attempts >= MAX_CLOSE_EDIT_ATTEMPTS
+          @cards.advance(chat_id, opening_id, from: %w[offered following closing], to: "done",
+                         close_delivery: "undeliverable", close_edit_attempts: attempts)
+          @logger&.puts("prism opening relay: position close edit exhausted")
+          "undeliverable"
+        else
+          @cards.annotate(chat_id, opening_id, close_edit_attempts: attempts)
+          nil
+        end
+      end
     end
 
     # What a person may do about an opening: take it up. The opening becomes a record in Prism with that

@@ -471,6 +471,14 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal ["trading-lab-lead-close-3"], delivered, "only the close without a followed card is sent as a message"
   end
 
+  def test_a_blocked_position_chat_is_acknowledged_without_sending_again
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { :undeliverable })
+
+    assert_equal 1, subject.deliver_pending
+    assert_empty delivered
+    assert_equal [{ "id" => 2, "outcome" => "undeliverable" }], @lab.acks
+  end
+
   def test_a_card_that_cannot_show_the_close_falls_back_to_a_message
     subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { false })
     subject.deliver_pending
@@ -481,7 +489,7 @@ class PrismOpeningRelayTest < Minitest::Test
   def test_without_a_handler_a_known_followed_close_waits_instead_of_duplicating
     subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], nil)
 
-    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_equal 0, subject.deliver_pending
     assert_empty delivered
     assert_empty @lab.acks
   end
@@ -507,7 +515,7 @@ class PrismOpeningRelayTest < Minitest::Test
     hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown edit_message_id" if hub.edits.last }
     subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
 
-    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_equal 0, subject.deliver_pending
     assert_equal [9], hub.edits
     assert_empty @lab.acks
     assert_equal "closing", cards.find(chat_id: 42, ref: "5")[:state]
@@ -555,7 +563,7 @@ class PrismOpeningRelayTest < Minitest::Test
     failures = [Hub::Unavailable.new("timeout")]
     @hub.on_deliver = ->(_workspace, _opening) { raise failures.shift if failures.any? }
 
-    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_equal 0, subject.deliver_pending
     assert_empty @lab.acks, "nothing is acknowledged while unclear"
     assert_equal "closing", cards.find(chat_id: 42, ref: "5")[:state]
     subject.deliver_pending
@@ -563,4 +571,31 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
     assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
   end
+  def test_a_refused_known_card_does_not_stall_later_rows_and_exhausts_without_a_duplicate
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    failed = close_row(2).merge("opening_notification_id" => "5")
+    subject = close_relay(cards, [failed, close_row(3)], nil)
+    @hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "cannot edit" if @hub.edits.last }
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 3, "outcome" => "sent" }], @lab.acks
+    assert_equal [9, nil], @hub.edits
+    @lab.rows = [failed]
+    (Bot::PrismOpeningRelay::MAX_CLOSE_EDIT_ATTEMPTS - 2).times { assert_equal 0, subject.deliver_pending }
+    assert_equal 1, subject.deliver_pending
+    assert_equal({ "id" => 2, "outcome" => "undeliverable" }, @lab.acks.last)
+    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
+    assert_equal [9] * Bot::PrismOpeningRelay::MAX_CLOSE_EDIT_ATTEMPTS, @hub.edits.compact
+    assert_equal 1, @hub.edits.count(nil), "only the unrelated close was sent as a new message"
+  end
+
+  def test_terminal_followed_card_does_not_call_hub
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")],
+                          ->(_chat, _ref) { :undeliverable })
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 2, "outcome" => "undeliverable" }], @lab.acks
+    assert_empty delivered
+  end
+
 end
