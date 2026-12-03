@@ -182,8 +182,12 @@ module ZeroXDA::Market::TelegramBot
 
     # What the person will put at risk while following traders, in USDT; nil until they set it.
     def watch_budget(owner:)
+      watch_budget_snapshot(owner: owner).fetch("budget")
+    end
+
+    def watch_budget_snapshot(owner:)
       uri = endpoint("/v1/watch/budget")
-      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch budget").fetch("budget")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch budget")
     end
 
     # `amount` is a decimal string (10 to 1,000,000 USDT, up to two decimals); Trading Lab refuses anything else.

@@ -19,13 +19,16 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
-    ACTIONS = %w[s u d r c y b n].freeze
+    ACTIONS = %w[s u d r c y b n l].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     SUGGESTIONS = 3
     # Telegram refuses a text over 4096 characters; the list drops detail before it reaches that.
     TEXT_LIMIT = 3900
+    BUDGET_POSITION_ROWS = 15
+    BUDGET_DECIMAL = /\A\d{1,16}(?:\.\d{1,32})?\z/
+    BUDGET_INSTRUMENT = /\A[A-Z0-9-]{1,40}\z/
     # Trading Lab reads OKX for a trader's activity at the lab's own pace, so the list asks for a few at a
     # time and gives up on the rest after a moment: they show without it and arrive on the next view.
     ACTIVITY_THREADS = 4
@@ -63,7 +66,15 @@ module ZeroXDA::Market::TelegramBot
         why_price_ran_past_entry: "ціна вже пішла за входом",
         budget_current: "💼 Ваш бюджет: %<budget>s USDT. Змінити: /budget 300",
         budget_none: "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300",
-        budget_saved: "✅ Бюджет: %<budget>s USDT.",
+        budget_heading: "📌 Trading Lab · Бюджет",
+        budget_subscriptions: "Підписки",
+        budget_exposure_unavailable: "Дані про твої активні паперові позиції недоступні.",
+        budget_exposure: "Зайнята маржа: %<used>s USDT · вільна: %<free>s USDT",
+        budget_exposure_over: "Зайнята маржа перевищує бюджет на %<over>s USDT.",
+        budget_active: "Активні паперові позиції",
+        budget_position: "• %<instrument>s %<side>s · маржа %<margin>s USDT · плановий збиток на стопі: %<loss>s USDT",
+        budget_more: "І ще %<count>d",
+        budget_unavailable: "Не вдалося прочитати твій бюджет.",
         budget_invalid: "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300",
         card_following: "📌 Копіюю · %<side>s %<asset>s ×%<leverage>s",
         card_watching: "📌 Стежу · %<side>s %<asset>s",
@@ -160,7 +171,15 @@ module ZeroXDA::Market::TelegramBot
         why_price_ran_past_entry: "the price has already run past the entry",
         budget_current: "💼 Your budget: %<budget>s USDT. Change it: /budget 300",
         budget_none: "No budget set. Send the amount in USDT you are ready to risk: /budget 300",
-        budget_saved: "✅ Budget: %<budget>s USDT.",
+        budget_heading: "📌 Trading Lab · Budget",
+        budget_subscriptions: "Subscriptions",
+        budget_exposure_unavailable: "Your active paper positions are unavailable.",
+        budget_exposure: "Margin used: %<used>s USDT · free: %<free>s USDT",
+        budget_exposure_over: "Used margin is %<over>s USDT over your budget.",
+        budget_active: "Active paper positions",
+        budget_position: "• %<instrument>s %<side>s · margin %<margin>s USDT · planned loss at stop: %<loss>s USDT",
+        budget_more: "And %<count>d more",
+        budget_unavailable: "Your budget could not be read.",
         budget_invalid: "Send an amount from 10 to 1000000 USDT, for example: /budget 300",
         card_following: "📌 Copying · %<side>s %<asset>s ×%<leverage>s",
         card_watching: "📌 Watching · %<side>s %<asset>s",
@@ -612,15 +631,12 @@ module ZeroXDA::Market::TelegramBot
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
       amount = argument.to_s.strip
-      body = if amount.empty?
-               current = @lab.watch_budget(owner: owner)
-               current ? format(text(locale, :budget_current), budget: current) : text(locale, :budget_none)
-             elsif BUDGET.match?(amount)
-               format(text(locale, :budget_saved), budget: @lab.set_watch_budget(owner: owner, amount: amount))
-             else
-               text(locale, :budget_invalid)
-             end
-      @telegram.send_message(chat_id: chat.fetch("id"), text: body)
+      unless amount.empty?
+        return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :budget_invalid)) unless BUDGET.match?(amount)
+
+        @lab.set_watch_budget(owner: owner, amount: amount)
+      end
+      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale)
     rescue ArgumentError
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :budget_invalid))
     rescue TradingLabAPI::Error
@@ -636,13 +652,7 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
-      chat_id = chat.fetch("id")
-      with_bank_message(chat_id) do |binding|
-        body = bank_text(locale)
-        previous_id = binding[:message_id] if binding && binding[:owner] == user.fetch("id")
-        message_id = @messages.upsert(chat_id: chat_id, message_id: previous_id, text: body)
-        { owner: user.fetch("id"), locale: locale, message_id: message_id, digest: Digest::SHA256.hexdigest(body) }
-      end
+      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale)
     end
 
     def clear_command(message)
@@ -671,7 +681,7 @@ module ZeroXDA::Market::TelegramBot
       return if chat_ids.empty?
 
       brokers = nil
-      bodies = {}
+      reports = {}
       chat_ids.each do |chat_id|
         with_bank_message(chat_id) do |binding|
           next binding unless binding && binding[:message_id]
@@ -685,11 +695,14 @@ module ZeroXDA::Market::TelegramBot
                               attributes["telegram_user_id"].to_s == chat_id.to_s
 
           locale = binding.fetch(:locale)
-          body = bodies[locale] ||= bank_text(locale)
+          report = reports[locale] ||= bank_report(locale)
+          body = bank_text(locale, binding.fetch(:owner), report: report, refresh: true)
+          next binding unless body
+
           digest = Digest::SHA256.hexdigest(body)
           next binding if digest == binding[:digest]
 
-          if @messages.edit(chat_id: chat_id, message_id: binding.fetch(:message_id), text: body)
+          if @messages.edit(chat_id: chat_id, message_id: binding.fetch(:message_id), text: body, reply_markup: bank_keyboard(locale))
             binding.merge(digest: digest)
           else
             binding.merge(message_id: nil)
@@ -737,6 +750,8 @@ module ZeroXDA::Market::TelegramBot
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
       chat_id = chat.fetch("id")
+      return open_budget_subscriptions(callback, user.fetch("id"), owner, chat_id, locale) if action == "l"
+
       if LIST_ACTIONS.include?(action)
         return with_watch_panel(owner, chat_id) do |panel|
           message_id = callback.fetch("message").fetch("message_id")
@@ -778,6 +793,32 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
+    def open_budget_subscriptions(callback, user_id, owner, chat_id, locale)
+      current = with_bank_message(chat_id) { |binding| binding }
+      unless current && current[:owner] == user_id && current[:message_id] == callback.dig("message", "message_id")
+        return answer(callback, text(locale, :list_replaced))
+      end
+
+      with_watch_panel(owner, chat_id) do |panel|
+        body, markup = list_view(locale, subscriptions(owner))
+        message_id = show_list_message(chat_id, panel&.fetch(:message_id), body, markup)
+        { message_id: message_id, list: true }
+      end
+      answer(callback, nil)
+    end
+
+    def show_bank_panel(chat_id, user_id, locale)
+      with_bank_message(chat_id) do |binding|
+        body = bank_text(locale, user_id)
+        previous_id = binding[:message_id] if binding && binding[:owner] == user_id
+        message_id = show_list_message(chat_id, previous_id, body, bank_keyboard(locale))
+        # Save the message ID even when pinning fails. The next explicit open retries on the same message.
+        pinned = (previous_id == message_id && binding[:pinned] == true) || pin_bank_message(chat_id, message_id)
+        { owner: user_id, locale: locale, message_id: message_id,
+          digest: Digest::SHA256.hexdigest(body), pinned: pinned }
+      end
+    end
+
     def replace_watch_panel(owner, chat_id, list:)
       with_watch_panel(owner, chat_id) do |panel|
         body, markup = yield
@@ -814,9 +855,66 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def bank_text(locale)
-      lines = [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
+    def pin_bank_message(chat_id, message_id)
+      @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id) == true
+    rescue TelegramAPI::Error => error
+      warn "Trading Lab main panel pin failed (#{error.class})"
+      false
+    end
+
+    def bank_keyboard(locale)
+      keyboard([[{ text: text(locale, :budget_subscriptions), callback_data: "wl" }]])
+    end
+
+    def bank_report(locale)
+      [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
+    end
+
+    def bank_text(locale, user_id, report: bank_report(locale), refresh: false)
+      snapshot = bank_budget(locale, user_id, refresh: refresh)
+      return unless snapshot
+
+      budget, positions = snapshot
+      lines = [text(locale, :budget_heading), budget, "", *report]
+      lines.concat(["", *positions]) unless positions.empty?
       lines.join("\n")
+    end
+
+    def bank_budget(locale, user_id, refresh:)
+      snapshot = @lab.watch_budget_snapshot(owner: @lab.watch_owner_reference(user_id))
+      amount = snapshot["budget"]
+      budget = amount ? format(text(locale, :budget_current), budget: amount) : text(locale, :budget_none)
+      positions = snapshot["active_positions"]
+      return [budget, [text(locale, :budget_exposure_unavailable)]] unless positions.is_a?(Array) && positions.all? { |item| budget_position?(item) }
+      return [budget, []] if positions.empty?
+
+      [budget, bank_positions(locale, positions, amount)]
+    rescue TradingLabAPI::Error
+      refresh ? nil : [text(locale, :budget_unavailable), []]
+    end
+
+    def budget_position?(item)
+      item.is_a?(Hash) && BUDGET_INSTRUMENT.match?(item["instrument"].to_s) &&
+        %w[LONG SHORT].include?(item["side"].to_s.upcase) &&
+        BUDGET_DECIMAL.match?(item["margin"].to_s) && BUDGET_DECIMAL.match?(item["planned_loss"].to_s)
+    end
+
+    def bank_positions(locale, positions, amount)
+      lines = [text(locale, :budget_active)]
+      used = positions.sum { |item| BigDecimal(item.fetch("margin").to_s) }
+      if BUDGET_DECIMAL.match?(amount.to_s)
+        free = BigDecimal(amount.to_s) - used
+        lines << format(text(locale, :budget_exposure), used: plain(used.to_s("F"), places: 2),
+                        free: plain((free.negative? ? "0" : free.to_s("F")), places: 2))
+        lines << format(text(locale, :budget_exposure_over), over: plain((-free).to_s("F"), places: 2)) if free.negative?
+      end
+      positions.first(BUDGET_POSITION_ROWS).each do |item|
+        lines << format(text(locale, :budget_position), instrument: item.fetch("instrument"), side: item.fetch("side").upcase,
+                        margin: plain(item.fetch("margin"), places: 2), loss: plain(item.fetch("planned_loss"), places: 2))
+      end
+      remaining = positions.size - BUDGET_POSITION_ROWS
+      lines << format(text(locale, :budget_more), count: remaining) if remaining.positive?
+      lines
     end
 
     def refresh_list_message(owner, chat_id, message_id, locale)
