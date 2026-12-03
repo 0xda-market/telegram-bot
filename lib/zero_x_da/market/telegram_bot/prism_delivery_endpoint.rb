@@ -89,6 +89,8 @@ module ZeroXDA::Market::TelegramBot
 
       edit = document[EDIT_KEY]
       raise Rejected unless edit.nil? || (edit.is_a?(Integer) && edit.positive?)
+      # Only a message this bot keeps as a position card in this chat may be changed, never any other.
+      raise Rejected if edit && !@cards&.known_message?(chat_id: chat_id, message_id: edit)
 
       [chat_id, text, key, offers(document[OFFERS_KEY]), edit]
     end

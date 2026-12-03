@@ -35,11 +35,12 @@ module ZeroXDA::Market::TelegramBot
     OPENING_KIND = "trading.lead-opening"
     OPENING_V2 = "trading-lab.lead-opening.v2"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
       @cards = cards
+      @close_card = close_card
       @logger = logger
       @clock = clock
       @brokers = nil
@@ -92,16 +93,19 @@ module ZeroXDA::Market::TelegramBot
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
-      # A close of a position the person copies is shown by its own card, which the bot keeps current.
-      return "sent" if living_card?(broker, row["opening_notification_id"])
+      # A close of a position the person follows is shown on its own card, and is acknowledged only once the
+      # card shows it. If the card cannot (the message is gone, Telegram or the lab refuses), the close goes
+      # as a message like any other, so it is never lost.
+      return "sent" if shown_on_card?(broker, row["opening_notification_id"])
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
-      edit = offered_card(broker, row["opening_notification_id"])
+      edit = replace_card(broker, row["opening_notification_id"])
       attempts = 0
       begin
         workspace = workspace_for(broker)
         deliver(workspace, opening, offers, edit)
+        finish_replacement(broker, row["opening_notification_id"]) if edit
         "sent"
       rescue PrismHubClient::Denied
         # The binding may be stale (an old chat, a revoked instance): set it up once more, then give up.
@@ -114,19 +118,31 @@ module ZeroXDA::Market::TelegramBot
       "undeliverable"
     end
 
-    # The message of an opening nobody copied: its close replaces it, so one card follows the position.
-    def offered_card(broker, opening_id)
+    # The card of an opening nobody followed is replaced by its close, so one card follows the position. The
+    # replacement is claimed first (offered -> closing, marked `replacing`): a "yes" pressed at that moment
+    # finds the card taken and changes nothing, and a retry after an unclear failure edits the same card again.
+    def replace_card(broker, opening_id)
       return unless @cards && opening_id
 
-      card = @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
-      card[:message_id] if card && card[:state] == "offered"
+      chat_id = broker.fetch(:telegram_user_id)
+      card = @cards.advance(chat_id, opening_id, from: "offered", to: "closing", replacing: true) ||
+             @cards.find(chat_id: chat_id, ref: opening_id)
+      card[:message_id] if card && card[:state] == "closing" && card[:replacing]
     end
 
-    def living_card?(broker, opening_id)
-      return false unless @cards && opening_id
+    def finish_replacement(broker, opening_id)
+      @cards.advance(broker.fetch(:telegram_user_id), opening_id, from: "closing", to: "done")
+    end
 
-      card = @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
-      card && %w[following closed done].include?(card[:state])
+    def shown_on_card?(broker, opening_id)
+      return false unless @cards && @close_card && opening_id
+
+      chat_id = broker.fetch(:telegram_user_id)
+      card = @cards.find(chat_id: chat_id, ref: opening_id)
+      return false unless card && %w[following closing closed done].include?(card[:state])
+      return false if card[:replacing]
+
+      @close_card.call(chat_id, opening_id.to_s) == true
     end
 
     # What a person may do about an opening: take it up. The opening becomes a record in Prism with that
@@ -192,7 +208,9 @@ module ZeroXDA::Market::TelegramBot
       extra[:edit_message_id] = edit if edit
       @hub.deliver_opening(workspace_id: workspace, opening: opening, **extra)
     rescue PrismHubClient::Rejected
-      # A Hub that does not know an edit sends the close as a new message, as it always did.
+      # Refused before anything was delivered (a Hub that does not know an edit, a card the bot no longer
+      # knows): the close goes as a new message. An unclear failure (Unavailable) is not caught here: the
+      # notification stays pending and the same edit is tried again, so a card is never shown twice.
       return deliver(workspace, opening, offers) if edit
       raise if offers.empty? && TraderWatchPreview.older(opening).nil?
 
