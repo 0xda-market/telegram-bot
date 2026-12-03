@@ -99,12 +99,18 @@ role for every privileged operation.
 ## Trading Lab message protocols
 
 In a private chat, an active broker or admin opens the Trading Lab main Slot UI
-panel with `/bank`. It is the paper bank, not an exchange balance. The bot pins
-that message silently and edits it in place. It reuses a saved panel on the first
-`/bank` after rollout. If Telegram confirms the old message is gone, an explicit
-`/bank` creates and pins its replacement. Background refresh only edits: it does
-not create or pin a message. A failed pin does not discard the saved message ID;
-the next `/bank` retries pinning that same message.
+panel with `/bank` or `/budget`. It shows a personal paper budget, not an exchange
+balance, separately from the shared screener simulation. The bottom of this
+panel shows active paper positions the user accepted, their occupied margin and
+the separate planned loss at each stop. An unset or unavailable exposure is
+never used to infer free margin. The bot pins the main message silently and
+edits it in place. If Telegram confirms the old message is gone, an explicit
+open creates and pins its replacement. Background refresh does not create or pin
+messages. A failed pin preserves the saved ID and the next explicit open retries.
+
+The **Subscriptions** button opens a second, optional, unpinned message, with
+current subscriptions above recommendations. Pressing it again edits the same
+auxiliary panel. Existing `/watch` and `/watch_list` entry points remain available.
 
 The main panel has its own identity. The position feed remains separate: a card
 is keyed to the position it represents, not to the main panel's Telegram

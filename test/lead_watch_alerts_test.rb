@@ -38,7 +38,11 @@ class LeadWatchAlertsTest < Minitest::Test
       @scorecards.fetch(unique_code) { scorecard("insufficient_data", measured: 3) }
     end
 
-    attr_accessor :bank, :screen, :bank_failure
+    attr_accessor :bank, :screen, :bank_failure, :budgets, :active_positions
+
+    def watch_budget_snapshot(owner:)
+      { "budget" => @budgets&.fetch(owner, nil), "active_positions" => @active_positions ? @active_positions[owner] : [] }
+    end
 
     def paper_bank
       @bank_reads += 1
@@ -239,7 +243,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(lab, [user(1)])
     service.show_bank(bank_message)
 
-    assert_equal ["💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні", "",
+    assert_equal ["📌 Trading Lab · Бюджет", "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300", "",
+                  "💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні", "",
                   "Старт 2026-11-30 · 1000 USDT · 10% капіталу на угоду", "Капітал: 1012.4 USDT (+1.24%)",
                   "Закрито угод: 7 · виграшів 5 · програшів 2 · просадка 1.8%", "Відкрито копій: 3 · нереалізовано +2.1 USDT",
                   "За трейдерами:", "• 89CB0185A6F9BB72: +8.2 USDT за 4 угоди", "• F9EB111554B99DC4: −1.5 USDT за 3 угоди", "",
@@ -328,6 +333,66 @@ class LeadWatchAlertsTest < Minitest::Test
       assert_equal 1, telegram.edits.size
       assert_equal [{ chat_id: 1, message_id: 55 }], telegram.pins
     end
+  end
+
+  def test_bank_tracks_only_the_owners_active_paper_positions_and_restores_free_margin
+    lab = FakeLab.new
+    lab.budgets = { owner(1) => "300", owner(2) => "600" }
+    lab.active_positions = {
+      owner(1) => [{ "instrument" => "ETH-USDT-SWAP", "side" => "long", "margin" => "75", "planned_loss" => "20" }],
+      owner(2) => []
+    }
+    service, telegram = alerts(lab, [user(1, chat: "1"), user(2, chat: "2")])
+    service.show_bank(bank_message)
+    service.show_bank(bank_message(from: 2))
+    assert_includes telegram.sent[0][:text], "Зайнята маржа: 75 USDT · вільна: 225 USDT"
+    assert_includes telegram.sent[0][:text], "ETH-USDT-SWAP LONG · маржа 75 USDT · плановий збиток на стопі: 20 USDT"
+    assert_includes telegram.sent[1][:text], "Ваш бюджет: 600 USDT"
+    refute_includes telegram.sent[1][:text], "Активні паперові позиції"
+
+    lab.active_positions[owner(1)] = []
+    lab.active_positions[owner(2)] = [{ "instrument" => "BTC-USDT-SWAP", "side" => "short", "margin" => "100", "planned_loss" => "5" }]
+    service.refresh_bank_messages
+    refute_includes telegram.edits.find { |entry| entry[:chat_id] == 1 }[:text], "Активні паперові позиції"
+    assert_includes telegram.edits.find { |entry| entry[:chat_id] == 2 }[:text], "Зайнята маржа: 100 USDT · вільна: 500 USDT"
+    assert_equal "wl", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+  end
+
+  def test_bank_does_not_guess_free_margin_with_an_unknown_or_malformed_exposure
+    lab = FakeLab.new
+    lab.budgets = { owner(1) => "300" }
+    lab.active_positions = {}
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+    assert_includes telegram.sent.last[:text], "Дані про твої активні паперові позиції недоступні."
+    refute_includes telegram.sent.last[:text], "вільна:"
+    lab.active_positions[owner(1)] = [{ "instrument" => "ETH-USDT-SWAP", "side" => "long", "margin" => "75" }]
+    service.show_bank(bank_message)
+    refute_includes telegram.edits.last[:text], "вільна:"
+  end
+
+  def test_subscriptions_button_opens_only_one_auxiliary_message_under_the_current_budget
+    lab = FakeLab.new
+    lab.define_singleton_method(:leaders) do |options:|
+      { "traders" => [{ "unique_code" => "1111111111111111", "nickname" => "Candidate" }] }
+    end
+    users = [user(1)]
+    service, telegram = alerts(lab, users)
+    bot = Bot::Bot.new(market_api: FakeMarket.new(users), telegram_api: telegram, lead_watch: service)
+    bot.handle("message" => bank_message.merge("text" => "/bank"))
+    assert_equal 1, telegram.sent.size
+    assert_equal "wl", telegram.sent.first.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+
+    stale = callback("wl")
+    stale["message"]["message_id"] = 60
+    bot.handle("callback_query" => stale)
+    assert_equal 1, telegram.sent.size
+
+    2.times { bot.handle("callback_query" => callback("wl")) }
+    assert_equal 2, telegram.sent.size
+    assert_equal [55], telegram.pins.map { |pin| pin[:message_id] }
+    assert_equal [56], telegram.edits.map { |edit| edit[:message_id] }
+    assert_operator telegram.sent.last[:text].index("Kelcrypto (mine)"), :<, telegram.sent.last[:text].index("Candidate")
   end
 
   def test_bank_reuses_its_message_and_recreates_it_only_when_missing
@@ -1067,7 +1132,10 @@ class LeadWatchAlertsTest < Minitest::Test
     lab.define_singleton_method(:set_watch_budget) do |owner:, amount:|
       calls << [:budget, owner, amount]
       raise ArgumentError, "refused" if amount == "5000000"
-      amount.include?(".") ? amount : "#{amount}.00"
+      current = amount.include?(".") ? amount : "#{amount}.00"
+    end
+    lab.define_singleton_method(:watch_budget_snapshot) do |owner:|
+      { "budget" => current, "active_positions" => [] }
     end
     lab
   end
@@ -1076,10 +1144,12 @@ class LeadWatchAlertsTest < Minitest::Test
     lab = budget_lab(current: "300.00")
     service, telegram = alerts(lab, [user(1)])
     service.show_budget(bank_message, nil)
-    assert_equal "💼 Ваш бюджет: 300.00 USDT. Змінити: /budget 300", telegram.sent.last[:text]
+    assert_includes telegram.sent.last[:text], "Ваш бюджет: 300.00 USDT. Змінити: /budget 300"
     service.show_budget(bank_message, "450")
     assert_equal [[:budget, owner(1), "450"]], lab.calls
-    assert_equal "✅ Бюджет: 450.00 USDT.", telegram.sent.last[:text]
+    assert_includes telegram.edits.last[:text], "Ваш бюджет: 450.00 USDT."
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_equal 1, telegram.sent.size
     ["abc", "-5", "10,5", "1e3", "10.123"].each do |bad|
       service.show_budget(bank_message, bad)
       assert_equal "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300", telegram.sent.last[:text], bad

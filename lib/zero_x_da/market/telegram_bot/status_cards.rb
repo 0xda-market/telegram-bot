@@ -17,6 +17,7 @@ module ZeroXDA::Market::TelegramBot
       OFFER_CALLBACK = /\Ao:([a-z][a-z0-9_]{0,31}):([0-9]{1,18})\z/
       LEAD_WATCH_BACK_CALLBACK = "wb"
       LEAD_WATCH_NOOP_CALLBACK = "wn"
+      BUDGET_SUBSCRIPTIONS_CALLBACK = "wl"
 
       private
 
@@ -36,6 +37,8 @@ module ZeroXDA::Market::TelegramBot
           lead_watch_action(callback, "b", nil)
         when LEAD_WATCH_NOOP_CALLBACK
           lead_watch_action(callback, "n", nil)
+        when BUDGET_SUBSCRIPTIONS_CALLBACK
+          lead_watch_action(callback, "l", nil)
         else
           super
         end
