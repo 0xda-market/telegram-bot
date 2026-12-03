@@ -35,10 +35,11 @@ module ZeroXDA::Market::TelegramBot
     OPENING_KIND = "trading.lead-opening"
     OPENING_V2 = "trading-lab.lead-opening.v2"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
+      @cards = cards
       @logger = logger
       @clock = clock
       @brokers = nil
@@ -91,6 +92,8 @@ module ZeroXDA::Market::TelegramBot
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
+      # A close of a position the person copies is shown by its own card, which the bot keeps current.
+      return "sent" if living_card?(broker, row["opening_notification_id"])
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
@@ -108,6 +111,13 @@ module ZeroXDA::Market::TelegramBot
       end
     rescue PrismHubClient::Rejected, ArgumentError, KeyError
       "undeliverable"
+    end
+
+    def living_card?(broker, opening_id)
+      return false unless @cards && opening_id
+
+      card = @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
+      card && %w[following closed done].include?(card[:state])
     end
 
     # What a person may do about an opening: take it up. The opening becomes a record in Prism with that

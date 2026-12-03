@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "stringio"
 require "zero_x_da/market/telegram_bot/prism_opening_relay"
+require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
   Bot = ZeroXDA::Market::TelegramBot
@@ -438,5 +439,21 @@ class PrismOpeningRelayTest < Minitest::Test
 
     assert_raises(Hub::Unauthorized) { subject.deliver_pending }
     assert_empty @lab.acks
+  end
+  def test_a_close_of_a_position_the_person_copies_is_shown_by_its_card_not_a_new_message
+    cards = Bot::PositionCards.new
+    cards.update(42, "5") { { message_id: 9, state: "following" } }
+    lab_close = close_row(2).merge("opening_notification_id" => "5")
+    other_close = close_row(3).merge("opening_notification_id" => "6")
+    @lab = FakeLab.new([lab_close, other_close])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    @time = 0
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { @time })
+
+    subject.deliver_pending
+
+    assert_equal [{ "id" => 2, "outcome" => "sent" }, { "id" => 3, "outcome" => "sent" }], @lab.acks
+    assert_equal ["trading-lab-lead-close-3"], @hub.calls.select { |call| call.first == :deliver }.map(&:last), "only the close without a living card is sent"
   end
 end

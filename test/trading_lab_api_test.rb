@@ -242,6 +242,18 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.watch_subscribe(owner: owner, unique_code: "FE701D3CB0AC0E8F", label: "  ") }
   end
 
+  def test_the_status_of_an_opening_is_read_for_its_owner_and_another_owners_is_nil
+    owner = "a" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { status: "open", mark_price: "102" })) do |client, seen|
+      assert_equal "open", client.opening_status(owner: owner, id: "42")["status"]
+      assert_equal "GET /v1/watch/openings/42 HTTP/1.1", seen.first
+    end
+    with_lab(404, JSON.generate(status: "error", error: "opening_not_found")) do |client, _|
+      assert_nil client.opening_status(owner: owner, id: "42")
+    end
+    assert_raises(ArgumentError) { build("http://market-trading-lab:1927").opening_status(owner: owner, id: "../x") }
+  end
+
   def test_the_budget_is_read_and_set_for_the_owner_and_an_unset_budget_is_nil
     owner = "a" * 64
     with_lab(200, JSON.generate(status: "ok", data: { budget: nil })) do |client, seen|

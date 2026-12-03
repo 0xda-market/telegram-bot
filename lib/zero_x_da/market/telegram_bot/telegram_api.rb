@@ -54,6 +54,21 @@ module ZeroXDA::Market::TelegramBot
       raise
     end
 
+    # A short message that answers an earlier one and makes a sound, for news an edit cannot announce.
+    def send_reply(chat_id:, text:, reply_to_message_id:, reply_markup: nil)
+      payload = { chat_id: chat_id, text: text, reply_parameters: { message_id: reply_to_message_id, allow_sending_without_reply: true } }
+      payload[:reply_markup] = reply_markup if reply_markup
+      post("sendMessage", payload)
+    end
+
+    def pin_chat_message(chat_id:, message_id:)
+      post("pinChatMessage", { chat_id: chat_id, message_id: message_id, disable_notification: true })
+    end
+
+    def unpin_chat_message(chat_id:, message_id:)
+      post("unpinChatMessage", { chat_id: chat_id, message_id: message_id })
+    end
+
     def answer_callback_query(callback_query_id:, text: nil)
       payload = { callback_query_id: callback_query_id }
       payload[:text] = text if text

@@ -121,6 +121,17 @@ class LeadWatchAlertsTest < Minitest::Test
     end
 
     def answer_callback_query(callback_query_id:, text: nil) = @answers << text
+
+    def pins = (@pins ||= [])
+
+    def pin_chat_message(chat_id:, message_id:) = pins << [:pin, chat_id, message_id]
+
+    def unpin_chat_message(chat_id:, message_id:) = pins << [:unpin, chat_id, message_id]
+
+    def send_reply(chat_id:, text:, reply_to_message_id:, reply_markup: nil)
+      @sent << { chat_id: chat_id, text: text, reply_to: reply_to_message_id, reply_markup: reply_markup }
+      { "message_id" => 54 + @sent.size }
+    end
   end
 
   def user(id, role: "broker", status: "active", chat: "9#{id}", language: "uk")
@@ -1074,5 +1085,110 @@ class LeadWatchAlertsTest < Minitest::Test
     Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: FakeTelegram.new, lead_watch: watch)
             .handle("message" => bank_message.merge("text" => "/budget 300"))
     assert_equal ["300"], seen
+  end
+  CARD_PLAN = { "verdict" => "go", "side" => "long", "leverage" => "5.0", "price" => "100.0", "margin" => "75.47",
+                "stop" => "95.0", "planned_loss" => "20.0", "budget" => "1000.0" }.freeze
+
+  def card_lab(status)
+    lab = FakeLab.new
+    lab.define_singleton_method(:focus_opening) do |owner:, id:|
+      calls << [:focus, owner, id]
+      { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
+    end
+    current = status
+    lab.define_singleton_method(:opening_status) { |owner:, id:| current.call }
+    lab
+  end
+
+  def card_status(**overrides)
+    { "instrument" => "ETH-USDT-SWAP", "side" => "long", "open_price" => "100.0", "mark_price" => "102.0", "status" => "open",
+      "last_seen_at" => "2026-12-03T12:31:05.000Z", "close_price" => nil, "plan" => CARD_PLAN }.merge(overrides.transform_keys(&:to_s))
+  end
+
+  def card_service(lab, cards)
+    telegram = FakeTelegram.new
+    hub = FakeHub.new
+    [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1)]), telegram_api: telegram,
+                              web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
+  end
+
+  def test_saying_yes_turns_the_opening_message_into_the_pinned_card_of_the_copy
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    service, telegram = card_service(card_lab(-> { card_status }), cards)
+
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+
+    edit = telegram.edits.last
+    assert_equal [1, 55], [edit[:chat_id], edit[:message_id]]
+    assert_equal <<~TEXT.chomp, edit[:text]
+      📌 Копіюю · LONG ETH ×5
+      Маржа 75.47 USDT · стоп 95.0 · ризик ≤ 20.0 USDT
+      Трейдер: 102 (+2% від входу 100) · 12:31 UTC
+    TEXT
+    assert_equal({ inline_keyboard: [] }, edit[:reply_markup], "the button is gone")
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_empty telegram.sent, "nothing new is sent"
+    assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]
+  end
+
+  def test_a_followed_card_is_kept_current_and_then_asks_for_the_persons_close
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    edits = telegram.edits.size
+
+    service.refresh_cards
+    assert_equal edits, telegram.edits.size, "an unchanged card is not edited again"
+    status = card_status(mark_price: "104.0", last_seen_at: "2026-12-03T12:32:05.000Z")
+    service.refresh_cards
+    assert_includes telegram.edits.last[:text], "Трейдер: 104 (+4% від входу 100) · 12:32 UTC"
+
+    status = card_status(status: "closed", close_price: "103.0")
+    service.refresh_cards
+    closed = telegram.edits.last
+    assert_equal <<~TEXT.chomp, closed[:text]
+      🔴 Трейдер закрив · закрийте копію
+      LONG ETH · вхід 100 → вихід 103 (+3%)
+      Ваш план: ≈ +11.32 USDT до комісій
+    TEXT
+    assert_equal [[{ text: "✅ Я закрив", callback_data: "k:42" }]], closed[:reply_markup][:inline_keyboard]
+    reply = telegram.sent.last
+    assert_equal ["🔴 Трейдер закрив LONG ETH. Закрийте копію.", 55], [reply[:text], reply[:reply_to]]
+    assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
+    service.refresh_cards
+    assert_equal 1, telegram.sent.size, "a closed card makes its sound once"
+  end
+
+  def test_i_closed_it_leaves_a_summary_unpins_the_card_and_removes_the_reply
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    status = card_status(status: "closed", close_price: "103.0")
+    service.refresh_cards
+    reply_id = telegram.sent.last.then { 54 + telegram.sent.size }
+
+    service.copy_closed(callback("k:42"), "42")
+
+    assert_equal "✅ Копію закрито · LONG ETH · вхід 100 → вихід 103 (+3%)\nВаш план: ≈ +11.32 USDT до комісій", telegram.edits.last[:text]
+    assert_equal [:unpin, 1, 55], telegram.pins.last
+    assert_includes telegram.deleted, { chat_id: 1, message_id: reply_id }
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+    edits = telegram.edits.size
+    service.copy_closed(callback("k:42"), "42")
+    assert_equal edits, telegram.edits.size, "pressing again changes nothing"
+  end
+
+  def test_the_bot_routes_i_closed_it_to_alerts
+    seen = []
+    watch = Object.new
+    watch.define_singleton_method(:copy_closed) { |callback, ref| seen << [callback["data"], ref] }
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: FakeTelegram.new, lead_watch: watch).handle("callback_query" => callback("k:42"))
+    Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: FakeTelegram.new, lead_watch: watch).handle("callback_query" => callback("k:x"))
+    assert_equal [["k:42", "42"]], seen
   end
 end
