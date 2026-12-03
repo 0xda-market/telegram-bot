@@ -11,7 +11,7 @@ module ZeroXDA::Market::TelegramBot
   # Which Telegram message shows which trader opening, per chat, and how far the person has gone with it:
   #
   #   offered    the opening card was sent with its button
-  #   following  the person said yes: the card shows their plan (or that they only watch) and is kept current
+  #   following  the person said yes: the card shows their plan (pinned if actionable) or that they only watch
   #   closing    the trader closed and the card is being changed; a close that failed half-way is retried from here
   #   closed     the card asks the person to close their copy
   #   done       nothing more happens: the person closed their copy, they only watched, or the close replaced

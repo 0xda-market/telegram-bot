@@ -1127,7 +1127,7 @@ class LeadWatchAlertsTest < Minitest::Test
       Трейдер: 102 (+2% від входу 100) · 12:31 UTC
     TEXT
     assert_equal({ inline_keyboard: [] }, edit[:reply_markup], "the button is gone")
-    assert_empty telegram.pins
+    assert_equal [[:pin, 1, 55]], telegram.pins
     assert_empty telegram.sent, "nothing new is sent"
     assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]
   end
@@ -1313,7 +1313,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal "✅ Копію закрито · LONG ETH · вхід 100 → вихід 103 (+3%)\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій",
                  telegram.edits.last[:text]
-    assert_empty telegram.pins
+    assert_equal [[:pin, 1, 55], [:unpin, 1, 55]], telegram.pins
     assert_empty telegram.deleted
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
     edits = telegram.edits.size

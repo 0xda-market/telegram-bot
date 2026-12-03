@@ -287,7 +287,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # The opening's own message becomes the card of the person's copy: their plan (or that they only watch),
-    # the trader's position. Nothing new is sent or pinned: only the budget panel is pinned.
+    # the trader's position. Only an accepted, actionable paper position is pinned.
     def follow_card(chat_id, message_id, owner, locale, ref)
       @cards.with_card_lock(chat_id, ref) do
         focus = @lab.focus_opening(owner: owner, id: ref)
@@ -300,6 +300,13 @@ module ZeroXDA::Market::TelegramBot
 
         body = following_text(locale, focus.fetch("instrument"), plan, status)
         edit_message(chat_id, card.fetch(:message_id), body, nil)
+        if card[:copying]
+          begin
+            @telegram.pin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
+          rescue TelegramAPI::Error => error
+            warn "Position card pin failed (#{error.class})"
+          end
+        end
         @cards.annotate(chat_id, ref, digest: Digest::SHA256.hexdigest(body))
       end
     rescue TradingLabAPI::JobError => error
@@ -355,7 +362,7 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # "I closed it": keep a short summary in the same card.
+    # "I closed it": keep a short summary in the same card and release its pin.
     def copy_closed(callback, ref)
       chat = callback.dig("message", "chat")
       return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
@@ -369,6 +376,11 @@ module ZeroXDA::Market::TelegramBot
 
         edit_message(chat_id, known[:message_id], known.fetch(:summary), nil)
         @cards.advance(chat_id, ref, from: "closed", to: "done")
+        begin
+          @telegram.unpin_chat_message(chat_id: chat_id, message_id: known[:message_id])
+        rescue TelegramAPI::Error => error
+          warn "Position card unpin failed (#{error.class})"
+        end
       end
       answer(callback, nil)
     end
