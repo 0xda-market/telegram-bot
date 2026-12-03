@@ -468,6 +468,14 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal ["trading-lab-lead-close-3"], delivered, "only the close without a followed card is sent as a message"
   end
 
+  def test_a_blocked_position_chat_is_acknowledged_without_sending_again
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { :undeliverable })
+
+    assert_equal 1, subject.deliver_pending
+    assert_empty delivered
+    assert_equal [{ "id" => 2, "outcome" => "undeliverable" }], @lab.acks
+  end
+
   def test_a_card_that_cannot_show_the_close_falls_back_to_a_message
     subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { false })
     subject.deliver_pending

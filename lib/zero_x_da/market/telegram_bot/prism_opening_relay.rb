@@ -93,10 +93,10 @@ module ZeroXDA::Market::TelegramBot
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
-      # A close of a position the person follows is shown on its own card, and is acknowledged only once the
-      # card shows it. If the card cannot (the message is gone, Telegram or the lab refuses), the close goes
-      # as a message like any other, so it is never lost.
-      return "sent" if shown_on_card?(broker, row["opening_notification_id"])
+      case shown_on_card?(broker, row["opening_notification_id"])
+      when true then return "sent"
+      when :undeliverable then return "undeliverable"
+      end
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
@@ -121,9 +121,9 @@ module ZeroXDA::Market::TelegramBot
 
       chat_id = broker.fetch(:telegram_user_id)
       card = @cards.find(chat_id: chat_id, ref: opening_id)
-      return false unless card && %w[following closing closed done].include?(card[:state])
+      return false unless card && %w[following closing closed done unavailable].include?(card[:state])
 
-      @close_card.call(chat_id, opening_id.to_s) == true
+      @close_card.call(chat_id, opening_id.to_s)
     end
 
     # What a person may do about an opening: take it up. The opening becomes a record in Prism with that

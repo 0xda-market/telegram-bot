@@ -91,7 +91,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   class FakeTelegram
     attr_reader :sent, :edits, :answers, :deleted
-    attr_accessor :failure, :edit_failure, :delete_failure
+    attr_accessor :failure, :edit_failure, :delete_failure, :pin_failure
 
     def initialize
       @sent = []
@@ -124,7 +124,11 @@ class LeadWatchAlertsTest < Minitest::Test
 
     def pins = (@pins ||= [])
 
-    def pin_chat_message(chat_id:, message_id:) = pins << [:pin, chat_id, message_id]
+    def pin_chat_message(chat_id:, message_id:)
+      raise @pin_failure if @pin_failure
+
+      pins << [:pin, chat_id, message_id]
+    end
 
     def unpin_chat_message(chat_id:, message_id:) = pins << [:unpin, chat_id, message_id]
 
@@ -1247,18 +1251,38 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
   end
 
-  def test_a_card_that_cannot_be_changed_says_so_and_nothing_is_claimed_twice
+  def test_a_definitively_missing_card_is_terminal_and_not_refreshed
+    status_reads = 0
     status = card_status
-    service, telegram, cards = followed(-> { status })
+    service, telegram, cards = followed(-> { status_reads += 1; status })
     status = card_status(status: "closed", close_price: "103.0")
     telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
-    refute service.close_living_card(1, "42"), "the caller sends the close as a message instead"
-    assert_empty telegram.sent
-    assert_equal "closing", cards.find(chat_id: 1, ref: "42")[:state], "a half-done close is retried from here"
 
-    telegram.edit_failure = nil
-    assert service.close_living_card(1, "42")
+    refute service.close_living_card(1, "42"), "the caller may send the close since this message is gone"
     assert_empty telegram.sent
+    card = cards.find(chat_id: 1, ref: "42")
+    assert_equal "unavailable", card[:state]
+    assert_equal :missing, card[:delivery]
+    reads = status_reads
+    service.refresh_cards
+    refute service.close_living_card(1, "42")
+    assert_equal reads, status_reads
+  end
+
+  def test_a_blocked_chat_marks_the_card_undeliverable_and_stops_refresh
+    status_reads = 0
+    status = card_status
+    service, telegram, cards = followed(-> { status_reads += 1; status })
+    status = card_status(status: "closed", close_price: "103.0")
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Forbidden: bot was blocked", status: 403)
+
+    assert_equal :undeliverable, service.close_living_card(1, "42")
+    assert_empty telegram.sent
+    assert_equal "unavailable", cards.find(chat_id: 1, ref: "42")[:state]
+    reads = status_reads
+    service.refresh_cards
+    assert_equal :undeliverable, service.close_living_card(1, "42")
+    assert_equal reads, status_reads
   end
 
   def test_an_ambiguous_close_edit_error_keeps_the_same_message_pending
@@ -1319,6 +1343,47 @@ class LeadWatchAlertsTest < Minitest::Test
     edits = telegram.edits.size
     service.copy_closed(callback("k:42"), "42")
     assert_equal edits, telegram.edits.size, "pressing again changes nothing"
+  end
+
+  def test_retrying_an_accepted_card_does_not_take_the_plan_twice
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    lab = card_lab(-> { card_status })
+    service, telegram = card_service(lab, cards)
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("temporary edit unavailable")
+
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]
+    assert_empty telegram.edits
+    telegram.edit_failure = nil
+    telegram.pin_failure = Bot::TelegramAPI::Error.new("temporary pin unavailable")
+    service.take_offer(callback("o:follow:42"), "follow", "42")
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_empty telegram.pins
+    assert cards.find(chat_id: 1, ref: "42")[:pin_pending]
+
+    telegram.pin_failure = nil
+    service.refresh_cards
+    service.refresh_cards
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_equal 1, lab.calls.count { |call| call.first == :focus }
+    assert_empty telegram.sent
+  end
+
+  def test_a_stale_or_unbound_offer_never_calls_the_lab
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    lab = card_lab(-> { flunk "the offer is not bound to the card" })
+    service, telegram = card_service(lab, cards)
+    wrong_message = callback("o:follow:42").tap { |value| value["message"]["message_id"] = 56 }
+
+    service.take_offer(wrong_message, "follow", "42")
+    service.take_offer(callback("o:follow:43"), "follow", "43")
+
+    assert_empty lab.calls
+    assert_empty telegram.edits
+    assert_equal "offered", cards.find(chat_id: 1, ref: "42")[:state]
   end
 
   def test_saying_yes_after_the_close_took_the_card_changes_nothing

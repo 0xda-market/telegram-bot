@@ -16,6 +16,7 @@ module ZeroXDA::Market::TelegramBot
   #   closed     the card asks the person to close their copy
   #   done       nothing more happens: the person closed their copy, they only watched, or the close replaced
   #              a card nobody followed
+  #   unavailable Telegram confirmed the message or chat can no longer be edited; never refresh it
   #
   # Advance claims a forward-only state change. Card writers use with_card_lock around
   # the check, Telegram edit, and transition so no delayed writer can overwrite a close.
@@ -23,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
   # This is the interface's own state, kept by the bot that draws the cards. It survives restarts when a
   # directory is given (one PStore per chat); otherwise it lives in memory.
   class PositionCards
-    STATES = %w[offered following closing closed done].freeze
+    STATES = %w[offered following closing closed done unavailable].freeze
     CARD_LOCK_COUNT = 64
 
     def initialize(state_dir: nil)
