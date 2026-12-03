@@ -27,11 +27,26 @@ module ZeroXDA::Market::TelegramBot
       return super unless %w[/watch /watch_list /bank /budget].include?(command) && @lead_watch
 
       case command
-      when "/budget" then @lead_watch.show_budget(message, argument)
-      # Legacy watch commands land on the main panel; only its button opens the auxiliary list.
-      else @lead_watch.show_bank(message)
+      when "/watch_list"
+        @lead_watch.show_watch_list(message)
+      when "/budget"
+        acknowledge_reopened_bank(message, @lead_watch.show_budget(message, argument))
+      else
+        acknowledge_reopened_bank(message, @lead_watch.show_bank(message))
       end
       @lead_watch.clear_command(message)
+    end
+
+    def acknowledge_reopened_bank(message, panel_id)
+      return unless panel_id.is_a?(Integer)
+
+      chat_id = message.fetch("chat").fetch("id")
+      notice = @telegram_api.send_reply(
+        chat_id: chat_id, text: t(:bank_reopened, locale: locale_for(message)), reply_to_message_id: panel_id
+      )
+      schedule_message_deletion(chat_id, notice)
+    rescue TelegramAPI::Error => error
+      warn "Trading Lab panel confirmation failed (#{error.class})"
     end
 
     def lead_watch_action(callback, action, unique_code)
