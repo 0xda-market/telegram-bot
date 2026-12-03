@@ -11,8 +11,9 @@ module ZeroXDA::Market::TelegramBot
   # The Market bot's side of Prism Hub's bot delivery contract (HttpBotDeliveryGateway):
   # `POST /api/v1/delivery` with `x-prism-bot-delivery-secret`. Hub has already verified the
   # private binding and Prism Porter rendered the text; this endpoint only sends it to the chat
-  # and answers with Telegram's message id. Only plain private-chat messages are accepted:
-  # Trader Watch never edits, deletes, pins or posts into a group thread.
+  # and answers with Telegram's message id. Only private-chat messages are accepted. Hub may ask to
+  # edit a message this bot sent earlier (`edit_message_id`), which keeps one card per position; it
+  # never deletes, pins or posts into a group thread here (the bot pins its own cards).
   #
   # A retry with the same idempotency key returns the first message id instead of sending
   # again. The record is kept in memory (one Puma process), so a restart in the middle of a
@@ -26,6 +27,8 @@ module ZeroXDA::Market::TelegramBot
     # Hub may add the actions a person can take on the message. This bot draws one button for each:
     # a press comes back as callback data `o:<offer>:<ref>` (Telegram allows 64 bytes).
     OFFERS_KEY = "offers"
+    # Hub may ask to change a message this bot sent earlier instead of sending a new one.
+    EDIT_KEY = "edit_message_id"
     MAX_OFFERS = 4
     OFFER_ID = /\A[a-z][a-z0-9_]{0,31}\z/
     OFFER_REF = /\A[0-9]{1,18}\z/
@@ -40,13 +43,14 @@ module ZeroXDA::Market::TelegramBot
 
     Rejected = Class.new(StandardError)
 
-    def initialize(app:, telegram_api:, secret:, logger: $stdout)
+    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil)
       raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
 
       @app = app
       @telegram = telegram_api
       @secret = secret.to_s
       @logger = logger
+      @cards = cards
       @sent = {}
       @lock = Mutex.new
     end
@@ -61,8 +65,8 @@ module ZeroXDA::Market::TelegramBot
       body = request.body.read(MAX_BODY_BYTES + 1).to_s
       return error(413, "bot.delivery.payload_too_large") if body.bytesize > MAX_BODY_BYTES
 
-      chat_id, text, key, offers = parse(body)
-      message_id = deliver(chat_id, text, key, offers)
+      chat_id, text, key, offers, edit = parse(body)
+      message_id = deliver(chat_id, text, key, offers, edit)
       [200, JSON_HEADERS, [JSON.generate("status" => "ok", "delivery" => { "idempotency_key" => key, "provider_message_id" => message_id })]]
     rescue JSON::ParserError, Rejected
       error(400, "bot.delivery.invalid_request")
@@ -74,7 +78,7 @@ module ZeroXDA::Market::TelegramBot
 
     def parse(body)
       document = JSON.parse(body)
-      raise Rejected unless document.is_a?(Hash) && (KEYS - document.keys).empty? && (document.keys - KEYS - [OFFERS_KEY]).empty?
+      raise Rejected unless document.is_a?(Hash) && (KEYS - document.keys).empty? && (document.keys - KEYS - [OFFERS_KEY, EDIT_KEY]).empty?
 
       chat_id = document["chat_id"]
       text = document["text"]
@@ -83,7 +87,12 @@ module ZeroXDA::Market::TelegramBot
       raise Rejected unless text.is_a?(String) && !text.strip.empty? && text.length <= MAX_TEXT_CHARS
       raise Rejected unless key.is_a?(String) && IDEMPOTENCY_KEY.match?(key)
 
-      [chat_id, text, key, offers(document[OFFERS_KEY])]
+      edit = document[EDIT_KEY]
+      raise Rejected unless edit.nil? || (edit.is_a?(Integer) && edit.positive?)
+      # Only a message this bot keeps as a position card in this chat may be changed, never any other.
+      raise Rejected if edit && !@cards&.known_message?(chat_id: chat_id, message_id: edit)
+
+      [chat_id, text, key, offers(document[OFFERS_KEY]), edit]
     end
 
     # Each offer must be one this bot can draw and a reference it can carry back; anything else refuses the
@@ -107,16 +116,55 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # One delivery at a time, so two retries of one key never both send.
-    def deliver(chat_id, text, key, offers)
+    def deliver(chat_id, text, key, offers, edit)
+      # Do not hold the endpoint's global delivery lock while acquiring the card lock.
+      # The close relay can already hold the card lock while Hub calls back to edit.
+      if !edit && @cards && offers.size == 1 && offers.first["id"] == "follow"
+        ref = offers.first.fetch("ref")
+        message_id = deliver_opening(chat_id, ref, text)
+        return @lock.synchronize do
+          @sent.shift while @sent.size >= MAX_REMEMBERED
+          @sent[key] = message_id
+        end
+      end
+
       @lock.synchronize do
         known = @sent[key]
         return known if known
 
         markup = keyboard(offers)
-        message = markup ? @telegram.send_message(chat_id: chat_id, text: text, reply_markup: markup) : @telegram.send_message(chat_id: chat_id, text: text)
-        message_id = message.fetch("message_id")
+        message_id = if edit
+                       # The card stays where it is; an edit without offers takes its buttons away.
+                       @telegram.edit_message_text(chat_id: chat_id, message_id: edit, text: text, reply_markup: markup || { inline_keyboard: [] })
+                       edit
+                     else
+                       message = markup ? @telegram.send_message(chat_id: chat_id, text: text, reply_markup: markup) : @telegram.send_message(chat_id: chat_id, text: text)
+                       message.fetch("message_id")
+                     end
+        # The card for an opening is the message its offer rides on; the reference is the opening.
+        offers.each { |offer| @cards&.remember(chat_id: chat_id, ref: offer.fetch("ref"), message_id: message_id) } unless edit
         @sent.shift while @sent.size >= MAX_REMEMBERED
         @sent[key] = message_id
+      end
+    end
+
+    def deliver_opening(chat_id, ref, text)
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        unless card
+          message = @telegram.send_message(chat_id: chat_id, text: text)
+          card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
+        end
+
+        if card[:state] == "offered" && !card[:decision] && !card[:decision_message_id]
+          buttons = { inline_keyboard: [[{ text: "✅ Погодитися на папері", callback_data: "o:paper_accept:#{ref}" },
+                                          { text: "Пропустити", callback_data: "o:paper_skip:#{ref}" }]] }
+          prompt = @telegram.send_reply(chat_id: chat_id, text: "Додати цю позицію в паперовий бюджет? №#{ref}",
+                                        reply_to_message_id: card.fetch(:message_id), reply_markup: buttons)
+          @cards.annotate(chat_id, ref, decision_message_id: prompt.fetch("message_id"))
+        end
+
+        card.fetch(:message_id)
       end
     end
 

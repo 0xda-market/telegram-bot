@@ -11,6 +11,7 @@ require "time"
 require_relative "namespace"
 require_relative "prism_hub_client"
 require_relative "position_offer"
+require_relative "position_cards"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "telegram_api"
@@ -64,6 +65,15 @@ module ZeroXDA::Market::TelegramBot
         budget_none: "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300",
         budget_saved: "✅ Бюджет: %<budget>s USDT.",
         budget_invalid: "Вкажіть суму від 10 до 1000000 USDT, наприклад: /budget 300",
+        card_following: "📌 Копіюю · %<side>s %<asset>s ×%<leverage>s",
+        card_watching: "📌 Стежу · %<side>s %<asset>s",
+        card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
+        card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
+        card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
+        card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_closed_button: "✅ Я закрив",
         offer_closed: "Ця пропозиція вже неактуальна.",
         offer_unavailable: "Prism тимчасово недоступний. Спробуйте за хвилину.",
         watch_menu: "Оберіть трейдера OKX, за яким хочете стежити.",
@@ -152,6 +162,15 @@ module ZeroXDA::Market::TelegramBot
         budget_none: "No budget set. Send the amount in USDT you are ready to risk: /budget 300",
         budget_saved: "✅ Budget: %<budget>s USDT.",
         budget_invalid: "Send an amount from 10 to 1000000 USDT, for example: /budget 300",
+        card_following: "📌 Copying · %<side>s %<asset>s ×%<leverage>s",
+        card_watching: "📌 Watching · %<side>s %<asset>s",
+        card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
+        card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
+        card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
+        card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_closed_button: "✅ I closed it",
         offer_closed: "This offer is no longer open.",
         offer_unavailable: "Prism is unavailable right now. Try again in a minute.",
         watch_menu: "Choose an OKX trader to follow.",
@@ -218,9 +237,10 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, clock: -> { Time.now.utc })
       @clock = clock
       @hub = hub
+      @cards = cards
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
@@ -243,6 +263,9 @@ module ZeroXDA::Market::TelegramBot
     # version only while the offer is open and only once per person), then the position is followed as
     # when its link is opened. Pressing again only shows the same result.
     def take_offer(callback, offer, ref)
+      return cancel_paper_opening(callback, ref) if offer == "paper_cancel"
+      return decide_paper_opening(callback, offer, ref) if %w[paper_accept paper_skip].include?(offer)
+
       chat = callback.dig("message", "chat")
       return answer(callback, nil) unless @hub && offer == PositionOffer::FOLLOW && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
 
@@ -252,16 +275,262 @@ module ZeroXDA::Market::TelegramBot
       return answer(callback, text(locale, :brokers_only)) unless broker?(user)
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
-      begin
-        @hub.act_record(kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(ref), offer: offer, actor: owner)
-      rescue PrismHubClient::Rejected => error
-        # Already taken is fine: the person is simply following. Anything else the offer cannot do.
-        return answer(callback, text(locale, :offer_closed)) unless error.code == "hub.records.already_acted"
-      rescue PrismHubClient::Error
-        return answer(callback, text(locale, :offer_unavailable))
+      unless @cards
+        return unless claim_offer(callback, offer, ref, owner, locale)
+
+        return focus_opening({ "chat" => chat, "from" => from }, ref)
+      end
+
+      chat_id = chat.fetch("id")
+      message_id = callback.dig("message", "message_id")
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless card && card[:message_id] == message_id
+
+        case card[:state]
+        when "offered"
+          return answer(callback, nil) if card[:decision_message_id] || card[:decision]
+          return unless claim_offer(callback, offer, ref, owner, locale)
+        when "following"
+          return answer(callback, nil) unless card[:owner] == owner && (!card[:digest] || card[:pin_pending])
+
+          answer(callback, nil)
+        else
+          return answer(callback, nil)
+        end
+        follow_card(chat_id, message_id, owner, locale, ref)
+      end
+    end
+
+    def decide_paper_opening(callback, offer, ref)
+      chat = callback.dig("message", "chat")
+      return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
+
+      from = callback.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return answer(callback, text(locale, :brokers_only)) unless broker?(user)
+
+      chat_id = chat.fetch("id")
+      prompt_id = callback.dig("message", "message_id")
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless card && prompt_id && card[:decision_message_id] == prompt_id
+
+        if card[:decision]
+          remove_decision_prompt(chat_id, ref, prompt_id)
+          return answer(callback, nil)
+        end
+        return answer(callback, text(locale, :offer_closed)) unless card[:state] == "offered"
+
+        if offer == "paper_skip"
+          @cards.annotate(chat_id, ref, decision: "skipped")
+        else
+          accepted = @lab.accept_opening(owner: owner, id: ref)
+          plan = accepted["plan"]
+          return answer(callback, text(locale, :offer_unavailable)) unless accepted["accepted"] == true && actionable_plan?(plan)
+
+          # Persist acceptance before touching Telegram. A delivery failure cannot free a reserved
+          # budget or let the same decision reserve it twice. Scheduled refresh repairs the card.
+          @cards.advance(chat_id, ref, from: "offered", to: "following",
+                         owner: owner, locale: locale, copying: true, pin_pending: true, decision: "accepted")
+          begin
+            status = @lab.opening_status(owner: owner, id: ref) || {}
+            if status["status"] != "closed"
+              body = following_text(locale, accepted.fetch("instrument"), plan, status)
+              render_following_card(chat_id, ref, @cards.find(chat_id: chat_id, ref: ref), body)
+            end
+          rescue TradingLabAPI::Error, TelegramAPI::Error => error
+            warn "Accepted paper card refresh failed (#{error.class})"
+          end
+        end
+        remove_decision_prompt(chat_id, ref, prompt_id)
+        answer(callback, nil)
+      end
+    rescue TradingLabAPI::JobError
+      answer(callback, text(locale, :offer_closed))
+    rescue TradingLabAPI::Error
+      answer(callback, text(locale, :offer_unavailable))
+    end
+
+    def cancel_paper_opening(callback, ref)
+      chat = callback.dig("message", "chat")
+      return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
+
+      from = callback.fetch("from")
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return answer(callback, text(locale, :brokers_only)) unless broker?(user)
+
+      chat_id = chat.fetch("id")
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless card && card[:state] == "following" && card[:owner] == owner &&
+                                             card[:message_id] == callback.dig("message", "message_id") &&
+                                             %w[accepted cancelled].include?(card[:decision])
+
+        unless card[:decision] == "cancelled"
+          result = @lab.cancel_accepted_opening(owner: owner, id: ref)
+          return answer(callback, text(locale, :offer_unavailable)) unless result.fetch("cancelled", false)
+
+          @cards.annotate(chat_id, ref, decision: "cancelled", copying: false, pin_pending: false, digest: nil)
+        end
+        # Do not invent an exit price or touch any exchange order. The card may still show the
+        # trader's confirmed close, but is no longer pinned or counted as a paper acceptance.
+        @telegram.unpin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
+        status = @lab.opening_status(owner: owner, id: ref)
+        if status && status["status"] != "closed"
+          body = cancelled_paper_text(locale, status)
+          edit_message(chat_id, card.fetch(:message_id), body, nil)
+          @cards.annotate(chat_id, ref, digest: Digest::SHA256.hexdigest(body))
+        end
+        answer(callback, nil)
+      end
+    rescue TradingLabAPI::Error, TelegramAPI::Error
+      answer(callback, text(locale, :offer_unavailable))
+    end
+
+    def cancelled_paper_text(locale, status)
+      label = locale == "uk" ? "Паперову підписку скасовано." : "Paper position subscription cancelled."
+      instrument = status.fetch("instrument").delete_suffix("-USDT-SWAP")
+      [label, "#{status["side"].to_s.upcase} #{instrument}"].join("\n")
+    end
+
+    def paper_cancel_markup(locale, ref)
+      label = locale == "uk" ? "Скасувати підписку на позицію" : "Cancel position subscription"
+      keyboard([[button(label, "o:paper_cancel", ref)]])
+    end
+
+    def remove_decision_prompt(chat_id, ref, message_id)
+      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
+      @cards.annotate(chat_id, ref, decision_message_id: nil)
+    rescue TelegramAPI::Error => error
+      warn "Paper decision prompt cleanup failed (#{error.class})"
+    end
+
+    def claim_offer(callback, offer, ref, owner, locale)
+      @hub.act_record(kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(ref), offer: offer, actor: owner)
+      answer(callback, nil)
+      true
+    rescue PrismHubClient::Rejected => error
+      accepted = error.code == "hub.records.already_acted"
+      answer(callback, accepted ? nil : text(locale, :offer_closed))
+      accepted
+    rescue PrismHubClient::Error
+      answer(callback, text(locale, :offer_unavailable))
+      false
+    end
+
+    # Reuse the known Telegram message. Claim the Lab plan once; retries only
+    # redraw or pin that exact card, never change the paper decision again.
+    def follow_card(chat_id, message_id, owner, locale, ref)
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return unless card && card[:message_id] == message_id
+
+        case card[:state]
+        when "offered"
+          result = @lab.accept_opening(owner: owner, id: ref)
+          plan = result["plan"]
+          copying = result["accepted"] == true && actionable_plan?(plan)
+          plan = nil if !copying && actionable_plan?(plan)
+          card = @cards.advance(chat_id, ref, from: "offered", to: "following",
+                                owner: owner, locale: locale, copying: copying, pin_pending: copying,
+                                decision: copying ? "accepted" : nil)
+          status = @lab.opening_status(owner: owner, id: ref) || {}
+          body = following_text(locale, result.fetch("instrument"), plan, status)
+          render_following_card(chat_id, ref, card, body)
+        when "following"
+          return unless card[:owner] == owner && (!card[:digest] || card[:pin_pending])
+
+          refresh_card(chat_id, ref, card)
+        end
+      rescue TelegramAPI::Error => error
+        mark_card_unavailable(chat_id, ref, error)
+        warn "Position card follow edit failed (#{error.class})"
+      end
+    rescue TradingLabAPI::JobError => error
+      @telegram.send_message(chat_id: chat_id, text: text(locale, error.code.to_sym))
+    rescue TradingLabAPI::Error
+      @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable))
+    end
+
+    # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
+    # it (now or already); false allows fallback only for an absent/missing card.
+    # :undeliverable means Telegram says the chat cannot receive; uncertainty stays pending.
+    def close_living_card(chat_id, ref)
+      return false unless @cards
+
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return false unless card
+        return card[:delivery] == :undeliverable ? :undeliverable : false if card[:state] == "unavailable"
+        return true if %w[closed done].include?(card[:state])
+        return false unless %w[following closing].include?(card[:state])
+
+        status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+        raise PrismHubClient::Unavailable, "Confirmed close has no closed position snapshot yet" unless status && status["status"] == "closed"
+
+        @cards.advance(chat_id, ref, from: "following", to: "closing")
+        show_close(chat_id, ref, card, status, card.fetch(:locale, "uk"))
+      rescue TelegramAPI::Error => error
+        case mark_card_unavailable(chat_id, ref, error)
+        when :missing then false
+        when :undeliverable then :undeliverable
+        else raise PrismHubClient::Unavailable, "Position close card update is pending"
+        end
+      end
+    rescue TradingLabAPI::Error
+      raise PrismHubClient::Unavailable, "Position close status is pending"
+    end
+
+    # Keeps every followed card current without sending a second message.
+    def start_card_refresh(interval: 60)
+      Thread.new do
+        loop do
+          sleep interval
+          refresh_cards
+        rescue StandardError => error
+          warn "Position card refresh failed (#{error.class})"
+        end
+      end
+    end
+
+    def refresh_cards
+      return unless @cards
+
+      @cards.each_in("following", "closing").each do |chat_id, ref, card|
+        next if card[:replacing] # The relay owns the close of an unaccepted offer.
+
+        refresh_card(chat_id, ref, card)
+      rescue TradingLabAPI::Error, TelegramAPI::Error, PrismHubClient::Unavailable => error
+        warn "Position card #{ref} not refreshed (#{error.class})"
+      end
+    end
+
+    # "I closed it": keep a short summary in the same card and release its pin.
+    def copy_closed(callback, ref)
+      chat = callback.dig("message", "chat")
+      return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
+
+      chat_id = chat.fetch("id")
+      @cards.with_card_lock(chat_id, ref) do
+        known = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless known && known[:message_id] == callback.dig("message", "message_id")
+
+        next unless known[:state] == "closed"
+
+        edit_message(chat_id, known[:message_id], known.fetch(:summary), nil)
+        @cards.advance(chat_id, ref, from: "closed", to: "done")
+        begin
+          @telegram.unpin_chat_message(chat_id: chat_id, message_id: known[:message_id])
+        rescue TelegramAPI::Error => error
+          warn "Position card unpin failed (#{error.class})"
+        end
       end
       answer(callback, nil)
-      focus_opening({ "chat" => chat, "from" => from }, ref)
     end
 
     def focus_opening(message, id)
@@ -978,6 +1247,134 @@ module ZeroXDA::Market::TelegramBot
 
     def button(label, prefix, code)
       { text: label, callback_data: "#{prefix}:#{code}" }
+    end
+
+    # A close the relay could not show within its delivery window is shown here, so no card stays open for a
+    # position that has ended. Before that, the relay's confirmed delivery owns the close.
+    RELAY_GRACE_SECONDS = 20 * 60
+
+    def refresh_card(chat_id, ref, card)
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return unless status
+
+      locale = card.fetch(:locale, "uk")
+      if status["status"] == "closed"
+        closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
+        return close_living_card(chat_id, ref) if card[:state] == "closing" || (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
+
+        return
+      end
+      @cards.with_card_lock(chat_id, ref) do
+        # The read above may have started before a confirmed close was shown.
+        # Recheck within the same lock that serializes the Telegram edit.
+        current = @cards.find(chat_id: chat_id, ref: ref)
+        next unless current && current[:state] == "following"
+
+        body = if current[:decision] == "cancelled"
+                 cancelled_paper_text(locale, status)
+               else
+                 following_text(locale, status.fetch("instrument"), status["plan"], status)
+               end
+        render_following_card(chat_id, ref, current, body)
+      rescue TelegramAPI::Error => error
+        raise unless mark_card_unavailable(chat_id, ref, error)
+      end
+    end
+
+    def render_following_card(chat_id, ref, card, body)
+      message_id = card.fetch(:message_id)
+      digest = Digest::SHA256.hexdigest(body)
+      if digest != card[:digest]
+        markup = paper_cancel_markup(card.fetch(:locale, "uk"), ref) if card[:decision] == "accepted"
+        edit_message(chat_id, message_id, body, markup)
+        @cards.annotate(chat_id, ref, digest: digest)
+      end
+      return unless card[:copying] && card[:pin_pending]
+
+      @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id)
+      @cards.annotate(chat_id, ref, pin_pending: false)
+    rescue TelegramAPI::Error => error
+      raise unless mark_card_unavailable(chat_id, ref, error)
+    end
+
+    # Call while holding the card lock. An absent message can be replaced by a
+    # confirmed close; a blocked/missing chat must never fall back to a send.
+    def mark_card_unavailable(chat_id, ref, error)
+      delivery = if error.chat_unavailable?
+                   :undeliverable
+                 elsif error.message.include?("message to edit not found") || error.message.include?("message to pin not found")
+                   :missing
+                 end
+      return unless delivery
+
+      @cards.advance(chat_id, ref, from: %w[offered following closing closed], to: "unavailable", delivery: delivery)
+      delivery
+    end
+
+    # Edit the existing message before advancing. If the edit fails, the next attempt
+    # retries that same message and never sends a separate close notification.
+    def show_close(chat_id, ref, card, status, locale)
+      words = card_words(status)
+      message_id = card.fetch(:message_id)
+      if card[:copying]
+        body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
+        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
+        edit_message(chat_id, message_id, body, keyboard)
+        summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
+        @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
+      else
+        # Someone who only watched has no copy to close.
+        edit_message(chat_id, message_id, format(text(locale, :card_observed), **words), nil)
+        @cards.advance(chat_id, ref, from: "closing", to: "done")
+      end
+      true
+    end
+
+    def actionable_plan?(plan)
+      plan.is_a?(Hash) && %w[go reduced].include?(plan["verdict"])
+    end
+
+    # The card of a copy: what is copied, the plan's figures, and where the trader's position stands.
+    def following_text(locale, instrument, plan, status)
+      side = (status["side"] || plan&.fetch("side", nil)).to_s.upcase
+      asset = instrument.to_s.delete_suffix("-USDT-SWAP")
+      lines = if plan.is_a?(Hash) && %w[go reduced].include?(plan["verdict"])
+                [format(text(locale, :card_following), side: side, asset: asset, leverage: plan.fetch("leverage").sub(/\.0\z/, "")),
+                 format(text(locale, :card_plan), margin: plan.fetch("margin"), stop: plan.fetch("stop"), loss: plan.fetch("planned_loss"))]
+              else
+                [format(text(locale, :card_watching), side: side, asset: asset), *plan_lines(locale, plan, instrument)]
+              end
+      mark = status["mark_price"]
+      entry = status["open_price"]
+      if mark && entry
+        at = status["last_seen_at"] ? Time.parse(status["last_seen_at"]).utc.strftime("%H:%M") : "—"
+        lines << format(text(locale, :card_trader), mark: plain(mark), entry: plain(entry), move: percent(signed_move(status, mark)), at: at)
+      end
+      lines.join("\n")
+    end
+
+    def card_words(status)
+      exit_price = status["close_price"] || status["mark_price"]
+      { side: status.fetch("side").upcase, asset: status.fetch("instrument").delete_suffix("-USDT-SWAP"),
+        entry: plain(status.fetch("open_price")), exit: plain(exit_price), move: percent(signed_move(status, exit_price)) }
+    end
+
+    # What the person's own plan came to at the trader's exit, from the price they could enter at; costs are
+    # not in it, and the card says so.
+    def result_line(locale, status)
+      plan = status["plan"]
+      return unless plan.is_a?(Hash) && %w[go reduced].include?(plan["verdict"]) && status["close_price"]
+
+      side = plan.fetch("side") == "long" ? 1 : -1
+      move = (BigDecimal(status["close_price"]) / BigDecimal(plan.fetch("price")) - 1) * side
+      result = (BigDecimal(plan.fetch("margin")) * BigDecimal(plan.fetch("leverage")) * move).round(2)
+      format(text(locale, :card_result), result: format("%+.2f", result))
+    end
+
+    # The price's move from the trader's entry, in the trader's direction.
+    def signed_move(status, price)
+      move = BigDecimal(price.to_s) / BigDecimal(status.fetch("open_price").to_s) - 1
+      (status.fetch("side") == "short" ? -move : move).to_s("F")
     end
 
     # The plan Trading Lab sized from the person's own budget, in words. Nothing is guessed here: a verdict

@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
+require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismDeliveryEndpointTest < Minitest::Test
   Bot = ZeroXDA::Market::TelegramBot
@@ -17,6 +18,20 @@ class PrismDeliveryEndpointTest < Minitest::Test
     end
 
     attr_reader :markups
+
+    attr_reader :edits
+
+    def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil)
+      (@edits ||= []) << [chat_id, message_id, text, reply_markup]
+      true
+    end
+
+    attr_reader :reply_to
+
+    def send_reply(chat_id:, text:, reply_to_message_id:, reply_markup: nil)
+      @reply_to = reply_to_message_id
+      send_message(chat_id: chat_id, text: text, reply_markup: reply_markup)
+    end
 
     def send_message(chat_id:, text:, reply_markup: nil)
       raise Bot::TelegramAPI::Error, @failure if @failure
@@ -67,7 +82,7 @@ class PrismDeliveryEndpointTest < Minitest::Test
 
   def test_only_plain_private_messages_are_accepted
     [{ "chat_id" => -100123 }, { "chat_id" => "42" }, { "message_thread_id" => 7 }, { "text" => " " },
-     { "text" => "x" * 4097 }, { "idempotency_key" => "short" }, { "edit_message_id" => 5 }, { "pin" => true }].each do |change|
+     { "text" => "x" * 4097 }, { "idempotency_key" => "short" }, { "edit_message_id" => 0 }, { "edit_message_id" => "5" }, { "pin" => true }].each do |change|
       response = deliver(change)
       assert_equal 400, response.status, change.inspect
       assert_equal "bot.delivery.invalid_request", json(response).dig("error", "code")
@@ -111,5 +126,54 @@ class PrismDeliveryEndpointTest < Minitest::Test
       assert_equal 400, deliver({ "offers" => bad }).status, bad.inspect
     end
     assert_empty @telegram.sent
+  end
+  def card_client(cards)
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
+  end
+
+  def post(client, document)
+    base = { "chat_id" => 42, "message_thread_id" => nil, "text" => "⏹ LONG BTC · трейдер закрив", "idempotency_key" => KEY }
+    client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET,
+                                    input: JSON.generate(base.merge(document)))
+  end
+
+  def test_an_edit_changes_a_known_card_of_this_chat_and_keeps_its_id
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    response = post(card_client(cards), { "edit_message_id" => 701 })
+    assert_equal [200, 701], [response.status, json(response).dig("delivery", "provider_message_id")]
+    assert_equal [[42, 701, "⏹ LONG BTC · трейдер закрив", { inline_keyboard: [] }]], @telegram.edits
+    assert_empty @telegram.sent, "nothing new is sent"
+  end
+
+  def test_an_edit_of_a_message_that_is_not_a_card_of_this_chat_is_refused
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 7, ref: "77", message_id: 701)
+    assert_equal 400, post(card_client(cards), { "edit_message_id" => 701 }).status, "another chat's card"
+    assert_equal 400, post(card_client(cards), { "edit_message_id" => 999 }).status, "an unknown message"
+    assert_equal 400, deliver({ "edit_message_id" => 701 }).status, "a bot without cards edits nothing"
+    assert_nil @telegram.edits
+  end
+
+  def test_the_message_an_offer_rides_on_is_remembered_as_the_card_of_that_opening
+    cards = Bot::PositionCards.new
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
+    document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
+                 "offers" => [{ "id" => "follow", "ref" => "77" }] }
+    client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
+    assert_equal({ message_id: 701, state: "offered", decision_message_id: 702 }, cards.find(chat_id: 42, ref: "77"))
+    assert_nil @telegram.markups.first
+    assert_equal 701, @telegram.reply_to
+    buttons = @telegram.markups.last.fetch(:inline_keyboard).first
+    assert_equal %w[o:paper_accept:77 o:paper_skip:77], buttons.map { |button| button.fetch(:callback_data) }
+
+    retry_document = document.merge("idempotency_key" => "b" * 64)
+    restarted = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
+    response = restarted.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json",
+                              "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(retry_document))
+    assert_equal 701, json(response).dig("delivery", "provider_message_id")
+    assert_equal 2, @telegram.sent.size
   end
 end

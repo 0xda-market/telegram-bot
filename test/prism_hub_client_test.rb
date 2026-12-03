@@ -82,6 +82,9 @@ class PrismHubClientTest < Minitest::Test
     assert hub.deliver_opening(workspace_id: "personal-1", opening: OPENING)
     assert_equal [{ "id" => "follow", "ref" => "7" }], @calls.fetch(0).last["offers"]
     refute @calls.fetch(1).last.key?("offers")
+    hub = build([ok("status" => "sent", "artifact_id" => "trading-lab-lead-opening-7")])
+    hub.deliver_opening(workspace_id: "personal-1", opening: OPENING, edit_message_id: 701)
+    assert_equal 701, @calls.fetch(0).last["edit_message_id"]
   end
 
   def test_a_record_is_issued_and_an_offer_taken_through_hub

@@ -41,6 +41,12 @@ module ZeroXDA::Market::TelegramBot
       @lead_watch.handle_action(callback, action, unique_code)
     end
 
+    def copy_closed_action(callback, ref)
+      return super unless @lead_watch
+
+      @lead_watch.copy_closed(callback, ref)
+    end
+
     def offer_action(callback, offer, ref)
       return super unless @lead_watch
 

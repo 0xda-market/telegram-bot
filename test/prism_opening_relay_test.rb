@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "stringio"
 require "zero_x_da/market/telegram_bot/prism_opening_relay"
+require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
   Bot = ZeroXDA::Market::TelegramBot
@@ -84,9 +85,12 @@ class PrismOpeningRelayTest < Minitest::Test
       true
     end
 
-    def deliver_opening(workspace_id:, opening:, offers: [])
+    def edits = (@edits ||= [])
+
+    def deliver_opening(workspace_id:, opening:, offers: [], edit_message_id: nil)
       @calls << [:deliver, workspace_id, opening.dig("artifact", "artifact_id")]
       @offered << offers
+      edits << edit_message_id
       @on_deliver.call(workspace_id, opening)
     end
   end
@@ -439,4 +443,159 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_raises(Hub::Unauthorized) { subject.deliver_pending }
     assert_empty @lab.acks
   end
+  def close_relay(cards, rows, closer)
+    @lab = FakeLab.new(rows)
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
+                               close_card: closer, clock: -> { 0 })
+  end
+
+  def followed_cards
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    cards.advance(42, "5", from: "offered", to: "following")
+    cards
+  end
+
+  def delivered = @hub.calls.select { |call| call.first == :deliver }.map(&:last)
+
+  def test_a_close_shown_on_its_card_is_acknowledged_only_then_and_not_sent_again
+    shown = []
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5"), close_row(3).merge("opening_notification_id" => "6")],
+                          ->(chat, ref) { shown << [chat, ref] && true })
+    subject.deliver_pending
+
+    assert_equal [[42, "5"]], shown
+    assert_equal [{ "id" => 2, "outcome" => "sent" }, { "id" => 3, "outcome" => "sent" }], @lab.acks
+    assert_equal ["trading-lab-lead-close-3"], delivered, "only the close without a followed card is sent as a message"
+  end
+
+  def test_a_blocked_position_chat_is_acknowledged_without_sending_again
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { :undeliverable })
+
+    assert_equal 1, subject.deliver_pending
+    assert_empty delivered
+    assert_equal [{ "id" => 2, "outcome" => "undeliverable" }], @lab.acks
+  end
+
+  def test_a_card_that_cannot_show_the_close_falls_back_to_a_message
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { false })
+    subject.deliver_pending
+    assert_equal ["trading-lab-lead-close-2"], delivered
+    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
+  end
+
+  def test_without_a_handler_a_known_followed_close_waits_instead_of_duplicating
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], nil)
+
+    assert_equal 0, subject.deliver_pending
+    assert_empty delivered
+    assert_empty @lab.acks
+  end
+  def test_the_close_of_an_opening_nobody_copied_replaces_its_card
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5"), close_row(3)])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
+
+    subject.deliver_pending
+
+    assert_equal [9, nil], @hub.edits, "the known card is changed; a close without one is sent anew"
+  end
+
+  def test_a_hub_that_refuses_an_edit_does_not_send_a_duplicate
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5")])
+    @market = FakeMarket.new([user("u-1")])
+    hub = FakeHub.new
+    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown edit_message_id" if hub.edits.last }
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
+
+    assert_equal 0, subject.deliver_pending
+    assert_equal [9], hub.edits
+    assert_empty @lab.acks
+    assert_equal "closing", cards.find(chat_id: 42, ref: "5")[:state]
+  end
+  def test_a_replaced_card_ends_done_and_a_yes_pressed_after_it_changes_nothing
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    subject = close_relay(cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { flunk "not a followed card" })
+    subject.deliver_pending
+
+    assert_equal [9], @hub.edits
+    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
+    assert_nil cards.advance(42, "5", from: "offered", to: "following"), "the press finds the card taken"
+  end
+
+  def test_a_yes_that_claimed_the_card_first_keeps_it_and_the_close_goes_to_its_card
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    cards.advance(42, "5", from: "offered", to: "following")
+    shown = []
+    subject = close_relay(cards, [close_row(2).merge("opening_notification_id" => "5")], ->(chat, ref) { shown << [chat, ref] && true })
+    subject.deliver_pending
+
+    assert_equal [[42, "5"]], shown
+    assert_empty @hub.edits, "the followed card is not replaced by the generic close"
+  end
+
+  def test_concurrent_yes_and_close_never_both_take_the_card
+    10.times do
+      cards = Bot::PositionCards.new
+      cards.remember(chat_id: 42, ref: "5", message_id: 9)
+      subject = close_relay(cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { true })
+      press = Thread.new { cards.with_card_lock(42, "5") { cards.advance(42, "5", from: "offered", to: "following") } }
+      relay = Thread.new { subject.deliver_pending }
+      [press, relay].each(&:join)
+      followed = !press.value.nil?
+      assert_equal(followed ? [] : [9], @hub.edits, "exactly one of them took the card")
+    end
+  end
+
+  def test_an_unclear_failure_retries_the_same_edit_and_never_sends_a_second_message
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    subject = close_relay(cards, [close_row(2).merge("opening_notification_id" => "5")], nil)
+    failures = [Hub::Unavailable.new("timeout")]
+    @hub.on_deliver = ->(_workspace, _opening) { raise failures.shift if failures.any? }
+
+    assert_equal 0, subject.deliver_pending
+    assert_empty @lab.acks, "nothing is acknowledged while unclear"
+    assert_equal "closing", cards.find(chat_id: 42, ref: "5")[:state]
+    subject.deliver_pending
+    assert_equal [9, 9], @hub.edits, "the retry edits the same card; no new message"
+    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
+    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
+  end
+  def test_a_refused_known_card_does_not_stall_later_rows_and_exhausts_without_a_duplicate
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    failed = close_row(2).merge("opening_notification_id" => "5")
+    subject = close_relay(cards, [failed, close_row(3)], nil)
+    @hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "cannot edit" if @hub.edits.last }
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 3, "outcome" => "sent" }], @lab.acks
+    assert_equal [9, nil], @hub.edits
+    @lab.rows = [failed]
+    (Bot::PrismOpeningRelay::MAX_CLOSE_EDIT_ATTEMPTS - 2).times { assert_equal 0, subject.deliver_pending }
+    assert_equal 1, subject.deliver_pending
+    assert_equal({ "id" => 2, "outcome" => "undeliverable" }, @lab.acks.last)
+    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
+    assert_equal [9] * Bot::PrismOpeningRelay::MAX_CLOSE_EDIT_ATTEMPTS, @hub.edits.compact
+    assert_equal 1, @hub.edits.count(nil), "only the unrelated close was sent as a new message"
+  end
+
+  def test_terminal_followed_card_does_not_call_hub
+    subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")],
+                          ->(_chat, _ref) { :undeliverable })
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 2, "outcome" => "undeliverable" }], @lab.acks
+    assert_empty delivered
+  end
+
 end

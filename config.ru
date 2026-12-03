@@ -5,6 +5,7 @@ require "bundler/setup"
 require "securerandom"
 require "rack/common_logger"
 require_relative "lib/zero_x_da/market/telegram_bot/bot"
+require_relative "lib/zero_x_da/market/telegram_bot/position_cards"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_stars_payments"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_special_checkout"
 require_relative "lib/zero_x_da/market/telegram_bot/persistent_runtime"
@@ -103,14 +104,20 @@ hub_token = ENV["PRISM_MARKET_HUB_TOKEN"].to_s
 hub_client = unless hub_base_url.empty? || hub_token.empty?
                ZeroXDA::Market::TelegramBot::PrismHubClient.new(base_url: hub_base_url, token: hub_token)
              end
+# Which message shows which opening, and how far the person has gone with it.
+position_cards = ZeroXDA::Market::TelegramBot::PositionCards.new(
+  state_dir: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "cards")
+)
 # Trader Watch subscription controls for the Market bot.
 lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
                  trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
-                 web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client
+                 web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client,
+                 cards: position_cards
                )
              end
 lead_watch&.start_bank_refresh
+lead_watch&.start_card_refresh
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
   lead_watch: lead_watch,
   special_checkout: special_checkout,
@@ -177,7 +184,7 @@ bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
 if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
-    app: bot_app, telegram_api: telegram_api, secret: delivery_secret
+    app: bot_app, telegram_api: telegram_api, secret: delivery_secret, cards: position_cards
   )
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
     hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret
@@ -187,7 +194,8 @@ if hub_client
   if trading_lab_api
     ZeroXDA::Market::TelegramBot::PrismOpeningRelay.new(
       trading_lab_api: trading_lab_api, market_api: market_api,
-      hub: hub_client
+      hub: hub_client, cards: position_cards,
+      close_card: lead_watch && ->(chat_id, ref) { lead_watch.close_living_card(chat_id, ref) }
     ).start
   end
 end
