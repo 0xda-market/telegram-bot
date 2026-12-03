@@ -487,7 +487,8 @@ class LeadWatchAlertsTest < Minitest::Test
     bot.handle("message" => message.merge("message_id" => 11, "text" => "/watch_list"))
     bot.handle("message" => message.merge("message_id" => 12, "chat" => { "id" => -1, "type" => "group" }))
     assert_equal [10, 11], telegram.deleted.map { |item| item[:message_id] }
-    assert_equal 2, telegram.sent.size
+    assert_equal 1, telegram.sent.size
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows
@@ -957,7 +958,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [nil], telegram.answers
   end
 
-  def test_watch_is_the_same_screen_as_watch_list_and_offers_a_first_subscription_in_private
+  def test_watch_opens_the_budget_and_its_button_offers_a_first_subscription_in_private
     lab = FakeLab.new
     lab.followed = []
     lab.define_singleton_method(:leaders) { |options:| { "traders" => [{ "unique_code" => CODE, "nickname" => "Kelcrypto" }] } }
@@ -965,10 +966,12 @@ class LeadWatchAlertsTest < Minitest::Test
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
     message = { "text" => "/watch", "from" => { "id" => 1, "language_code" => "uk" }, "chat" => { "id" => 1, "type" => "private" } }
     bot.handle("message" => message)
+    assert_equal "📌 Trading Lab · Бюджет", telegram.sent.last[:text].lines.first.chomp
+    bot.handle("callback_query" => callback("wl"))
     assert_equal "📋 Підписки: 0 з 20", telegram.sent.last[:text].lines.first.chomp
     assert_includes texts_of(telegram.sent.last[:reply_markup]), "➕ 1. Kelcrypto · Підписатися"
     bot.handle("message" => message.merge("chat" => { "id" => -100, "type" => "group" }))
-    assert_equal 1, telegram.sent.size
+    assert_equal 2, telegram.sent.size
     bot.handle("message" => message.merge("from" => { "id" => 2 }, "chat" => { "id" => 2, "type" => "private" }))
     assert_nil telegram.sent.last[:reply_markup]
   end

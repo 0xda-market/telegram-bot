@@ -28,8 +28,7 @@ module ZeroXDA::Market::TelegramBot
 
       case command
       when "/budget" then @lead_watch.show_budget(message, argument)
-      # One screen for both: the traders followed and the best ones not yet, with their buttons.
-      when "/watch", "/watch_list" then @lead_watch.show_watch_list(message)
+      # Legacy watch commands land on the main panel; only its button opens the auxiliary list.
       else @lead_watch.show_bank(message)
       end
       @lead_watch.clear_command(message)
