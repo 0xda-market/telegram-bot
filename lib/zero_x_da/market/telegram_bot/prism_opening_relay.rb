@@ -93,9 +93,17 @@ module ZeroXDA::Market::TelegramBot
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
-      # A close of a position the person follows is shown on its own card, and is acknowledged only once the
-      # card shows it. If the card cannot (the message is gone, Telegram or the lab refuses), the close goes
-      # as a message like any other, so it is never lost.
+      opening_id = row["opening_notification_id"]
+      if @cards && opening_id
+        # Serialize the decision to close against an acceptance on this same opening.
+        @cards.with_card_lock(broker.fetch(:telegram_user_id), opening_id) { settle_for_broker(row, broker) }
+      else
+        settle_for_broker(row, broker)
+      end
+    end
+
+    def settle_for_broker(row, broker)
+      # A known position is edited in place. Only an absent card uses the original delivery path.
       return "sent" if shown_on_card?(broker, row["opening_notification_id"])
 
       opening = TraderWatchPreview.artifact(row)
@@ -135,12 +143,14 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def shown_on_card?(broker, opening_id)
-      return false unless @cards && @close_card && opening_id
+      return false unless @cards && opening_id
 
       chat_id = broker.fetch(:telegram_user_id)
       card = @cards.find(chat_id: chat_id, ref: opening_id)
-      return false unless card && %w[following closing closed done].include?(card[:state])
-      return false if card[:replacing]
+      return false unless card
+      return true if card[:state] == "done"
+      return false if card[:replacing] || card[:state] == "offered"
+      raise PrismHubClient::Unavailable, "Position close handler unavailable" unless @close_card
 
       @close_card.call(chat_id, opening_id.to_s) == true
     end
@@ -208,10 +218,9 @@ module ZeroXDA::Market::TelegramBot
       extra[:edit_message_id] = edit if edit
       @hub.deliver_opening(workspace_id: workspace, opening: opening, **extra)
     rescue PrismHubClient::Rejected
-      # Refused before anything was delivered (a Hub that does not know an edit, a card the bot no longer
-      # knows): the close goes as a new message. An unclear failure (Unavailable) is not caught here: the
-      # notification stays pending and the same edit is tried again, so a card is never shown twice.
-      return deliver(workspace, opening, offers) if edit
+      # A generic Hub refusal does not prove that the card is missing; it might be
+      # an older deployment without edit support. Keep that close pending.
+      raise PrismHubClient::Unavailable, "Position card edit refused; no duplicate sent" if edit
       raise if offers.empty? && TraderWatchPreview.older(opening).nil?
 
       if offers.empty?

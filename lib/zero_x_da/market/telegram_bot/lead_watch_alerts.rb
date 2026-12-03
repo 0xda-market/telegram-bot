@@ -72,8 +72,6 @@ module ZeroXDA::Market::TelegramBot
         card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
-        card_observed_reply: "⏹ Трейдер закрив %<side>s %<asset>s.",
-        card_close_reply: "🔴 Трейдер закрив %<side>s %<asset>s. Закрийте копію.",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
         offer_closed: "Ця пропозиція вже неактуальна.",
@@ -171,8 +169,6 @@ module ZeroXDA::Market::TelegramBot
         card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
-        card_observed_reply: "⏹ The trader closed %<side>s %<asset>s.",
-        card_close_reply: "🔴 The trader closed %<side>s %<asset>s. Close your copy.",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
         offer_closed: "This offer is no longer open.",
@@ -291,25 +287,28 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # The opening's own message becomes the card of the person's copy: their plan (or that they only watch),
-    # the trader's position, pinned. Nothing new is sent. The card is claimed first, so a close that arrives at
-    # the same moment and this press never both change it.
+    # the trader's position. Only an accepted, actionable paper position is pinned.
     def follow_card(chat_id, message_id, owner, locale, ref)
-      focus = @lab.focus_opening(owner: owner, id: ref)
-      status = @lab.opening_status(owner: owner, id: ref) || {}
-      plan = focus["plan"]
-      @cards.remember(chat_id: chat_id, ref: ref, message_id: message_id)
-      card = @cards.advance(chat_id, ref, from: "offered", to: "following",
-                            owner: owner, locale: locale, copying: actionable_plan?(plan))
-      return unless card
+      @cards.with_card_lock(chat_id, ref) do
+        focus = @lab.focus_opening(owner: owner, id: ref)
+        status = @lab.opening_status(owner: owner, id: ref) || {}
+        plan = focus["plan"]
+        @cards.remember(chat_id: chat_id, ref: ref, message_id: message_id)
+        card = @cards.advance(chat_id, ref, from: "offered", to: "following",
+                              owner: owner, locale: locale, copying: actionable_plan?(plan))
+        return unless card
 
-      body = following_text(locale, focus.fetch("instrument"), plan, status)
-      edit_message(chat_id, card.fetch(:message_id), body, nil)
-      begin
-        @telegram.pin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
-      rescue TelegramAPI::Error => error
-        warn "Position card pin failed (#{error.class})"
+        body = following_text(locale, focus.fetch("instrument"), plan, status)
+        edit_message(chat_id, card.fetch(:message_id), body, nil)
+        if card[:copying]
+          begin
+            @telegram.pin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
+          rescue TelegramAPI::Error => error
+            warn "Position card pin failed (#{error.class})"
+          end
+        end
+        @cards.annotate(chat_id, ref, digest: Digest::SHA256.hexdigest(body))
       end
-      @cards.annotate(chat_id, ref, digest: Digest::SHA256.hexdigest(body))
     rescue TradingLabAPI::JobError => error
       @telegram.send_message(chat_id: chat_id, text: text(locale, error.code.to_sym))
     rescue TradingLabAPI::Error
@@ -317,28 +316,31 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
-    # it (now or already); false when it cannot, so the caller sends the close as a message instead and the
-    # person is never left without it. Only the writer that claims a step acts on it: one reply at most.
+    # it (now or already); false only when there is no followed card or Telegram confirms it is gone.
+    # Uncertain failures leave the close pending so the relay cannot send a duplicate.
     def close_living_card(chat_id, ref)
       return false unless @cards
 
-      card = @cards.find(chat_id: chat_id, ref: ref)
-      return false unless card
-      return true if %w[closed done].include?(card[:state])
-      return false unless %w[following closing].include?(card[:state])
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return false unless card
+        return true if %w[closed done].include?(card[:state])
+        return false unless %w[following closing].include?(card[:state])
 
-      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
-      return false unless status && status["status"] == "closed"
+        status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+        raise PrismHubClient::Unavailable, "Confirmed close has no closed position snapshot yet" unless status && status["status"] == "closed"
 
-      @cards.advance(chat_id, ref, from: "following", to: "closing")
-      show_close(chat_id, ref, card, status, card.fetch(:locale, "uk"))
+        @cards.advance(chat_id, ref, from: "following", to: "closing")
+        show_close(chat_id, ref, card, status, card.fetch(:locale, "uk"))
+      end
     rescue TradingLabAPI::Error, TelegramAPI::Error => error
       warn "Position card #{ref} could not show its close (#{error.class})"
-      false
+      return false if error.is_a?(TelegramAPI::Error) && error.message.include?("message to edit not found")
+
+      raise PrismHubClient::Unavailable, "Position close card update is pending"
     end
 
-    # Keeps every followed card current: the trader's latest price, and when the trader has closed, the
-    # card asks for the person's own close and a short reply makes the one sound an edit cannot.
+    # Keeps every followed card current without sending a second message.
     def start_card_refresh(interval: 60)
       Thread.new do
         loop do
@@ -354,30 +356,33 @@ module ZeroXDA::Market::TelegramBot
       return unless @cards
 
       @cards.each_in("following", "closing").each do |chat_id, ref, card|
+        next if card[:replacing] # The relay owns the close of an unaccepted offer.
+
         refresh_card(chat_id, ref, card)
-      rescue TradingLabAPI::Error, TelegramAPI::Error => error
+      rescue TradingLabAPI::Error, TelegramAPI::Error, PrismHubClient::Unavailable => error
         warn "Position card #{ref} not refreshed (#{error.class})"
       end
     end
 
-    # "I closed it": the card keeps a short summary and is no longer pinned; the reply goes away.
+    # "I closed it": keep a short summary in the same card and release its pin.
     def copy_closed(callback, ref)
       chat = callback.dig("message", "chat")
       return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
 
       chat_id = chat.fetch("id")
-      known = @cards.find(chat_id: chat_id, ref: ref)
-      return answer(callback, nil) unless known && known[:message_id] == callback.dig("message", "message_id")
+      @cards.with_card_lock(chat_id, ref) do
+        known = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless known && known[:message_id] == callback.dig("message", "message_id")
 
-      card = @cards.advance(chat_id, ref, from: "closed", to: "done")
-      return answer(callback, nil) unless card
+        next unless known[:state] == "closed"
 
-      edit_message(chat_id, card[:message_id], card.fetch(:summary), nil)
-      [-> { @telegram.unpin_chat_message(chat_id: chat_id, message_id: card[:message_id]) },
-       -> { card[:reply_id] && @telegram.delete_message(chat_id: chat_id, message_id: card[:reply_id]) }].each do |step|
-        step.call
-      rescue TelegramAPI::Error => error
-        warn "Position card cleanup failed (#{error.class})"
+        edit_message(chat_id, known[:message_id], known.fetch(:summary), nil)
+        @cards.advance(chat_id, ref, from: "closed", to: "done")
+        begin
+          @telegram.unpin_chat_message(chat_id: chat_id, message_id: known[:message_id])
+        rescue TelegramAPI::Error => error
+          warn "Position card unpin failed (#{error.class})"
+        end
       end
       answer(callback, nil)
     end
@@ -1113,18 +1118,23 @@ module ZeroXDA::Market::TelegramBot
 
         return
       end
-      return unless card[:state] == "following"
+      @cards.with_card_lock(chat_id, ref) do
+        # The read above may have started before a confirmed close was shown.
+        # Recheck within the same lock that serializes the Telegram edit.
+        current = @cards.find(chat_id: chat_id, ref: ref)
+        next unless current && current[:state] == "following"
 
-      body = following_text(locale, status.fetch("instrument"), status["plan"], status)
-      digest = Digest::SHA256.hexdigest(body)
-      return if digest == card[:digest]
+        body = following_text(locale, status.fetch("instrument"), status["plan"], status)
+        digest = Digest::SHA256.hexdigest(body)
+        next if digest == current[:digest]
 
-      edit_message(chat_id, card.fetch(:message_id), body, nil)
-      @cards.annotate(chat_id, ref, digest: digest)
+        edit_message(chat_id, current.fetch(:message_id), body, nil)
+        @cards.annotate(chat_id, ref, digest: digest)
+      end
     end
 
-    # The card changes first (an edit is harmless to repeat); then the next step is claimed, and only then is the
-    # one reply sent. A restart after the claim can lose the reply's sound, never repeat it.
+    # Edit the existing message before advancing. If the edit fails, the next attempt
+    # retries that same message and never sends a separate close notification.
     def show_close(chat_id, ref, card, status, locale)
       words = card_words(status)
       message_id = card.fetch(:message_id)
@@ -1133,30 +1143,13 @@ module ZeroXDA::Market::TelegramBot
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
-        return true unless @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
-
-        send_close_reply(chat_id, ref, message_id, format(text(locale, :card_close_reply), **words))
+        @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
-        # Someone who only watched has no copy to close: the card says what happened and is let go.
+        # Someone who only watched has no copy to close.
         edit_message(chat_id, message_id, format(text(locale, :card_observed), **words), nil)
-        return true unless @cards.advance(chat_id, ref, from: "closing", to: "done")
-
-        begin
-          @telegram.unpin_chat_message(chat_id: chat_id, message_id: message_id)
-        rescue TelegramAPI::Error => error
-          warn "Position card unpin failed (#{error.class})"
-        end
-        send_close_reply(chat_id, ref, message_id, format(text(locale, :card_observed_reply), **words))
+        @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
       true
-    end
-
-    def send_close_reply(chat_id, ref, message_id, body)
-      reply = @telegram.send_reply(chat_id: chat_id, text: body, reply_to_message_id: message_id)
-      @cards.annotate(chat_id, ref, reply_id: reply&.fetch("message_id", nil))
-    rescue TelegramAPI::Error => error
-      # The card already shows the close; only the sound is missing.
-      warn "Position card reply failed (#{error.class})"
     end
 
     def actionable_plan?(plan)

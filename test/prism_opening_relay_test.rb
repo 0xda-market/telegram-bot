@@ -478,10 +478,12 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
   end
 
-  def test_without_a_card_closer_every_close_is_sent_as_before
+  def test_without_a_handler_a_known_followed_close_waits_instead_of_duplicating
     subject = close_relay(followed_cards, [close_row(2).merge("opening_notification_id" => "5")], nil)
-    subject.deliver_pending
-    assert_equal ["trading-lab-lead-close-2"], delivered
+
+    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_empty delivered
+    assert_empty @lab.acks
   end
   def test_the_close_of_an_opening_nobody_copied_replaces_its_card
     cards = Bot::PositionCards.new
@@ -496,7 +498,7 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [9, nil], @hub.edits, "the known card is changed; a close without one is sent anew"
   end
 
-  def test_a_hub_that_does_not_know_an_edit_sends_the_close_as_a_new_message
+  def test_a_hub_that_refuses_an_edit_does_not_send_a_duplicate
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 42, ref: "5", message_id: 9)
     @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5")])
@@ -505,9 +507,10 @@ class PrismOpeningRelayTest < Minitest::Test
     hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown edit_message_id" if hub.edits.last }
     subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: hub, logger: StringIO.new, cards: cards, clock: -> { 0 })
 
-    assert_equal 1, subject.deliver_pending
-    assert_equal [9, nil], hub.edits
-    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
+    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_equal [9], hub.edits
+    assert_empty @lab.acks
+    assert_equal "closing", cards.find(chat_id: 42, ref: "5")[:state]
   end
   def test_a_replaced_card_ends_done_and_a_yes_pressed_after_it_changes_nothing
     cards = Bot::PositionCards.new
@@ -537,7 +540,7 @@ class PrismOpeningRelayTest < Minitest::Test
       cards = Bot::PositionCards.new
       cards.remember(chat_id: 42, ref: "5", message_id: 9)
       subject = close_relay(cards, [close_row(2).merge("opening_notification_id" => "5")], ->(_chat, _ref) { true })
-      press = Thread.new { cards.advance(42, "5", from: "offered", to: "following") }
+      press = Thread.new { cards.with_card_lock(42, "5") { cards.advance(42, "5", from: "offered", to: "following") } }
       relay = Thread.new { subject.deliver_pending }
       [press, relay].each(&:join)
       followed = !press.value.nil?
