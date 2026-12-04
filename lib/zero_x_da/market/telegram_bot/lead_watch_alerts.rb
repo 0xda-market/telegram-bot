@@ -64,6 +64,8 @@ module ZeroXDA::Market::TelegramBot
         why_same_direction: "в цьому контракті й напрямку вже є ставки до ліміту",
         why_too_small: "бюджет замалий для ставки",
         why_price_ran_past_entry: "ціна вже пішла за входом",
+        why_leverage_too_high: "плече трейдера %<leverage>s× вище за %<max>s×: його ліквідує дрібний рух, а сигнал приходить із запізненням",
+        why_thin_record: "про трейдера виміряно %<measured>s угод із потрібних %<min>s: замало, щоб довіряти його влучанню",
         budget_current: "💼 Ваш бюджет: %<budget>s USDT. Змінити: /budget 300",
         budget_none: "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300",
         budget_heading: "📌 Trading Lab · Бюджет",
@@ -169,6 +171,8 @@ module ZeroXDA::Market::TelegramBot
         why_same_direction: "this contract and direction already holds stakes up to the limit",
         why_too_small: "the budget is too small for a stake",
         why_price_ran_past_entry: "the price has already run past the entry",
+        why_leverage_too_high: "the trader's leverage %<leverage>s× is above %<max>s×: a small move liquidates it and the signal arrives late",
+        why_thin_record: "only %<measured>s of the %<min>s trades needed have been measured for this trader: too few to trust the hit rate",
         budget_current: "💼 Your budget: %<budget>s USDT. Change it: /budget 300",
         budget_none: "No budget set. Send the amount in USDT you are ready to risk: /budget 300",
         budget_heading: "📌 Trading Lab · Budget",
@@ -1202,6 +1206,12 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Not every phrase names the trader; formatting one that does not would warn.
+    # The reasons a plan is blocked name their own numbers (the lab's limits), so the text never repeats them.
+    def blocked_why(locale, plan)
+      format(text(locale, :"why_#{plan['reason']}"), leverage: plain(plan["leverage"]), max: plan["max_leverage"],
+                                                      measured: plan["trades_measured"], min: plan["min_trades"])
+    end
+
     def labelled(template, label)
       template.include?("%<label>s") ? format(template, label: label) : template
     end
@@ -1491,7 +1501,7 @@ module ZeroXDA::Market::TelegramBot
       when "late"
         [format(text(locale, :plan_late), drift: percent(plan.fetch("drift")))]
       when "blocked"
-        [format(text(locale, :plan_blocked), why: text(locale, :"why_#{plan["reason"]}"))]
+        [format(text(locale, :plan_blocked), why: blocked_why(locale, plan))]
       when "no_budget" then [text(locale, :plan_no_budget)]
       when "no_price" then [text(locale, :plan_no_price)]
       else []

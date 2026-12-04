@@ -1169,6 +1169,10 @@ class LeadWatchAlertsTest < Minitest::Test
     blocked = focus_with({ "verdict" => "blocked", "reason" => "total_exposure" })
     assert_includes blocked, "усі відкриті ставки вже займають ліміт вашого бюджету"
     refute_includes blocked, "Маржа"
+    assert_includes focus_with({ "verdict" => "blocked", "reason" => "leverage_too_high", "leverage" => "100.0", "max_leverage" => 20 }),
+                    "Ставку не раджу: плече трейдера 100× вище за 20×"
+    assert_includes focus_with({ "verdict" => "blocked", "reason" => "thin_record", "trades_measured" => 7, "min_trades" => 20 }),
+                    "про трейдера виміряно 7 угод із потрібних 20"
     assert_includes focus_with({ "verdict" => "no_budget" }), "/budget 300"
     assert_includes focus_with({ "verdict" => "no_price" }), "Свіжої ціни поки немає"
     refute_includes focus_with(nil), "🧭"

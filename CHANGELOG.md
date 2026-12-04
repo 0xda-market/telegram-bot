@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A plan Trading Lab refuses because the trader's leverage is above 20× or fewer than 20 of his trades are measured
+  now says so on the card, with the lab's own numbers, instead of failing to draw it.
+
 ### Fixed
 
 - `/watch_list` did not answer: reading a suggested trader's activity built an invalid request path, and the
