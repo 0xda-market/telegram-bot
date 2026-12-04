@@ -64,6 +64,10 @@ class LeadWatchAlertsTest < Minitest::Test
         "follower" => { "hit_rate_lower_bound" => bound, "average_return" => average } }
     end
 
+    def add_position_watch(owner:, unique_code:, position:)
+      calls << [:add, owner, unique_code, position]
+    end
+
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
 
     def watch_subscribe(owner:, unique_code:, label:)
@@ -1245,7 +1249,8 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   def card_status(**overrides)
-    { "instrument" => "ETH-USDT-SWAP", "side" => "long", "open_price" => "100.0", "mark_price" => "102.0", "status" => "open",
+    { "unique_code" => CODE, "sub_position_id" => "123", "instrument" => "ETH-USDT-SWAP",
+      "side" => "long", "open_price" => "100.0", "mark_price" => "102.0", "status" => "open",
       "last_seen_at" => "2026-12-03T12:31:05.000Z", "close_price" => nil, "plan" => CARD_PLAN }.merge(overrides.transform_keys(&:to_s))
   end
 
@@ -1259,12 +1264,9 @@ class LeadWatchAlertsTest < Minitest::Test
   def test_watching_one_position_pins_and_refreshes_only_until_unsubscribe
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
-    status = card_status(unique_code: CODE, sub_position_id: "123", leverage: "100", plan: nil)
+    status = card_status(leverage: "100", plan: nil)
     reads = 0
     lab = card_lab(-> { reads += 1; status })
-    lab.define_singleton_method(:add_position_watch) do |owner:, unique_code:, position:|
-      calls << [:add, owner, unique_code, position]
-    end
     lab.define_singleton_method(:remove_position_watch) do |owner:, unique_code:, position:|
       calls << [:remove, owner, unique_code, position]
     end
@@ -1289,7 +1291,7 @@ class LeadWatchAlertsTest < Minitest::Test
   def test_watching_reports_the_position_error_from_trading_lab
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
-    status = card_status(unique_code: CODE, sub_position_id: "123")
+    status = card_status
     lab = card_lab(-> { status })
     service, telegram = card_service(lab, cards)
 
