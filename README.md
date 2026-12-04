@@ -116,9 +116,8 @@ content is not edited. When Telegram gives no answer to a send, no other card is
 sent automatically and `/budget` asks for `/bank`.
 
 The **Subscriptions** button opens a second, optional, unpinned message, with
-current subscriptions above recommendations. Pressing it again edits the same
-auxiliary panel. `/watch_list` opens the subscriptions directly at the bottom of
-the chat and replaces the previous list. `/watch` opens the main panel. When an
+current subscriptions above recommendations. Like `/watch_list`, each press
+shows the list at the bottom of the chat and replaces the previous list. `/watch` opens the main panel. When an
 explicit command reuses the main panel, a short reply points to it.
 
 The main panel has its own identity. The position feed remains separate: a card
