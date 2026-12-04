@@ -23,7 +23,8 @@ losses and drawdown, open copies with their unrealized result and the result per
 drawdown and the number of trades (`GET /v1/screen/leaders?limit=10`). The bank is virtual money following the
 screener's choice live; the message says so, and that it is no advice. A part Trading Lab cannot give is said to
 be unavailable while the other is still shown. `/bank` sends and pins a fresh card even if the previous
-card is still editable by the bot after the user clears their history. While the owner still has
+card is still editable by the bot after the user clears their history, and removes the previous card only once the
+new one is pinned. The shared Prism Bot engine (`prism-bot-core`) decides these steps. While the owner still has
 access, the bot checks it every minute and edits the same message when the displayed data changes. If the
 message disappears, the chat is deleted or the user blocks the bot, automatic edits stop after Telegram
 reports the failure. Running `/bank` in an accessible chat creates a fresh card.

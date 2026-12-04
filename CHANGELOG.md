@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The paper bank panel follows the shared Prism Bot engine (`aiaiaiai-prism-bot-core`, built from
+  `aiaiaiai-org/prism-bot` with Rust and libclang in the image) instead of rules written in this bot. `/bank` removes
+  the previous card only after the new one is pinned, retries a failed pin on the same card, never sends a second
+  card after a send whose result is unknown, and `/budget`, `/watch` and background refresh no longer edit a card
+  whose content did not change. Stored cards keep their message IDs.
 - `/watch` shows the same screen as `/watch_list` (one list with the buttons inside) and is no longer in the command
   menu. Each trader's block also gives the share of his newest closed positions that ended in profit; a trader just
   unfollowed is offered with a Follow again button.

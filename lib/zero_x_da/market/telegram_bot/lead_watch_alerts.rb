@@ -8,6 +8,8 @@ require "logger"
 require "pstore"
 require "time"
 
+require "prism_bot_core"
+
 require_relative "namespace"
 require_relative "prism_hub_client"
 require_relative "position_offer"
@@ -114,6 +116,7 @@ module ZeroXDA::Market::TelegramBot
         bank_trader: "• %<code>s: %<pnl>s USDT за %<trades>s",
         bank_empty: "Угод ще не було: банк чекає на нові відкриття відібраних трейдерів.",
         bank_missing: "Паперовий банк ще не запущено.",
+        bank_needs_reset: "Не вдалося перевірити, чи дійшла панель банку. Надішліть /bank, щоб отримати нову.",
         screen_title: "🔎 Відбір скринера %<date>s: пройшли %<passed>s з %<candidates>s",
         screen_row: "%<rank>s. %<name>s — підписник %<return>s, просадка %<drawdown>s, %<trades>s",
         screen_row_split: "%<rank>s. %<name>s — раніше %<return>s, просадка %<drawdown>s, %<trades>s · далі %<later>s, %<later_trades>s",
@@ -221,6 +224,7 @@ module ZeroXDA::Market::TelegramBot
         bank_trader: "• %<code>s: %<pnl>s USDT over %<trades>s",
         bank_empty: "No trades yet: the bank waits for new openings of the chosen traders.",
         bank_missing: "The paper bank has not started yet.",
+        bank_needs_reset: "The bot could not confirm the bank panel was delivered. Send /bank for a new one.",
         screen_title: "🔎 Screener's choice of %<date>s: %<passed>s of %<candidates>s passed",
         screen_row: "%<rank>s. %<name>s — follower %<return>s, drawdown %<drawdown>s, %<trades>s",
         screen_row_split: "%<rank>s. %<name>s — earlier %<return>s, drawdown %<drawdown>s, %<trades>s · later %<later>s, %<later_trades>s",
@@ -755,6 +759,7 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
+    # Background updates edit the stored panel through the shared engine; they never send a new one.
     def refresh_bank_messages
       chat_ids = if @list_state_dir
                    Dir.glob("bank-*.pstore", base: @list_state_dir).filter_map do |filename|
@@ -768,34 +773,25 @@ module ZeroXDA::Market::TelegramBot
       brokers = nil
       reports = {}
       chat_ids.each do |chat_id|
-        with_bank_message(chat_id) do |binding|
-          next binding unless binding && binding[:message_id]
+        with_bank_lock(chat_id) do
+          binding = read_bank_binding(chat_id)
+          slot = bank_slot(binding)
+          next unless slot.current || slot.candidate || slot.retired
 
           brokers ||= @market.active_users.select { |user| broker?(user) }.to_h { |user| [user.fetch("id"), user] }
           broker = brokers[binding[:owner]]
-          next binding unless broker
+          next unless broker
 
           attributes = broker.fetch("attributes")
-          next binding unless attributes["telegram_chat_id"].to_s == chat_id.to_s &&
-                              attributes["telegram_user_id"].to_s == chat_id.to_s
+          next unless attributes["telegram_chat_id"].to_s == chat_id.to_s &&
+                      attributes["telegram_user_id"].to_s == chat_id.to_s
 
           locale = binding.fetch(:locale)
           report = reports[locale] ||= bank_report(locale)
           body = bank_text(locale, binding.fetch(:owner), report: report, refresh: true)
-          next binding unless body
+          next unless body
 
-          digest = Digest::SHA256.hexdigest(body)
-          next binding if digest == binding[:digest]
-
-          if @messages.edit(chat_id: chat_id, message_id: binding.fetch(:message_id), text: body, reply_markup: bank_keyboard(locale))
-            binding.merge(digest: digest)
-          else
-            binding.merge(message_id: nil)
-          end
-        rescue TelegramAPI::Error => error
-          raise unless error.chat_unavailable?
-
-          binding.merge(message_id: nil)
+          drive_bank_slot(chat_id, binding, PrismBotCore::Request.refresh(Digest::SHA256.hexdigest(body)), body, bank_keyboard(locale))
         end
       rescue TelegramAPI::Error => error
         warn "Paper bank message edit failed (#{error.class})"
@@ -879,8 +875,10 @@ module ZeroXDA::Market::TelegramBot
     private
 
     def open_budget_subscriptions(callback, user_id, owner, chat_id, locale)
-      current = with_bank_message(chat_id) { |binding| binding }
-      unless current && current[:owner] == user_id && current[:message_id] == callback.dig("message", "message_id")
+      current = with_bank_lock(chat_id) { read_bank_binding(chat_id) }
+      slot = bank_slot(current)
+      pressed = callback.dig("message", "message_id")
+      unless current && current[:owner] == user_id && pressed && [slot.current, slot.candidate].include?(pressed)
         return answer(callback, text(locale, :list_replaced))
       end
 
@@ -892,33 +890,110 @@ module ZeroXDA::Market::TelegramBot
       answer(callback, nil)
     end
 
+    # The shared Prism Bot engine decides every send, edit, pin and removal of the main panel; this
+    # class only renders it, performs those actions and stores the slot. `replace` is the explicit
+    # reset: a visible new card that is pinned before the previous one is removed. Returns the ID of
+    # an earlier panel that was shown again, so the caller can point to it.
     def show_bank_panel(chat_id, user_id, locale, replace: false)
-      reopened_id = nil
-      with_bank_message(chat_id) do |binding|
+      with_bank_lock(chat_id) do
+        stored = read_bank_binding(chat_id)
+        stored = nil unless stored && stored[:owner] == user_id
+        before = bank_slot(stored).current
         body = bank_text(locale, user_id)
-        previous_id = binding[:message_id] if binding && binding[:owner] == user_id
-        # A user can clear their history while Telegram still allows the bot to edit the old message.
-        message_id = show_list_message(chat_id, replace ? nil : previous_id, body, bank_keyboard(locale))
-        reopened_id = message_id if previous_id == message_id
-        # Save the message ID even when pinning fails so the next open can retry.
-        pinned = (previous_id == message_id && binding[:pinned] == true) || pin_bank_message(chat_id, message_id)
-        retire_bank_message(chat_id, previous_id) if replace && previous_id
-        { owner: user_id, locale: locale, message_id: message_id,
-          digest: Digest::SHA256.hexdigest(body), pinned: pinned }
+        fingerprint = Digest::SHA256.hexdigest(body)
+        request = replace ? PrismBotCore::Request.reset(fingerprint) : PrismBotCore::Request.open(fingerprint)
+        step = drive_bank_slot(chat_id, stored || { owner: user_id }, request, body, bank_keyboard(locale), locale: locale)
+        if step.action.type == :needs_reset
+          @telegram.send_message(chat_id: chat_id, text: text(locale, :bank_needs_reset))
+          next nil
+        end
+
+        current = step.slot.current
+        current if !replace && current && current == before
       end
-      reopened_id
     end
 
-    def retire_bank_message(chat_id, message_id)
-      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
-    rescue TelegramAPI::Error => error
-      return if error.message.include?("message to delete not found")
+    # Runs one request until the engine is done, storing the slot after every step.
+    def drive_bank_slot(chat_id, binding, request, body, markup, locale: binding.fetch(:locale))
+      base = { owner: binding.fetch(:owner), locale: locale }
+      step = PrismBotCore.start(bank_slot(binding), request)
+      until step.action.final?
+        write_bank_binding(chat_id, base.merge(slot: step.slot.to_h))
+        step = PrismBotCore.advance(step, perform_bank_action(chat_id, step.action, body, markup))
+      end
+      write_bank_binding(chat_id, base.merge(slot: step.slot.to_h))
+      step
+    end
 
-      # Telegram can refuse deletion of older messages while still allowing their pin to be removed.
+    # Performs one engine action and reports what Telegram answered. The engine, not this method,
+    # decides what follows a failure.
+    def perform_bank_action(chat_id, action, body, markup)
+      case action.type
+      when :send
+        sent = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
+        bank_outcome(:sent, sent.fetch("message_id"))
+      when :edit
+        @telegram.edit_message_text(chat_id: chat_id, message_id: action.message_id, text: body, reply_markup: markup)
+        bank_outcome(:edited)
+      when :pin
+        pinned = @telegram.pin_chat_message(chat_id: chat_id, message_id: action.message_id) == true
+        bank_outcome(pinned ? :pinned : :pin_failed)
+      when :remove
+        remove_bank_message(chat_id, action.message_id)
+      else
+        raise ArgumentError, "unexpected bank panel action #{action.type}"
+      end
+    rescue TelegramAPI::Error => error
+      bank_failure(action.type, error)
+    end
+
+    def bank_failure(action, error)
+      case action
+      when :send
+        warn "Trading Lab main panel send failed (#{error.class})"
+        # No answer from Telegram: the card may exist, so the engine must not send another blindly.
+        bank_outcome(error.status ? :send_failed : :send_unknown)
+      when :edit
+        return bank_outcome(:edit_missing) if error.message.include?("message to edit not found") || error.chat_unavailable?
+
+        warn "Paper bank message edit failed (#{error.class})"
+        bank_outcome(:edit_failed)
+      when :pin
+        return bank_outcome(:pin_missing) if error.message.include?("message to pin not found")
+
+        warn "Trading Lab main panel pin failed (#{error.class})"
+        bank_outcome(:pin_failed)
+      end
+    end
+
+    # Telegram can refuse deletion of older messages while still allowing their pin to be removed.
+    def remove_bank_message(chat_id, message_id)
+      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
+      bank_outcome(:removed)
+    rescue TelegramAPI::Error => error
+      return bank_outcome(:removed) if error.message.include?("message to delete not found")
+
       begin
         @telegram.unpin_chat_message(chat_id: chat_id, message_id: message_id)
+        bank_outcome(:removed)
       rescue TelegramAPI::Error => unpin_error
         warn "Trading Lab previous panel cleanup failed (#{unpin_error.class})"
+        bank_outcome(:remove_failed)
+      end
+    end
+
+    def bank_outcome(type, message_id = nil) = PrismBotCore::Outcome.new(type: type, message_id: message_id)
+
+    # The stored slot; a binding written before the shared engine held one message ID and a pin flag.
+    def bank_slot(binding)
+      return PrismBotCore::Slot.new unless binding
+      return PrismBotCore::Slot.new(**binding[:slot]) if binding[:slot]
+      return PrismBotCore::Slot.new unless binding[:message_id]
+
+      if binding[:pinned]
+        PrismBotCore::Slot.new(current: binding[:message_id], fingerprint: binding[:digest])
+      else
+        PrismBotCore::Slot.new(candidate: binding[:message_id], fingerprint: binding[:digest])
       end
     end
 
@@ -947,23 +1022,26 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def with_bank_message(chat_id)
-      @list_locks[chat_id.hash % @list_locks.length].synchronize do
-        if @list_state_dir
-          store = PStore.new(File.join(@list_state_dir, "bank-#{Integer(chat_id)}.pstore"))
-          store.transaction { store[:binding] = yield store[:binding] }
-        else
-          @bank_messages[chat_id] = yield @bank_messages[chat_id]
-        end
-      end
+    # One chat's bank panel is changed by one flow at a time.
+    def with_bank_lock(chat_id, &block)
+      @list_locks[chat_id.hash % @list_locks.length].synchronize(&block)
     end
 
-    def pin_bank_message(chat_id, message_id)
-      @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id) == true
-    rescue TelegramAPI::Error => error
-      warn "Trading Lab main panel pin failed (#{error.class})"
-      false
+    def read_bank_binding(chat_id)
+      return @bank_messages[chat_id] unless @list_state_dir
+
+      store = bank_store(chat_id)
+      store.transaction(true) { store[:binding] }
     end
+
+    def write_bank_binding(chat_id, binding)
+      return @bank_messages[chat_id] = binding unless @list_state_dir
+
+      store = bank_store(chat_id)
+      store.transaction { store[:binding] = binding }
+    end
+
+    def bank_store(chat_id) = PStore.new(File.join(@list_state_dir, "bank-#{Integer(chat_id)}.pstore"))
 
     def bank_keyboard(locale)
       keyboard([[{ text: text(locale, :budget_subscriptions), callback_data: "wl" }]])

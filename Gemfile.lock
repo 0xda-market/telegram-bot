@@ -1,3 +1,12 @@
+GIT
+  remote: https://github.com/aiaiaiai-org/prism-bot
+  revision: 67e98e137b43502e8f6b88be29142f59f8f9e873
+  ref: 67e98e137b43502e8f6b88be29142f59f8f9e873
+  glob: gems/prism-bot-core/*.gemspec
+  specs:
+    aiaiaiai-prism-bot-core (0.1.0)
+      rb_sys (~> 0.9.130)
+
 GEM
   remote: https://rubygems.org/
   specs:
@@ -7,12 +16,16 @@ GEM
       nio4r (~> 2.0)
     rack (3.2.6)
     rake (13.4.2)
+    rake-compiler-dock (1.12.0)
+    rb_sys (0.9.130)
+      rake-compiler-dock (= 1.12.0)
 
 PLATFORMS
   ruby
   x86_64-linux
 
 DEPENDENCIES
+  aiaiaiai-prism-bot-core!
   minitest (~> 5.25)
   puma (~> 7.2)
   rack (~> 3.2)

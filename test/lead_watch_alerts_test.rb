@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "digest"
 require "tmpdir"
+require "pstore"
 require "zero_x_da/market/telegram_bot/bot_lead_watch"
 
 class LeadWatchAlertsTest < Minitest::Test
@@ -414,7 +415,8 @@ class LeadWatchAlertsTest < Minitest::Test
     refute_includes telegram.sent.last[:text], "вільна:"
     lab.active_positions[owner(1)] = [{ "instrument" => "ETH-USDT-SWAP", "side" => "long", "margin" => "75" }]
     service.show_bank(bank_message)
-    refute_includes telegram.edits.last[:text], "вільна:"
+    assert_empty telegram.edits, "a malformed exposure renders the same unavailable panel"
+    refute_includes telegram.sent.last[:text], "вільна:"
   end
 
   def test_subscriptions_button_opens_only_one_auxiliary_message_under_the_current_budget
@@ -442,18 +444,25 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   def test_bank_reuses_its_message_and_recreates_it_only_when_missing
-    service, telegram = alerts(FakeLab.new, [user(1, chat: "1")])
+    lab = FakeLab.new
+    service, telegram = alerts(lab, [user(1, chat: "1")])
     service.show_bank(bank_message)
+    service.show_bank(bank_message)
+    assert_empty telegram.edits, "unchanged content is not edited again"
+    lab.bank = lab.paper_bank.merge("equity" => "1015")
     service.show_bank(bank_message)
     assert_equal [55], telegram.edits.map { |item| item[:message_id] }
-    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests")
-    assert_raises(Bot::TelegramAPI::Error) { service.show_bank(bank_message) }
-    assert_equal 1, telegram.sent.size
 
-    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found")
+    lab.bank = lab.paper_bank.merge("equity" => "1020")
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests", status: 429)
+    assert_output(nil, /Paper bank message edit failed/) { service.show_bank(bank_message) }
+    assert_equal 1, telegram.sent.size, "an ambiguous failure never creates a second panel"
+
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Bad Request: message to edit not found", status: 400)
     service.show_bank(bank_message)
     assert_equal 2, telegram.sent.size
     telegram.edit_failure = nil
+    lab.bank = lab.paper_bank.merge("equity" => "1025")
     service.show_bank(bank_message)
     assert_equal 56, telegram.edits.last[:message_id]
     assert_equal [55, 56], telegram.pins.map(&:last)
@@ -470,13 +479,13 @@ class LeadWatchAlertsTest < Minitest::Test
       telegram.pin_failure = nil
       restarted, = alerts(lab, users, telegram, list_state_dir: dir)
       restarted.refresh_bank_messages
-      assert_equal [55], telegram.pins.map(&:last)
+      assert_equal [55, 55], telegram.pins.map(&:last), "the next request pins the same candidate"
 
       restarted.show_bank(bank_message)
       restarted.show_bank(bank_message)
       assert_equal 1, telegram.sent.size
       assert_equal [55, 55], telegram.pins.map(&:last)
-      assert_equal [55, 55], telegram.edits.map { |item| item[:message_id] }
+      assert_empty telegram.edits
     end
   end
 
@@ -538,7 +547,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.sent[1][:text], "Kelcrypto (mine)"
     assert_equal 55, telegram.sent[2][:reply_to]
     assert_equal [10, 11, 57, 12], telegram.deleted.map { |item| item[:message_id] }
-    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_empty telegram.edits, "/watch points to the unchanged panel instead of editing it"
   end
 
   def test_bank_command_replaces_a_stored_card_even_when_telegram_can_still_edit_it
@@ -572,6 +581,72 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_bank(bank_message, replace: true)
 
     assert_equal [[:pin, 1, 55], [:pin, 1, 56], [:unpin, 1, 55]], telegram.pins
+  end
+
+  def test_bank_keeps_a_card_stored_before_the_shared_engine
+    lab = FakeLab.new
+    users = [user(1, chat: "1")]
+    [[true, [], [55]], [false, [[:pin, 1, 55]], [55]]].each do |pinned, pins, edits|
+      Dir.mktmpdir do |dir|
+        store = PStore.new(File.join(dir, "bank-1.pstore"))
+        store.transaction do
+          store[:binding] = { owner: "user-1", locale: "uk", message_id: 55, digest: "old", pinned: pinned }
+        end
+        service, telegram = alerts(lab, users, list_state_dir: dir)
+        service.refresh_bank_messages
+
+        assert_empty telegram.sent
+        assert_equal pins, telegram.pins, "an unpinned card is pinned, not replaced"
+        assert_equal edits, telegram.edits.map { |item| item[:message_id] }
+      end
+    end
+  end
+
+  def test_an_unknown_send_result_never_sends_a_second_card_until_bank
+    users = [user(1)]
+    service, telegram = alerts(FakeLab.new, users)
+    bot = Bot::Bot.new(market_api: FakeMarket.new(users), telegram_api: telegram, lead_watch: service)
+    telegram.failure = Bot::TelegramAPI::Error.new("Telegram API request failed: Net::ReadTimeout")
+    assert_output(nil, /main panel send failed/) { service.show_bank(bank_message) }
+
+    telegram.failure = nil
+    bot.handle("message" => bank_message.merge("text" => "/watch"))
+    assert_equal ["Не вдалося перевірити, чи дійшла панель банку. Надішліть /bank, щоб отримати нову."],
+                 telegram.sent.map { |item| item[:text] }
+
+    bot.handle("message" => bank_message.merge("text" => "/bank"))
+    assert_includes telegram.sent.last[:text], "Паперовий банк Trading Lab"
+    assert_equal [[:pin, 1, 56]], telegram.pins
+  end
+
+  def test_bank_removes_the_previous_card_only_after_the_new_one_is_pinned
+    service, telegram = alerts(FakeLab.new, [user(1)])
+    service.show_bank(bank_message)
+    telegram.pin_failure = Bot::TelegramAPI::Error.new("Too Many Requests", status: 429)
+    assert_output(nil, /main panel pin failed/) { service.show_bank(bank_message, replace: true) }
+    assert_empty telegram.deleted, "the previous card stays until the new one is pinned"
+
+    telegram.pin_failure = nil
+    service.show_bank(bank_message, replace: true)
+    assert_equal 2, telegram.sent.size, "the same candidate is pinned again"
+    assert_equal [55, 56, 56], telegram.pins.map(&:last)
+    assert_equal [55], telegram.deleted.map { |item| item[:message_id] }
+  end
+
+  def test_bank_replaces_a_candidate_that_is_gone
+    service, telegram = alerts(FakeLab.new, [user(1)])
+    service.show_bank(bank_message)
+    telegram.pin_failure = Bot::TelegramAPI::Error.new("Too Many Requests", status: 429)
+    assert_output(nil, /main panel pin failed/) { service.show_bank(bank_message, replace: true) }
+
+    telegram.pin_failure = Bot::TelegramAPI::Error.new("Bad Request: message to pin not found", status: 400)
+    service.show_bank(bank_message, replace: true)
+    telegram.pin_failure = nil
+    service.show_bank(bank_message, replace: true)
+
+    assert_equal 3, telegram.sent.size
+    assert_equal 57, telegram.pins.last.last
+    assert_equal [55], telegram.deleted.map { |item| item[:message_id] }
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows

@@ -10,6 +10,9 @@ require "uri"
 module ZeroXDA::Market::TelegramBot
   class TelegramAPI
     class Error < StandardError
+      # The HTTP status Telegram answered with; nil when no answer arrived, so the outcome is unknown.
+      attr_reader :status
+
       def initialize(message = nil, status: nil)
         @status = status
         super(message)
