@@ -14,6 +14,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 follow a trader",
           watch_list: "📋 my subscriptions",
           bank: "💼 paper bank",
+          budget: "💵 paper budget",
           start: "🔐 authorization",
           buy: "🛍️ buy",
           status: "👤 account status",
@@ -30,6 +31,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 стежити за трейдером",
           watch_list: "📋 мої підписки",
           bank: "💼 паперовий банк",
+          budget: "💵 паперовий бюджет",
           start: "🔐 авторизація",
           buy: "🛍️ купити",
           status: "👤 власний статус",
@@ -46,6 +48,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 следить за трейдером",
           watch_list: "📋 мои подписки",
           bank: "💼 бумажный банк",
+          budget: "💵 бумажный бюджет",
           start: "🔐 авторизация",
           buy: "🛍️ купить",
           status: "👤 статус аккаунта",
@@ -62,6 +65,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 suivre un trader",
           watch_list: "📋 mes abonnements",
           bank: "💼 banque fictive",
+          budget: "💵 budget fictif",
           start: "🔐 autorisation",
           buy: "🛍️ acheter",
           status: "👤 état du compte",
@@ -78,6 +82,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 seguir a un trader",
           watch_list: "📋 mis suscripciones",
           bank: "💼 banco simulado",
+          budget: "💵 presupuesto simulado",
           start: "🔐 autorización",
           buy: "🛍️ comprar",
           status: "👤 estado de la cuenta",
@@ -94,6 +99,7 @@ module ZeroXDA::Market::TelegramBot
           watch: "👀 Trader folgen",
           watch_list: "📋 meine Abos",
           bank: "💼 Papier-Bank",
+          budget: "💵 Papier-Budget",
           start: "🔐 Autorisierung",
           buy: "🛍️ kaufen",
           status: "👤 Kontostatus",
@@ -110,7 +116,7 @@ module ZeroXDA::Market::TelegramBot
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
       # /watch still works, as the same screen as /watch_list, but is not advertised twice.
-      WATCH_COMMANDS = %i[watch_list bank].freeze
+      WATCH_COMMANDS = %i[watch_list bank budget].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze
@@ -130,7 +136,7 @@ module ZeroXDA::Market::TelegramBot
         commands_for([:buy] + (watch ? WATCH_COMMANDS : []) + ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS, locale: locale)
       end
 
-      # Brokers follow lead traders, so with Trader Watch configured their menu adds its two commands.
+      # Brokers follow lead traders, so with Trader Watch configured their menu adds its commands.
       def broker(locale: Locale::DEFAULT, watch: true)
         commands_for(CLIENT_COMMANDS + (watch ? WATCH_COMMANDS : []), locale: locale)
       end

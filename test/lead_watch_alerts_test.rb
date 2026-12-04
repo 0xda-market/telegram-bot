@@ -419,7 +419,7 @@ class LeadWatchAlertsTest < Minitest::Test
     refute_includes telegram.sent.last[:text], "вільна:"
   end
 
-  def test_subscriptions_button_opens_only_one_auxiliary_message_under_the_current_budget
+  def test_subscriptions_button_keeps_one_auxiliary_message_at_the_bottom
     lab = FakeLab.new
     lab.define_singleton_method(:leaders) do |options:|
       { "traders" => [{ "unique_code" => "1111111111111111", "nickname" => "Candidate" }] }
@@ -437,9 +437,10 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 1, telegram.sent.size
 
     2.times { bot.handle("callback_query" => callback("wl")) }
-    assert_equal 2, telegram.sent.size
+    assert_equal 3, telegram.sent.size, "each press shows the list at the bottom of the chat"
     assert_equal [55], telegram.pins.map(&:last)
-    assert_equal [56], telegram.edits.map { |edit| edit[:message_id] }
+    assert_empty telegram.edits, "an earlier list far up the chat is not edited"
+    assert_equal [56], telegram.deleted.map { |item| item[:message_id] }, "the previous list is replaced"
     assert_operator telegram.sent.last[:text].index("Kelcrypto (mine)"), :<, telegram.sent.last[:text].index("Candidate")
   end
 

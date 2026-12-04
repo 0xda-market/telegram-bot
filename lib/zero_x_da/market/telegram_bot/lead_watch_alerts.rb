@@ -882,11 +882,9 @@ module ZeroXDA::Market::TelegramBot
         return answer(callback, text(locale, :list_replaced))
       end
 
-      with_watch_panel(owner, chat_id) do |panel|
-        body, markup = list_view(locale, subscriptions(owner))
-        message_id = show_list_message(chat_id, panel&.fetch(:message_id), body, markup)
-        { message_id: message_id, list: true }
-      end
+      # A press asks to see the list, so it goes to the bottom of the chat like /watch_list. Editing an
+      # earlier list in place would change a message far up, or one hidden by a cleared history.
+      replace_watch_panel(owner, chat_id, list: true) { list_view(locale, subscriptions(owner)) }
       answer(callback, nil)
     end
 
