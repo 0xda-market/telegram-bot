@@ -1256,6 +1256,41 @@ class LeadWatchAlertsTest < Minitest::Test
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
   end
 
+  def test_watching_one_position_pins_and_refreshes_only_until_unsubscribe
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status
+    reads = 0
+    lab = card_lab(-> { reads += 1; status })
+    service, telegram = card_service(lab, cards)
+    service.take_offer(callback("o:watch:42"), "watch", "42")
+    assert_empty lab.calls
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_equal "o:unwatch:42", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+    status["mark_price"] = "104"
+    service.refresh_cards
+    assert_includes telegram.edits.last.fetch(:text), "104"
+    service.take_offer(callback("o:unwatch:42"), "unwatch", "42")
+    assert_equal [:unpin, 1, 55], telegram.pins.last
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+    before = [reads, telegram.edits.size]
+    service.refresh_cards
+    assert service.close_living_card(1, "42")
+    assert_equal before, [reads, telegram.edits.size]
+  end
+
+  def test_hiding_an_opening_suppresses_repeated_delivery_and_close
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    service, telegram = card_service(card_lab(-> { flunk "hidden opening was polled" }), cards)
+    2.times { service.take_offer(callback("o:hide:42"), "hide", "42") }
+    assert_equal [{ chat_id: 1, message_id: 55 }], telegram.deleted
+    assert_equal "done", cards.remember(chat_id: 1, ref: "42", message_id: 99)[:state]
+    assert service.close_living_card(1, "42")
+    service.refresh_cards
+    assert_empty telegram.edits
+  end
+
   def test_accept_and_cancel_change_only_the_card_and_remove_the_separate_prompt
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)

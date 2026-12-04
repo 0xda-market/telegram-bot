@@ -24,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
   # This is the interface's own state, kept by the bot that draws the cards. It survives restarts when a
   # directory is given (one PStore per chat); otherwise it lives in memory.
   class PositionCards
-    STATES = %w[offered following closing closed done unavailable].freeze
+    STATES = %w[offered following stopping closing closed done unavailable].freeze
     CARD_LOCK_COUNT = 64
 
     def initialize(state_dir: nil)

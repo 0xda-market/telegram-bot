@@ -152,7 +152,9 @@ module ZeroXDA::Market::TelegramBot
       @cards.with_card_lock(chat_id, ref) do
         card = @cards.find(chat_id: chat_id, ref: ref)
         unless card
-          message = @telegram.send_message(chat_id: chat_id, text: text)
+          buttons = { inline_keyboard: [[{ text: "Підписатися", callback_data: "o:watch:#{ref}" },
+                                          { text: "Сховати", callback_data: "o:hide:#{ref}" }]] }
+          message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons)
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
         end
 

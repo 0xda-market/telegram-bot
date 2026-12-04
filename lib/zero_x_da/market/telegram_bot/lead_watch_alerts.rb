@@ -282,6 +282,7 @@ module ZeroXDA::Market::TelegramBot
     # version only while the offer is open and only once per person), then the position is followed as
     # when its link is opened. Pressing again only shows the same result.
     def take_offer(callback, offer, ref)
+      return position_action(callback, offer, ref) if %w[watch hide unwatch].include?(offer)
       return cancel_paper_opening(callback, ref) if offer == "paper_cancel"
       return decide_paper_opening(callback, offer, ref) if %w[paper_accept paper_skip].include?(offer)
 
@@ -319,6 +320,64 @@ module ZeroXDA::Market::TelegramBot
         end
         follow_card(chat_id, message_id, owner, locale, ref)
       end
+    end
+
+    def position_action(callback, action, ref)
+      chat = callback.dig("message", "chat")
+      from = callback.fetch("from")
+      return answer(callback, nil) unless @cards && chat && chat["type"] == "private" && chat["id"] == from["id"]
+
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return answer(callback, text(locale, :brokers_only)) unless broker?(user)
+
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      chat_id = chat.fetch("id")
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return answer(callback, nil) unless card && card[:message_id] == callback.dig("message", "message_id")
+        if action == "watch" && card[:state] == "offered"
+          status = @lab.opening_status(owner: owner, id: ref)
+          return answer(callback, text(locale, :offer_unavailable)) unless status
+          return answer(callback, text(locale, :offer_closed)) if status["status"] == "closed"
+
+          card = @cards.advance(chat_id, ref, from: "offered", to: "following", owner: owner, locale: locale,
+                                observing: true, copying: false, pin_pending: true)
+          remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
+          render_following_card(chat_id, ref, card, following_text(locale, status.fetch("instrument"), nil, status))
+        elsif (action == "hide" && card[:state] == "offered") ||
+              (action == "unwatch" && card[:state] == "following" && card[:observing] && card[:owner] == owner)
+          stopping = @cards.advance(chat_id, ref, from: card[:state], to: "stopping", locale: locale)
+          finish_stopping(chat_id, ref, stopping)
+        end
+        answer(callback, nil)
+      end
+    rescue TradingLabAPI::Error, TelegramAPI::Error
+      answer(callback, text(locale, :offer_unavailable))
+    end
+
+    # A stopped card no longer reads market data. Retry only the Telegram cleanup.
+    def finish_stopping(chat_id, ref, card)
+      id = card.fetch(:message_id)
+      remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
+      if card[:observing]
+        unpin_observation(chat_id, id)
+        label = card[:locale] == "uk" ? "Ви відписалися від позиції." : "Position unfollowed."
+        edit_message(chat_id, id, label, nil)
+      else
+        @telegram.delete_message(chat_id: chat_id, message_id: id)
+      end
+      @cards.advance(chat_id, ref, from: "stopping", to: "done")
+    rescue TelegramAPI::Error => error
+      raise unless error.chat_unavailable? || error.message.match?(/message to (delete|edit|unpin) not found/i)
+
+      @cards.advance(chat_id, ref, from: "stopping", to: "done")
+    end
+
+    def unpin_observation(chat_id, id)
+      @telegram.unpin_chat_message(chat_id: chat_id, message_id: id)
+    rescue TelegramAPI::Error => error
+      raise unless error.message.match?(/message (is )?not pinned|no pinned message/i)
     end
 
     def decide_paper_opening(callback, offer, ref)
@@ -520,10 +579,17 @@ module ZeroXDA::Market::TelegramBot
     def refresh_cards
       return unless @cards
 
-      @cards.each_in("following", "closing").each do |chat_id, ref, card|
+      @cards.each_in("following", "closing", "stopping").each do |chat_id, ref, card|
         next if card[:replacing] # The relay owns the close of an unaccepted offer.
 
-        refresh_card(chat_id, ref, card)
+        if card[:state] == "stopping"
+          @cards.with_card_lock(chat_id, ref) do
+            current = @cards.find(chat_id: chat_id, ref: ref)
+            finish_stopping(chat_id, ref, current) if current[:state] == "stopping"
+          end
+        else
+          refresh_card(chat_id, ref, card)
+        end
       rescue TradingLabAPI::Error, TelegramAPI::Error, PrismHubClient::Unavailable => error
         warn "Position card #{ref} not refreshed (#{error.class})"
       end
@@ -1361,7 +1427,7 @@ module ZeroXDA::Market::TelegramBot
       locale = card.fetch(:locale, "uk")
       if status["status"] == "closed"
         closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
-        return close_living_card(chat_id, ref) if card[:state] == "closing" || (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
+        return close_living_card(chat_id, ref) if card[:observing] || card[:state] == "closing" || (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
 
         return
       end
@@ -1374,7 +1440,7 @@ module ZeroXDA::Market::TelegramBot
         body = if current[:decision] == "cancelled"
                  cancelled_paper_text(locale, status)
                else
-                 following_text(locale, status.fetch("instrument"), status["plan"], status)
+                 following_text(locale, status.fetch("instrument"), current[:observing] ? nil : status["plan"], status)
                end
         render_following_card(chat_id, ref, current, body)
       rescue TelegramAPI::Error => error
@@ -1387,10 +1453,13 @@ module ZeroXDA::Market::TelegramBot
       digest = Digest::SHA256.hexdigest(body)
       if digest != card[:digest]
         markup = paper_cancel_markup(card.fetch(:locale, "uk"), ref) if card[:decision] == "accepted"
+        if card[:observing]
+          markup = keyboard([[button(text(card.fetch(:locale), :unsubscribe), "o:unwatch", ref)]])
+        end
         edit_message(chat_id, message_id, body, markup)
         @cards.annotate(chat_id, ref, digest: digest)
       end
-      return unless card[:copying] && card[:pin_pending]
+      return unless card[:pin_pending]
 
       @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id)
       @cards.annotate(chat_id, ref, pin_pending: false)
@@ -1424,7 +1493,7 @@ module ZeroXDA::Market::TelegramBot
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
-        # Someone who only watched has no copy to close.
+        unpin_observation(chat_id, message_id) if card[:observing]
         edit_message(chat_id, message_id, format(text(locale, :card_observed), **words), nil)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
