@@ -339,12 +339,13 @@ module ZeroXDA::Market::TelegramBot
         return answer(callback, nil) unless card && card[:message_id] == callback.dig("message", "message_id")
         if action == "watch" && card[:state] == "offered"
           status = @lab.opening_status(owner: owner, id: ref)
-          return answer(callback, text(locale, :offer_unavailable)) unless status
-          return answer(callback, text(locale, :offer_closed)) if status["status"] == "closed"
+          return answer(callback, text(locale, :position_unavailable)) if status.nil? || status["status"] == "closed"
 
-          focus = @lab.focus_opening(owner: owner, id: ref)
+          unique_code = status.fetch("unique_code")
+          position = status.fetch("sub_position_id")
+          @lab.add_position_watch(owner: owner, unique_code: unique_code, position: position)
           card = @cards.advance(chat_id, ref, from: "offered", to: "following", owner: owner, locale: locale,
-                                unique_code: focus.fetch("unique_code"), position: focus.fetch("sub_position_id"),
+                                unique_code: unique_code, position: position,
                                 observing: true, copying: false, pin_pending: true)
           remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
           render_following_card(chat_id, ref, card, following_text(locale, status.fetch("instrument"), nil, status))
@@ -355,11 +356,13 @@ module ZeroXDA::Market::TelegramBot
         end
         answer(callback, nil)
       end
+    rescue TradingLabAPI::JobError => error
+      answer(callback, text(locale, error.code.to_sym))
     rescue TradingLabAPI::Error, TelegramAPI::Error
       answer(callback, text(locale, :offer_unavailable))
     end
 
-    # A stopped card no longer reads market data. Retry only the Telegram cleanup.
+    # A stopped card no longer reads market data. Retry clearing the subscription and its Telegram card.
     def finish_stopping(chat_id, ref, card)
       id = card.fetch(:message_id)
       remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]

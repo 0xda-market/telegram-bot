@@ -1259,15 +1259,18 @@ class LeadWatchAlertsTest < Minitest::Test
   def test_watching_one_position_pins_and_refreshes_only_until_unsubscribe
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
-    status = card_status
+    status = card_status(unique_code: CODE, sub_position_id: "123", leverage: "100", plan: nil)
     reads = 0
     lab = card_lab(-> { reads += 1; status })
+    lab.define_singleton_method(:add_position_watch) do |owner:, unique_code:, position:|
+      calls << [:add, owner, unique_code, position]
+    end
     lab.define_singleton_method(:remove_position_watch) do |owner:, unique_code:, position:|
       calls << [:remove, owner, unique_code, position]
     end
     service, telegram = card_service(lab, cards)
     service.take_offer(callback("o:watch:42"), "watch", "42")
-    assert_equal [[:focus, owner(1), "42"]], lab.calls
+    assert_equal [[:add, owner(1), CODE, "123"]], lab.calls
     assert_equal [[:pin, 1, 55]], telegram.pins
     assert_equal "o:unwatch:42", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
     status["mark_price"] = "104"
@@ -1281,6 +1284,25 @@ class LeadWatchAlertsTest < Minitest::Test
     service.refresh_cards
     assert service.close_living_card(1, "42")
     assert_equal before, [reads, telegram.edits.size]
+  end
+
+  def test_watching_reports_the_position_error_from_trading_lab
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status(unique_code: CODE, sub_position_id: "123")
+    lab = card_lab(-> { status })
+    service, telegram = card_service(lab, cards)
+
+    { "position_watch_limit" => "Досягнуто ліміту підписок на позиції.",
+      "position_unavailable" => "Ця позиція вже недоступна для підписки." }.each do |code, message|
+      lab.define_singleton_method(:add_position_watch) do |**|
+        raise Bot::TradingLabAPI::JobError.new(409, code)
+      end
+      service.take_offer(callback("o:watch:42"), "watch", "42")
+      assert_equal message, telegram.answers.last
+    end
+    assert_empty telegram.pins
+    assert_equal "offered", cards.find(chat_id: 1, ref: "42")[:state]
   end
 
   def test_hiding_an_opening_suppresses_repeated_delivery_and_close

@@ -135,10 +135,14 @@ module ZeroXDA::Market::TelegramBot
               named_errors: %w[position_unavailable position_watch_limit])
     end
 
-    def remove_position_watch(owner:, unique_code:, position:)
-      raise ArgumentError, "invalid position" unless /\A[0-9]{1,24}\z/.match?(position.to_s)
+    def add_position_watch(owner:, unique_code:, position:)
+      uri = position_watch_endpoint(unique_code, position)
+      perform(uri, watch_request(Net::HTTP::Put, uri, owner), "add position watch",
+              named_errors: %w[position_unavailable position_watch_limit])
+    end
 
-      uri = endpoint("/v1/watch/position-subscriptions/#{watch_code!(unique_code)}/#{position}")
+    def remove_position_watch(owner:, unique_code:, position:)
+      uri = position_watch_endpoint(unique_code, position)
       perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "remove position watch",
               named_errors: %w[position_unavailable])
     rescue JobError => error
@@ -272,6 +276,12 @@ module ZeroXDA::Market::TelegramBot
     end
 
     private
+
+    def position_watch_endpoint(unique_code, position)
+      raise ArgumentError, "invalid position" unless /\A[0-9]{1,24}\z/.match?(position.to_s)
+
+      endpoint("/v1/watch/position-subscriptions/#{watch_code!(unique_code)}/#{position}")
+    end
 
     def watch_code!(unique_code)
       raise ArgumentError, "unique_code is invalid" unless unique_code.is_a?(String) && UNIQUE_CODE.match?(unique_code)
