@@ -527,7 +527,7 @@ class LeadWatchAlertsTest < Minitest::Test
     message = bank_message.merge("message_id" => 10, "text" => "/bank")
     bot.handle("message" => message)
     bot.handle("message" => message.merge("message_id" => 11, "text" => "/watch_list"))
-    bot.handle("message" => message.merge("message_id" => 12))
+    bot.handle("message" => message.merge("message_id" => 12, "text" => "/watch"))
     bot.handle("message" => message.merge("message_id" => 13, "chat" => { "id" => -1, "type" => "group" }))
 
     assert_equal 3, telegram.sent.size
@@ -535,6 +535,39 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 55, telegram.sent[2][:reply_to]
     assert_equal [10, 11, 57, 12], telegram.deleted.map { |item| item[:message_id] }
     assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+  end
+
+  def test_bank_command_replaces_a_stored_card_even_when_telegram_can_still_edit_it
+    lab = FakeLab.new
+    users = [user(1, chat: "1")]
+    Dir.mktmpdir do |dir|
+      service, telegram = alerts(lab, users, list_state_dir: dir)
+      service.show_bank(bank_message)
+      restarted, = alerts(lab, users, telegram, list_state_dir: dir)
+      bot = Bot::Bot.new(market_api: FakeMarket.new(users), telegram_api: telegram, lead_watch: restarted)
+      bot.handle("message" => bank_message.merge("text" => "/bank"))
+
+      assert_equal 2, telegram.sent.size
+      assert_nil telegram.sent.last[:reply_to]
+      assert_includes telegram.sent.last[:text], "Паперовий банк Trading Lab"
+      assert_equal [[:pin, 1, 55], [:pin, 1, 56]], telegram.pins
+      assert_equal [55], telegram.deleted.map { |item| item[:message_id] }
+      assert_empty telegram.edits
+
+      lab.bank = lab.paper_bank.merge("equity" => "1015")
+      restarted.refresh_bank_messages
+      assert_equal [56], telegram.edits.map { |item| item[:message_id] }
+    end
+  end
+
+  def test_bank_command_unpins_the_previous_card_when_telegram_refuses_deletion
+    service, telegram = alerts(FakeLab.new, [user(1)])
+    service.show_bank(bank_message)
+    telegram.delete_failure = Bot::TelegramAPI::Error.new("Bad Request: message can't be deleted")
+
+    service.show_bank(bank_message, replace: true)
+
+    assert_equal [[:pin, 1, 55], [:pin, 1, 56], [:unpin, 1, 55]], telegram.pins
   end
 
   def test_the_menu_offers_to_unfollow_a_trader_the_broker_already_follows

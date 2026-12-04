@@ -31,6 +31,8 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_watch_list(message)
       when "/budget"
         acknowledge_reopened_bank(message, @lead_watch.show_budget(message, argument))
+      when "/bank"
+        @lead_watch.show_bank(message, replace: true)
       else
         acknowledge_reopened_bank(message, @lead_watch.show_bank(message))
       end
