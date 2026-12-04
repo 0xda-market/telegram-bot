@@ -103,10 +103,17 @@ panel with `/bank` or `/budget`. It shows a personal paper budget, not an exchan
 balance, separately from the shared screener simulation. The bottom of this
 panel shows active paper positions the user accepted, their occupied margin and
 the separate planned loss at each stop. An unset or unavailable exposure is
-never used to infer free margin. `/bank` sends a fresh message at the bottom of
-the chat and pins it silently, including after the user clears their chat history.
-The bot removes the previous card when Telegram permits deletion and otherwise
-releases its pin. Background refresh edits the current message in place.
+never used to infer free margin. The shared Prism Bot engine
+([`prism-bot-core`](https://github.com/aiaiaiai-org/prism-bot/blob/master/docs/shared-core.md))
+decides every send, edit, pin and removal of this panel; the bot renders it,
+performs those actions and stores the slot. `/bank` sends a fresh message at the
+bottom of the chat, including after the user clears their chat history, and pins
+it silently. Only after that pin succeeds does the bot remove the previous card
+(or release its pin when Telegram refuses deletion); a failed pin keeps the
+previous card and the next request pins the same new one. `/budget`, `/watch`
+and background refresh edit the stored card and never send one; unchanged
+content is not edited. When Telegram gives no answer to a send, no other card is
+sent automatically and `/budget` asks for `/bank`.
 
 The **Subscriptions** button opens a second, optional, unpinned message, with
 current subscriptions above recommendations. Pressing it again edits the same

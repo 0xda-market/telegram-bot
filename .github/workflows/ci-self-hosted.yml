@@ -22,6 +22,7 @@ jobs:
           command -v git
           command -v ruby
           command -v bundle
+          command -v cargo
           command -v node
           command -v docker
           ruby -e 'abort "Ruby 3.3.11 required" unless RUBY_VERSION == "3.3.11"'
