@@ -103,10 +103,10 @@ panel with `/bank` or `/budget`. It shows a personal paper budget, not an exchan
 balance, separately from the shared screener simulation. The bottom of this
 panel shows active paper positions the user accepted, their occupied margin and
 the separate planned loss at each stop. An unset or unavailable exposure is
-never used to infer free margin. The bot pins the main message silently and
-edits it in place. If Telegram confirms the old message is gone, an explicit
-open creates and pins its replacement. Background refresh does not create or pin
-messages. A failed pin preserves the saved ID and the next explicit open retries.
+never used to infer free margin. `/bank` sends a fresh message at the bottom of
+the chat and pins it silently, including after the user clears their chat history.
+The bot removes the previous card when Telegram permits deletion and otherwise
+releases its pin. Background refresh edits the current message in place.
 
 The **Subscriptions** button opens a second, optional, unpinned message, with
 current subscriptions above recommendations. Pressing it again edits the same

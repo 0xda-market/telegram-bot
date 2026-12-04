@@ -728,7 +728,7 @@ module ZeroXDA::Market::TelegramBot
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
 
-    def show_bank(message)
+    def show_bank(message, replace: false)
       chat = message.fetch("chat")
       return unless chat["type"] == "private"
 
@@ -737,7 +737,7 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
-      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale)
+      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale, replace: replace)
     end
 
     def clear_command(message)
@@ -892,19 +892,34 @@ module ZeroXDA::Market::TelegramBot
       answer(callback, nil)
     end
 
-    def show_bank_panel(chat_id, user_id, locale)
+    def show_bank_panel(chat_id, user_id, locale, replace: false)
       reopened_id = nil
       with_bank_message(chat_id) do |binding|
         body = bank_text(locale, user_id)
         previous_id = binding[:message_id] if binding && binding[:owner] == user_id
-        message_id = show_list_message(chat_id, previous_id, body, bank_keyboard(locale))
+        # A user can clear their history while Telegram still allows the bot to edit the old message.
+        message_id = show_list_message(chat_id, replace ? nil : previous_id, body, bank_keyboard(locale))
         reopened_id = message_id if previous_id == message_id
-        # Save the message ID even when pinning fails. The next explicit open retries on the same message.
+        # Save the message ID even when pinning fails so the next open can retry.
         pinned = (previous_id == message_id && binding[:pinned] == true) || pin_bank_message(chat_id, message_id)
+        retire_bank_message(chat_id, previous_id) if replace && previous_id
         { owner: user_id, locale: locale, message_id: message_id,
           digest: Digest::SHA256.hexdigest(body), pinned: pinned }
       end
       reopened_id
+    end
+
+    def retire_bank_message(chat_id, message_id)
+      @telegram.delete_message(chat_id: chat_id, message_id: message_id)
+    rescue TelegramAPI::Error => error
+      return if error.message.include?("message to delete not found")
+
+      # Telegram can refuse deletion of older messages while still allowing their pin to be removed.
+      begin
+        @telegram.unpin_chat_message(chat_id: chat_id, message_id: message_id)
+      rescue TelegramAPI::Error => unpin_error
+        warn "Trading Lab previous panel cleanup failed (#{unpin_error.class})"
+      end
     end
 
     def replace_watch_panel(owner, chat_id, list:)
