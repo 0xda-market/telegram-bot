@@ -341,7 +341,9 @@ module ZeroXDA::Market::TelegramBot
           return answer(callback, text(locale, :offer_unavailable)) unless status
           return answer(callback, text(locale, :offer_closed)) if status["status"] == "closed"
 
+          focus = @lab.focus_opening(owner: owner, id: ref)
           card = @cards.advance(chat_id, ref, from: "offered", to: "following", owner: owner, locale: locale,
+                                unique_code: focus.fetch("unique_code"), position: focus.fetch("sub_position_id"),
                                 observing: true, copying: false, pin_pending: true)
           remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
           render_following_card(chat_id, ref, card, following_text(locale, status.fetch("instrument"), nil, status))
@@ -361,6 +363,7 @@ module ZeroXDA::Market::TelegramBot
       id = card.fetch(:message_id)
       remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
       if card[:observing]
+        @lab.remove_position_watch(owner: card.fetch(:owner), unique_code: card.fetch(:unique_code), position: card.fetch(:position))
         unpin_observation(chat_id, id)
         label = card[:locale] == "uk" ? "Ви відписалися від позиції." : "Position unfollowed."
         edit_message(chat_id, id, label, nil)

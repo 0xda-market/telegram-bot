@@ -1234,7 +1234,7 @@ class LeadWatchAlertsTest < Minitest::Test
     lab = FakeLab.new
     lab.define_singleton_method(:focus_opening) do |owner:, id:|
       calls << [:focus, owner, id]
-      { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
+      { "unique_code" => CODE, "sub_position_id" => "123", "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
     end
     lab.define_singleton_method(:accept_opening) do |owner:, id:|
       focus_opening(owner: owner, id: id).then { |preview| preview.merge("accepted" => %w[go reduced].include?(preview.dig("plan", "verdict"))) }
@@ -1262,15 +1262,19 @@ class LeadWatchAlertsTest < Minitest::Test
     status = card_status
     reads = 0
     lab = card_lab(-> { reads += 1; status })
+    lab.define_singleton_method(:remove_position_watch) do |owner:, unique_code:, position:|
+      calls << [:remove, owner, unique_code, position]
+    end
     service, telegram = card_service(lab, cards)
     service.take_offer(callback("o:watch:42"), "watch", "42")
-    assert_empty lab.calls
+    assert_equal [[:focus, owner(1), "42"]], lab.calls
     assert_equal [[:pin, 1, 55]], telegram.pins
     assert_equal "o:unwatch:42", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
     status["mark_price"] = "104"
     service.refresh_cards
     assert_includes telegram.edits.last.fetch(:text), "104"
     service.take_offer(callback("o:unwatch:42"), "unwatch", "42")
+    assert_equal [:remove, owner(1), CODE, "123"], lab.calls.last
     assert_equal [:unpin, 1, 55], telegram.pins.last
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
     before = [reads, telegram.edits.size]

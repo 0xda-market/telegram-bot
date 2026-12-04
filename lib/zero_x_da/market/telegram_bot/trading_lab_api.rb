@@ -135,6 +135,17 @@ module ZeroXDA::Market::TelegramBot
               named_errors: %w[position_unavailable position_watch_limit])
     end
 
+    def remove_position_watch(owner:, unique_code:, position:)
+      raise ArgumentError, "invalid position" unless /\A[0-9]{1,24}\z/.match?(position.to_s)
+
+      uri = endpoint("/v1/watch/position-subscriptions/#{watch_code!(unique_code)}/#{position}")
+      perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "remove position watch",
+              named_errors: %w[position_unavailable])
+    rescue JobError => error
+      # Trading Lab retains the watch when a separate accepted paper plan needs it.
+      raise unless error.code == "position_unavailable"
+    end
+
     def accept_opening(owner:, id:)
       raise ArgumentError, "invalid opening" unless /\A[1-9]\d{0,17}\z/.match?(id.to_s)
 
