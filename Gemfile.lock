@@ -1,7 +1,7 @@
 GIT
   remote: https://github.com/aiaiaiai-org/prism-bot
-  revision: baef9a2a974bd7e2f11f5b3a601a41669d65f81e
-  ref: baef9a2a974bd7e2f11f5b3a601a41669d65f81e
+  revision: 67e98e137b43502e8f6b88be29142f59f8f9e873
+  ref: 67e98e137b43502e8f6b88be29142f59f8f9e873
   glob: gems/prism-bot-core/*.gemspec
   specs:
     aiaiaiai-prism-bot-core (0.1.0)

@@ -7,7 +7,7 @@ gem "puma", "~> 7.2"
 # The shared Prism Bot message lifecycle engine; its native extension builds with Rust and libclang.
 gem "aiaiaiai-prism-bot-core",
   git: "https://github.com/aiaiaiai-org/prism-bot",
-  ref: "baef9a2a974bd7e2f11f5b3a601a41669d65f81e",
+  ref: "67e98e137b43502e8f6b88be29142f59f8f9e873",
   glob: "gems/prism-bot-core/*.gemspec"
 
 group :development, :test do
