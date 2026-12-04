@@ -1295,6 +1295,32 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_empty telegram.edits
   end
 
+  def test_a_card_too_old_to_delete_is_emptied_instead_of_retried_forever
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    service, telegram = card_service(card_lab(-> { flunk "hidden opening was polled" }), cards)
+    telegram.delete_failure = Bot::TelegramAPI::Error.new("Bad Request: message can't be deleted")
+    service.take_offer(callback("o:hide:42", language: "en"), "hide", "42")
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+    assert_equal ["Position hidden.", { inline_keyboard: [] }], telegram.edits.last.values_at(:text, :reply_markup)
+    other = Bot::TelegramAPI::Error.new("Too Many Requests")
+    cards.remember(chat_id: 1, ref: "43", message_id: 56)
+    telegram.delete_failure = other
+    service.take_offer(callback("o:hide:43").merge("message" => { "message_id" => 56, "chat" => { "id" => 1, "type" => "private" } }), "hide", "43")
+    assert_equal "stopping", cards.find(chat_id: 1, ref: "43")[:state], "any other failure is retried"
+  end
+
+  def test_the_unfollow_text_follows_the_cards_language
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    lab = card_lab(-> { card_status })
+    lab.define_singleton_method(:remove_position_watch) { |owner:, unique_code:, position:| calls << [:remove, owner, unique_code, position] }
+    service, telegram = card_service(lab, cards)
+    service.take_offer(callback("o:watch:42", language: "en"), "watch", "42")
+    service.take_offer(callback("o:unwatch:42", language: "en"), "unwatch", "42")
+    assert_equal "Position unfollowed.", telegram.edits.last.fetch(:text)
+  end
+
   def test_accept_and_cancel_change_only_the_card_and_remove_the_separate_prompt
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)

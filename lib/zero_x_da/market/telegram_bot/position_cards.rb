@@ -59,6 +59,11 @@ module ZeroXDA::Market::TelegramBot
       transaction(chat_id) { |cards| cards.each_value.any? { |card| card[:message_id] == message_id } }
     end
 
+    # The language of the newest card in the chat that has one, or nil.
+    def locale_of(chat_id)
+      transaction(chat_id) { |cards| cards.each_value.filter_map { |card| card[:locale] }.last }
+    end
+
     # Moves the card to `to` if it is in one of `from`, with `attributes`; returns the card as moved, or nil when
     # it is unknown or elsewhere. Only forward moves exist.
     def advance(chat_id, ref, from:, to:, **attributes)

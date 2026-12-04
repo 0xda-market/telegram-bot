@@ -11,6 +11,7 @@ require "time"
 require_relative "namespace"
 require_relative "prism_hub_client"
 require_relative "position_offer"
+require_relative "position_card_labels"
 require_relative "position_cards"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
@@ -365,16 +366,24 @@ module ZeroXDA::Market::TelegramBot
       if card[:observing]
         @lab.remove_position_watch(owner: card.fetch(:owner), unique_code: card.fetch(:unique_code), position: card.fetch(:position))
         unpin_observation(chat_id, id)
-        label = card[:locale] == "uk" ? "Ви відписалися від позиції." : "Position unfollowed."
-        edit_message(chat_id, id, label, nil)
+        edit_message(chat_id, id, PositionCardLabels.text(card[:locale], :unwatched), nil)
       else
-        @telegram.delete_message(chat_id: chat_id, message_id: id)
+        hide_message(chat_id, id, card[:locale])
       end
       @cards.advance(chat_id, ref, from: "stopping", to: "done")
     rescue TelegramAPI::Error => error
       raise unless error.chat_unavailable? || error.message.match?(/message to (delete|edit|unpin) not found/i)
 
       @cards.advance(chat_id, ref, from: "stopping", to: "done")
+    end
+
+    # Telegram deletes nothing older than 48 hours; such a card is emptied and its buttons taken away instead.
+    def hide_message(chat_id, id, locale)
+      @telegram.delete_message(chat_id: chat_id, message_id: id)
+    rescue TelegramAPI::Error => error
+      raise unless error.message.match?(/message can't be deleted/i)
+
+      edit_message(chat_id, id, PositionCardLabels.text(locale, :hidden), nil)
     end
 
     def unpin_observation(chat_id, id)

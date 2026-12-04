@@ -6,6 +6,7 @@ require_relative "namespace"
 require "json"
 require "rack"
 require_relative "telegram_api"
+require_relative "position_card_labels"
 
 module ZeroXDA::Market::TelegramBot
   # The Market bot's side of Prism Hub's bot delivery contract (HttpBotDeliveryGateway):
@@ -152,8 +153,10 @@ module ZeroXDA::Market::TelegramBot
       @cards.with_card_lock(chat_id, ref) do
         card = @cards.find(chat_id: chat_id, ref: ref)
         unless card
-          buttons = { inline_keyboard: [[{ text: "Підписатися", callback_data: "o:watch:#{ref}" },
-                                          { text: "Сховати", callback_data: "o:hide:#{ref}" }]] }
+          # The language is the one the person last used on a card in this chat; a first card has none yet.
+          locale = @cards.locale_of(chat_id)
+          buttons = { inline_keyboard: [[{ text: PositionCardLabels.text(locale, :watch), callback_data: "o:watch:#{ref}" },
+                                          { text: PositionCardLabels.text(locale, :hide), callback_data: "o:hide:#{ref}" }]] }
           message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons)
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
         end
