@@ -147,6 +147,18 @@ class PrismDeliveryEndpointTest < Minitest::Test
     assert_empty @telegram.sent, "nothing new is sent"
   end
 
+  def test_the_opening_buttons_speak_the_language_the_person_last_used_in_that_chat
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "70", message_id: 600)
+    cards.annotate(42, "70", locale: "en")
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
+    document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
+                 "offers" => [{ "id" => "follow", "ref" => "77" }] }
+    client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
+    assert_equal %w[Follow Hide], @telegram.markups.first.fetch(:inline_keyboard).first.map { |button| button.fetch(:text) }
+  end
+
   def test_an_edit_of_a_message_that_is_not_a_card_of_this_chat_is_refused
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 7, ref: "77", message_id: 701)
@@ -164,7 +176,9 @@ class PrismDeliveryEndpointTest < Minitest::Test
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
     assert_equal({ message_id: 701, state: "offered", decision_message_id: 702 }, cards.find(chat_id: 42, ref: "77"))
-    assert_nil @telegram.markups.first
+    actions = @telegram.markups.first.fetch(:inline_keyboard).first
+    assert_equal %w[Підписатися Сховати], actions.map { |button| button.fetch(:text) }
+    assert_equal %w[o:watch:77 o:hide:77], actions.map { |button| button.fetch(:callback_data) }
     assert_equal 701, @telegram.reply_to
     buttons = @telegram.markups.last.fetch(:inline_keyboard).first
     assert_equal %w[o:paper_accept:77 o:paper_skip:77], buttons.map { |button| button.fetch(:callback_data) }

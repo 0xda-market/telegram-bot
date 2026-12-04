@@ -24,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
   # This is the interface's own state, kept by the bot that draws the cards. It survives restarts when a
   # directory is given (one PStore per chat); otherwise it lives in memory.
   class PositionCards
-    STATES = %w[offered following closing closed done unavailable].freeze
+    STATES = %w[offered following stopping closing closed done unavailable].freeze
     CARD_LOCK_COUNT = 64
 
     def initialize(state_dir: nil)
@@ -57,6 +57,11 @@ module ZeroXDA::Market::TelegramBot
 
     def known_message?(chat_id:, message_id:)
       transaction(chat_id) { |cards| cards.each_value.any? { |card| card[:message_id] == message_id } }
+    end
+
+    # The language of the newest card in the chat that has one, or nil.
+    def locale_of(chat_id)
+      transaction(chat_id) { |cards| cards.each_value.filter_map { |card| card[:locale] }.last }
     end
 
     # Moves the card to `to` if it is in one of `from`, with `attributes`; returns the card as moved, or nil when

@@ -135,7 +135,7 @@ module ZeroXDA::Market::TelegramBot
         card = @cards.find(chat_id: chat_id, ref: opening_id)
         return [nil, nil] unless card
         return ["undeliverable", nil] if card[:close_delivery] == "undeliverable"
-        return ["sent", nil] if card[:state] == "done"
+        return ["sent", nil] if %w[stopping done].include?(card[:state])
         if card[:state] == "unavailable"
           return [card[:delivery] == :undeliverable ? "undeliverable" : nil, nil]
         end
@@ -169,7 +169,7 @@ module ZeroXDA::Market::TelegramBot
       @cards.with_card_lock(chat_id, opening_id) do
         card = @cards.find(chat_id: chat_id, ref: opening_id)
         return "undeliverable" if card[:close_delivery] == "undeliverable"
-        return "sent" if card[:state] == "done"
+        return "sent" if %w[stopping done].include?(card[:state])
 
         attempts = card.fetch(:close_edit_attempts, 0) + 1
         if attempts >= MAX_CLOSE_EDIT_ATTEMPTS

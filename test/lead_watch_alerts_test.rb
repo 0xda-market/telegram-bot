@@ -64,6 +64,10 @@ class LeadWatchAlertsTest < Minitest::Test
         "follower" => { "hit_rate_lower_bound" => bound, "average_return" => average } }
     end
 
+    def add_position_watch(owner:, unique_code:, position:)
+      calls << [:add, owner, unique_code, position]
+    end
+
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
 
     def watch_subscribe(owner:, unique_code:, label:)
@@ -1238,7 +1242,7 @@ class LeadWatchAlertsTest < Minitest::Test
     lab = FakeLab.new
     lab.define_singleton_method(:focus_opening) do |owner:, id:|
       calls << [:focus, owner, id]
-      { "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
+      { "unique_code" => CODE, "sub_position_id" => "123", "instrument" => "ETH-USDT-SWAP", "market" => nil, "channel_signal" => nil, "plan" => CARD_PLAN }
     end
     lab.define_singleton_method(:accept_opening) do |owner:, id:|
       focus_opening(owner: owner, id: id).then { |preview| preview.merge("accepted" => %w[go reduced].include?(preview.dig("plan", "verdict"))) }
@@ -1249,7 +1253,8 @@ class LeadWatchAlertsTest < Minitest::Test
   end
 
   def card_status(**overrides)
-    { "instrument" => "ETH-USDT-SWAP", "side" => "long", "open_price" => "100.0", "mark_price" => "102.0", "status" => "open",
+    { "unique_code" => CODE, "sub_position_id" => "123", "instrument" => "ETH-USDT-SWAP",
+      "side" => "long", "open_price" => "100.0", "mark_price" => "102.0", "status" => "open",
       "last_seen_at" => "2026-12-03T12:31:05.000Z", "close_price" => nil, "plan" => CARD_PLAN }.merge(overrides.transform_keys(&:to_s))
   end
 
@@ -1258,6 +1263,90 @@ class LeadWatchAlertsTest < Minitest::Test
     hub = FakeHub.new
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1)]), telegram_api: telegram,
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
+  end
+
+  def test_watching_one_position_pins_and_refreshes_only_until_unsubscribe
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status(leverage: "100", plan: nil)
+    reads = 0
+    lab = card_lab(-> { reads += 1; status })
+    lab.define_singleton_method(:remove_position_watch) do |owner:, unique_code:, position:|
+      calls << [:remove, owner, unique_code, position]
+    end
+    service, telegram = card_service(lab, cards)
+    service.take_offer(callback("o:watch:42"), "watch", "42")
+    assert_equal [[:add, owner(1), CODE, "123"]], lab.calls
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_equal "o:unwatch:42", telegram.edits.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+    status["mark_price"] = "104"
+    service.refresh_cards
+    assert_includes telegram.edits.last.fetch(:text), "104"
+    service.take_offer(callback("o:unwatch:42"), "unwatch", "42")
+    assert_equal [:remove, owner(1), CODE, "123"], lab.calls.last
+    assert_equal [:unpin, 1, 55], telegram.pins.last
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+    before = [reads, telegram.edits.size]
+    service.refresh_cards
+    assert service.close_living_card(1, "42")
+    assert_equal before, [reads, telegram.edits.size]
+  end
+
+  def test_watching_reports_the_position_error_from_trading_lab
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status
+    lab = card_lab(-> { status })
+    service, telegram = card_service(lab, cards)
+
+    { "position_watch_limit" => "Досягнуто ліміту підписок на позиції.",
+      "position_unavailable" => "Ця позиція вже недоступна для підписки." }.each do |code, message|
+      lab.define_singleton_method(:add_position_watch) do |**|
+        raise Bot::TradingLabAPI::JobError.new(409, code)
+      end
+      service.take_offer(callback("o:watch:42"), "watch", "42")
+      assert_equal message, telegram.answers.last
+    end
+    assert_empty telegram.pins
+    assert_equal "offered", cards.find(chat_id: 1, ref: "42")[:state]
+  end
+
+  def test_hiding_an_opening_suppresses_repeated_delivery_and_close
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    service, telegram = card_service(card_lab(-> { flunk "hidden opening was polled" }), cards)
+    2.times { service.take_offer(callback("o:hide:42"), "hide", "42") }
+    assert_equal [{ chat_id: 1, message_id: 55 }], telegram.deleted
+    assert_equal "done", cards.remember(chat_id: 1, ref: "42", message_id: 99)[:state]
+    assert service.close_living_card(1, "42")
+    service.refresh_cards
+    assert_empty telegram.edits
+  end
+
+  def test_a_card_too_old_to_delete_is_emptied_instead_of_retried_forever
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    service, telegram = card_service(card_lab(-> { flunk "hidden opening was polled" }), cards)
+    telegram.delete_failure = Bot::TelegramAPI::Error.new("Bad Request: message can't be deleted")
+    service.take_offer(callback("o:hide:42", language: "en"), "hide", "42")
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+    assert_equal ["Position hidden.", { inline_keyboard: [] }], telegram.edits.last.values_at(:text, :reply_markup)
+    other = Bot::TelegramAPI::Error.new("Too Many Requests")
+    cards.remember(chat_id: 1, ref: "43", message_id: 56)
+    telegram.delete_failure = other
+    service.take_offer(callback("o:hide:43").merge("message" => { "message_id" => 56, "chat" => { "id" => 1, "type" => "private" } }), "hide", "43")
+    assert_equal "stopping", cards.find(chat_id: 1, ref: "43")[:state], "any other failure is retried"
+  end
+
+  def test_the_unfollow_text_follows_the_cards_language
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    lab = card_lab(-> { card_status })
+    lab.define_singleton_method(:remove_position_watch) { |owner:, unique_code:, position:| calls << [:remove, owner, unique_code, position] }
+    service, telegram = card_service(lab, cards)
+    service.take_offer(callback("o:watch:42", language: "en"), "watch", "42")
+    service.take_offer(callback("o:unwatch:42", language: "en"), "unwatch", "42")
+    assert_equal "Position unfollowed.", telegram.edits.last.fetch(:text)
   end
 
   def test_accept_and_cancel_change_only_the_card_and_remove_the_separate_prompt
