@@ -403,6 +403,17 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
   end
 
+  def test_position_cards_offer_watch_for_both_opening_schemas_without_a_prism_record
+    cards = Bot::PositionCards.new
+    subject = close_relay(cards, [row(1), v2_row(7)], nil)
+    @hub.issue_failure = Hub::Unavailable.new("state service down")
+
+    assert_equal 2, subject.deliver_pending
+    assert_empty @hub.issued
+    assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }]], @hub.offered
+    assert_equal [{ "id" => 1, "outcome" => "sent" }, { "id" => 7, "outcome" => "sent" }], @lab.acks
+  end
+
   def test_openings_of_the_old_form_closes_and_streaks_offer_nothing
     subject = relay(rows: [row(1), close_row(2), streak_row(3)])
     subject.deliver_pending

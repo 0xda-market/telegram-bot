@@ -184,21 +184,25 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # What a person may do about an opening: take it up. The opening becomes a record in Prism with that
-    # offer, open for as long as the opening is fresh, and the message carries a reference to it. If Hub
-    # cannot take the record (it has no state service, or is down) the message still goes, without the
-    # offer: the news never waits for the button.
+    # The opening reference lets the bot draw a card for the position. The legacy
+    # callback also needs a Prism record, but a failed record never delays the news.
     def offers_for(row, opening)
       payload = opening.dig("artifact", "payload")
-      return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND && payload["schema_version"] == OPENING_V2
+      return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
+      return [] unless @cards || payload["schema_version"] == OPENING_V2
 
       id = Integer(row.fetch("notification_id").to_s, 10)
+      offer = [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
+      # The card handles its buttons locally and checks the owner with Trading Lab.
+      # Only the legacy direct follow callback needs a Prism record.
+      return offer if @cards
+
       @hub.issue_record(
         kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(id), keys: [payload.fetch("trader_code")],
         body: payload.slice("trader_code", "instrument", "side"),
         offers: [{ "id" => PositionOffer::FOLLOW, "until" => row.fetch("expires_at") }]
       )
-      [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
+      offer
     rescue PrismHubClient::Unauthorized
       raise
     rescue PrismHubClient::Error, ArgumentError, KeyError => error
