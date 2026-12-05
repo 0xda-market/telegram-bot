@@ -697,6 +697,35 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "➕ 4. Top3 · Підписатися", texts_of(sent[:reply_markup])[4]
   end
 
+  def test_watch_list_replaces_each_refused_candidate_and_reoffers_them_after_the_cooldown
+    lab = tracking_lab
+    telegram = BudgetTelegram.new
+    now = Time.utc(2026, 12, 5)
+    service = Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1)]),
+                                       telegram_api: telegram, clock: -> { now })
+    lab.define_singleton_method(:watch_subscribe) do |owner:, unique_code:, label:|
+      raise Bot::TradingLabAPI::JobError.new(422, "trader_unobservable") if unique_code.to_i(16) <= 3
+
+      @followed << unique_code
+    end
+    service.show_watch_list(list_message)
+
+    (1..3).each do |id|
+      code = code_of(id)
+      service.handle_action(callback("wr:#{code}"), "r", code)
+      expected = ((id + 1)..(id + 3)).map { |next_id| "wr:#{code_of(next_id)}" }
+      assert_equal expected, data_of(telegram.edits.last[:reply_markup]).grep(/\Awr:/)
+    end
+    assert_empty lab.followed
+
+    code = code_of(4)
+    service.handle_action(callback("wr:#{code}"), "r", code)
+    assert_equal [code], lab.followed
+    now += Bot::LeadWatchAlerts::UNAVAILABLE_TRADER_TTL_SECONDS
+    service.show_watch_list(list_message)
+    assert_equal (1..3).map { |id| "wr:#{code_of(id)}" }, data_of(telegram.sent.last[:reply_markup]).grep(/\Awr:/)
+  end
+
   def test_watch_list_names_each_followed_trader_with_the_verdict_and_reads_each_record_once_a_minute
     lab = tracking_lab(CODE, code_of(1))
     lab.scorecards[CODE] = lab.scorecard("rarely_misses")
