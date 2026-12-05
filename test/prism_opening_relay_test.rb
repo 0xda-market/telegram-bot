@@ -6,6 +6,9 @@ require "zero_x_da/market/telegram_bot/prism_opening_relay"
 require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
+  # The fixture rows expire at 2026-11-29T08:15:00Z (openings) and 08:16:10Z (closes, streaks).
+  BEFORE_EXPIRY = Time.utc(2026, 11, 29, 8, 0)
+
   Bot = ZeroXDA::Market::TelegramBot
   Hub = Bot::PrismHubClient
 
@@ -114,7 +117,7 @@ class PrismOpeningRelayTest < Minitest::Test
     @hub = hub
     @log = log
     @time = 0
-    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, clock: -> { @time })
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, clock: -> { @time }, now: -> { @now || BEFORE_EXPIRY })
   end
 
   def test_a_fresh_opening_reaches_the_broker_who_follows_and_is_acknowledged_as_sent
@@ -203,8 +206,7 @@ class PrismOpeningRelayTest < Minitest::Test
 
     assert_equal 1, subject.deliver_pending
     assert_equal [{ "id" => 1, "outcome" => "sent" }], @lab.acks
-    # With the offer, then without it (a Hub that knows v2 but not offers), then in the original form.
-    assert_equal %w[trading-lab.lead-opening.v2 trading-lab.lead-opening.v2 trading-lab.lead-opening.v1], seen.map { |payload| payload["schema_version"] }
+    assert_equal %w[trading-lab.lead-opening.v2 trading-lab.lead-opening.v1], seen.map { |payload| payload["schema_version"] }
     assert_equal %w[schema_version venue trader_code instrument side exchange_opened_at observed_at detection_lag_seconds].sort, seen.last.keys.sort
   end
 
@@ -403,36 +405,40 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
   end
 
-  def test_openings_of_the_old_form_closes_and_streaks_offer_nothing
-    subject = relay(rows: [row(1), close_row(2), streak_row(3)])
-    subject.deliver_pending
-
-    assert_empty @hub.issued
-    assert_equal [[], [], []], @hub.offered
-  end
-
-  def test_when_hub_cannot_take_the_record_the_message_still_goes_without_the_offer
-    [Hub::Rejected.new("no state", code: nil), Hub::Unavailable.new("down")].each do |failure|
-      hub = FakeHub.new
-      hub.issue_failure = failure
-      log = StringIO.new
-      subject = relay(rows: [v2_row(7)], hub: hub, log: log)
-
-      assert_equal 1, subject.deliver_pending
-      assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
-      assert_equal [[]], hub.offered
-      assert_includes log.string, "no offer for 7"
+  def test_both_opening_schemas_wait_for_the_record_and_recover_after_state_returns
+    subject = close_relay(Bot::PositionCards.new, [row(1), v2_row(7), streak_row(3)], nil)
+    [Hub::Rejected.new("invalid"), Hub::Denied.new("records denied"), Hub::Unavailable.new("down")].each do |failure|
+      @lab.acks.clear
+      @hub.issue_failure = failure
+      subject.deliver_pending
+      assert_equal [{ "id" => 3, "outcome" => "sent" }], @lab.acks
+      assert_empty @hub.offered.flatten
     end
+    @lab.rows = [row(1), v2_row(7)]
+    @hub.issue_failure = nil
+    assert_equal 2, subject.deliver_pending
+    assert_equal %w[opening-1 opening-7], @hub.issued.map { |record| record.fetch(:subject) }
+    assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }]], @hub.offered.last(2)
   end
 
-  def test_a_hub_that_does_not_know_offers_gets_the_opening_without_them
-    hub = FakeHub.new
-    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown offers" if hub.offered.last.any? }
-    subject = relay(rows: [v2_row(7)], hub: hub)
+  def test_an_opening_whose_record_is_still_unconfirmed_when_it_expires_is_dropped_not_sent_late
+    subject = relay(rows: [v2_row(7)])
+    @hub.issue_failure = Hub::Unavailable.new("down")
+    assert_equal 0, subject.deliver_pending
+    assert_empty @lab.acks
 
+    @now = Time.utc(2026, 11, 29, 9, 0)
     assert_equal 1, subject.deliver_pending
-    assert_equal [[{ "id" => "follow", "ref" => "7" }], []], hub.offered
-    assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
+    assert_equal [{ "id" => 7, "outcome" => "undeliverable" }], @lab.acks
+    assert_empty @hub.offered
+  end
+
+  def test_a_hub_refusing_buttons_never_receives_a_buttonless_opening
+    hub = FakeHub.new
+    hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown offers" }
+    relay(rows: [v2_row(7)], hub: hub).deliver_pending
+    assert_equal [[{ "id" => "follow", "ref" => "7" }]] * 2, hub.offered
+    assert_equal [{ "id" => 7, "outcome" => "undeliverable" }], @lab.acks
   end
 
   def test_an_unauthorized_credential_stops_the_pass_even_while_issuing_a_record
@@ -448,7 +454,7 @@ class PrismOpeningRelayTest < Minitest::Test
     @market = FakeMarket.new([user("u-1")])
     @hub = FakeHub.new
     Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
-                               close_card: closer, clock: -> { 0 })
+                               close_card: closer, clock: -> { 0 }, now: -> { @now || BEFORE_EXPIRY })
   end
 
   def followed_cards
