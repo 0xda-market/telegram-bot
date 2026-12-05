@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 # © 2026 aiaiaiai · aiaiaiai.org
 
+require "time"
+
 require_relative "namespace"
 require_relative "trading_lab_api"
 require_relative "trader_watch_preview"
@@ -35,7 +37,8 @@ module ZeroXDA::Market::TelegramBot
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+                   now: -> { Time.now.utc })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
@@ -43,6 +46,7 @@ module ZeroXDA::Market::TelegramBot
       @close_card = close_card
       @logger = logger
       @clock = clock
+      @now = now
       @brokers = nil
       @brokers_read_at = nil
       @workspaces = {}
@@ -102,7 +106,9 @@ module ZeroXDA::Market::TelegramBot
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
-      return unless offers # Leave this opening pending until Prism confirms its record.
+      # Leave this opening pending until Prism confirms its record, but only while it is fresh: an expired
+      # opening is never delivered late, and a record Prism never confirms cannot hold the queue forever.
+      return (expired?(row) ? "undeliverable" : nil) unless offers
       attempts = 0
       begin
         workspace = workspace_for(broker)
@@ -182,6 +188,10 @@ module ZeroXDA::Market::TelegramBot
           nil
         end
       end
+    end
+
+    def expired?(row)
+      Time.iso8601(row.fetch("expires_at")) <= @now.call
     end
 
     # State deduplicates repeated issues by kind and subject.

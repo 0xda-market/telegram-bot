@@ -6,6 +6,9 @@ require "zero_x_da/market/telegram_bot/prism_opening_relay"
 require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
+  # The fixture rows expire at 2026-11-29T08:15:00Z (openings) and 08:16:10Z (closes, streaks).
+  BEFORE_EXPIRY = Time.utc(2026, 11, 29, 8, 0)
+
   Bot = ZeroXDA::Market::TelegramBot
   Hub = Bot::PrismHubClient
 
@@ -114,7 +117,7 @@ class PrismOpeningRelayTest < Minitest::Test
     @hub = hub
     @log = log
     @time = 0
-    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, clock: -> { @time })
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, clock: -> { @time }, now: -> { @now || BEFORE_EXPIRY })
   end
 
   def test_a_fresh_opening_reaches_the_broker_who_follows_and_is_acknowledged_as_sent
@@ -418,6 +421,18 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }]], @hub.offered.last(2)
   end
 
+  def test_an_opening_whose_record_is_still_unconfirmed_when_it_expires_is_dropped_not_sent_late
+    subject = relay(rows: [v2_row(7)])
+    @hub.issue_failure = Hub::Unavailable.new("down")
+    assert_equal 0, subject.deliver_pending
+    assert_empty @lab.acks
+
+    @now = Time.utc(2026, 11, 29, 9, 0)
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 7, "outcome" => "undeliverable" }], @lab.acks
+    assert_empty @hub.offered
+  end
+
   def test_a_hub_refusing_buttons_never_receives_a_buttonless_opening
     hub = FakeHub.new
     hub.on_deliver = ->(_workspace, _opening) { raise Hub::Rejected, "unknown offers" }
@@ -439,7 +454,7 @@ class PrismOpeningRelayTest < Minitest::Test
     @market = FakeMarket.new([user("u-1")])
     @hub = FakeHub.new
     Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
-                               close_card: closer, clock: -> { 0 })
+                               close_card: closer, clock: -> { 0 }, now: -> { @now || BEFORE_EXPIRY })
   end
 
   def followed_cards
