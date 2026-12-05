@@ -87,6 +87,13 @@ class PrismHubClientTest < Minitest::Test
     assert_equal 701, @calls.fetch(0).last["edit_message_id"]
   end
 
+  def test_issue_requires_a_receipt_for_this_opening
+    hub = build([ok("kind" => "market.position-opening", "subject" => "opening-8", "version" => 1)])
+    assert_raises(Hub::Unavailable) do
+      hub.issue_record(kind: "market.position-opening", subject: "opening-7", body: {}, keys: [], offers: [])
+    end
+  end
+
   def test_a_record_is_issued_and_an_offer_taken_through_hub
     hub = build([ok("kind" => "market.position-opening", "subject" => "opening-7", "version" => 1), ok("kind" => "market.position-opening", "subject" => "opening-7", "version" => 2)])
 

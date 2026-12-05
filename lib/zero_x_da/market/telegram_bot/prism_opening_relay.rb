@@ -34,7 +34,6 @@ module ZeroXDA::Market::TelegramBot
     # confirmed closes and losing streaks, each with the trader's record.
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
-    OPENING_V2 = "trading-lab.lead-opening.v2"
 
     def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       @lab = trading_lab_api
@@ -103,6 +102,7 @@ module ZeroXDA::Market::TelegramBot
 
       opening = TraderWatchPreview.artifact(row)
       offers = offers_for(row, opening)
+      return unless offers # Leave this opening pending until Prism confirms its record.
       attempts = 0
       begin
         workspace = workspace_for(broker)
@@ -184,30 +184,23 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # The opening reference lets the bot draw a card for the position. The legacy
-    # callback also needs a Prism record, but a failed record never delays the news.
+    # State deduplicates repeated issues by kind and subject.
     def offers_for(row, opening)
-      payload = opening.dig("artifact", "payload")
       return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
-      return [] unless @cards || payload["schema_version"] == OPENING_V2
 
+      payload = opening.dig("artifact", "payload")
       id = Integer(row.fetch("notification_id").to_s, 10)
-      offer = [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
-      # The card handles its buttons locally and checks the owner with Trading Lab.
-      # Only the legacy direct follow callback needs a Prism record.
-      return offer if @cards
-
       @hub.issue_record(
         kind: PositionOffer::RECORD_KIND, subject: PositionOffer.subject(id), keys: [payload.fetch("trader_code")],
         body: payload.slice("trader_code", "instrument", "side"),
         offers: [{ "id" => PositionOffer::FOLLOW, "until" => row.fetch("expires_at") }]
       )
-      offer
+      [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
     rescue PrismHubClient::Unauthorized
       raise
-    rescue PrismHubClient::Error, ArgumentError, KeyError => error
-      @logger&.puts("prism opening relay: no offer for #{row["notification_id"]}: #{error.class}")
-      []
+    rescue PrismHubClient::Error => error
+      @logger&.puts("prism opening relay: record pending for #{row["notification_id"]}: #{error.class}: #{error.message}")
+      nil
     end
 
     # A person who has never been delivered to is onboarded and bound to their private chat now; the
@@ -242,10 +235,7 @@ module ZeroXDA::Market::TelegramBot
       @brokers
     end
 
-    # An opening Hub does not accept as v2 (a Hub that has not been updated yet) is sent once more in its
-    # original form, so a Hub that lags behind never costs the openings people already receive. A Hub
-    # that does not know offers gets the opening without them first. A close or a losing streak has no
-    # older form: Hub's refusal of it stands.
+    # Retry an older rendering with the same position buttons.
     def deliver(workspace, opening, offers, edit = nil)
       extra = offers.empty? ? {} : { offers: offers }
       extra[:edit_message_id] = edit if edit
@@ -254,13 +244,10 @@ module ZeroXDA::Market::TelegramBot
       # A generic Hub refusal does not prove that the card is missing; it might be
       # an older deployment without edit support. Keep that close pending.
       raise PrismHubClient::Unavailable, "Position card edit refused; no duplicate sent" if edit
-      raise if offers.empty? && TraderWatchPreview.older(opening).nil?
+      older = TraderWatchPreview.older(opening)
+      raise unless older
 
-      if offers.empty?
-        @hub.deliver_opening(workspace_id: workspace, opening: TraderWatchPreview.older(opening))
-      else
-        deliver(workspace, opening, [])
-      end
+      @hub.deliver_opening(workspace_id: workspace, opening: older, **extra)
     end
   end
 end

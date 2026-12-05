@@ -90,7 +90,11 @@ module ZeroXDA::Market::TelegramBot
 
     # Brings one record into Prism (idempotent for the same record). Returns Hub's view of it.
     def issue_record(kind:, subject:, body:, keys:, offers:)
-      call("/api/v1/records", { "kind" => kind, "subject" => subject, "body" => body, "keys" => keys, "offers" => offers })
+      receipt = call("/api/v1/records", { "kind" => kind, "subject" => subject, "body" => body, "keys" => keys, "offers" => offers })
+      unless receipt["kind"] == kind && receipt["subject"] == subject && receipt["version"].is_a?(Integer) && receipt["version"].positive?
+        raise Unavailable, "Hub record receipt mismatch"
+      end
+      receipt
     end
 
     # Reports that a person (an opaque reference of ours) took an offer a record of ours carries. Raises
