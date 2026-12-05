@@ -41,6 +41,8 @@ module ZeroXDA::Market::TelegramBot
     # The same roles that may use the Mini App's Trading tab (TelegramWebAppService).
     ROLES = %w[broker admin].freeze
     MAX_LABELS = 1_000
+    UNAVAILABLE_TRADER_TTL_SECONDS = 30 * 60
+    MAX_UNAVAILABLE_TRADERS = 1_000
     # How long a trader's record is reused: it changes only when a trade closes.
     RECORD_TTL_SECONDS = 60
     BUDGET = /\A\d{1,7}(?:\.\d{1,2})?\z/
@@ -153,6 +155,7 @@ module ZeroXDA::Market::TelegramBot
         subscription_limit: "Досягнуто ліміту підписок (20).",
         watch_capacity: "У Trading Lab досягнуто ліміту підписаних трейдерів (50).",
         trader_unobservable: "OKX не віддає позиції цього трейдера.",
+        suggestion_unobservable: "OKX не дає стежити за цим трейдером. Список оновлено.",
         unavailable: "Trading Lab тимчасово недоступний. Спробуйте за хвилину."
       },
       "en" => {
@@ -261,6 +264,7 @@ module ZeroXDA::Market::TelegramBot
         subscription_limit: "Subscription limit reached (20).",
         watch_capacity: "Trading Lab reached the subscribed-trader limit (50).",
         trader_unobservable: "OKX does not serve this trader's positions.",
+        suggestion_unobservable: "OKX does not serve this trader’s positions. The list has been refreshed.",
         unavailable: "Trading Lab is unavailable right now. Try again in a minute."
       }
     }.freeze
@@ -278,6 +282,8 @@ module ZeroXDA::Market::TelegramBot
       @web_app_url = web_app_url
       @labels = {}
       @labels_lock = Mutex.new
+      @unavailable_traders = {}
+      @unavailable_traders_lock = Mutex.new
       @records = {}
       @records_lock = Mutex.new
       @list_state_dir = list_state_dir
@@ -1123,7 +1129,15 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, text(locale, :done_unsubscribed))
       when "r"
         label = label_for(owner, unique_code)
-        @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
+        begin
+          @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
+        rescue TradingLabAPI::JobError => error
+          raise unless error.code == "trader_unobservable"
+
+          remember_unavailable_trader(unique_code)
+          edit(callback, *list_view(locale, subscriptions(owner)))
+          return answer(callback, text(locale, :suggestion_unobservable))
+        end
         edit(callback, *list_view(locale, subscriptions(owner)))
         answer(callback, text(locale, :done_subscribed))
       when "b"
@@ -1296,10 +1310,23 @@ module ZeroXDA::Market::TelegramBot
       "#{mark} #{label} · #{text(locale, mark == '↩️' ? :resubscribe : :subscribe)}"
     end
 
+    def remember_unavailable_trader(code)
+      @unavailable_traders_lock.synchronize do
+        @unavailable_traders.delete(code)
+        @unavailable_traders.shift if @unavailable_traders.size >= MAX_UNAVAILABLE_TRADERS
+        @unavailable_traders[code] = @clock.call + UNAVAILABLE_TRADER_TTL_SECONDS
+      end
+    end
+
     def suggestions(followed, removed, slots)
       return [] unless slots.positive?
 
-      skip = followed.map(&:first)
+      unavailable = @unavailable_traders_lock.synchronize do
+        now = @clock.call
+        @unavailable_traders.delete_if { |_code, until_time| until_time <= now }
+        @unavailable_traders.keys
+      end
+      skip = followed.map(&:first) + unavailable
       picks = removed && !skip.include?(removed.first) ? [[removed.first, removed.last, nil]] : []
       skip += picks.map(&:first)
       (1..LEADER_PAGES).each do |page|
