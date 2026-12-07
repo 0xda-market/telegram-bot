@@ -41,6 +41,10 @@ module ZeroXDA::Market::TelegramBot
           lead_watch_action(callback, "b", nil)
         when LEAD_WATCH_NOOP_CALLBACK
           lead_watch_action(callback, "n", nil)
+        when /\Adigest:(details|hide):([1-9]\d{0,17})\z/
+          lead_watch_action(callback, Regexp.last_match(1), Regexp.last_match(2))
+        when /\Abank:(positions|traders|settings|screening)\z/
+          lead_watch_action(callback, Regexp.last_match(1), nil)
         when BUDGET_SUBSCRIPTIONS_CALLBACK
           lead_watch_action(callback, "l", nil)
         else

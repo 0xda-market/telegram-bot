@@ -37,13 +37,14 @@ module ZeroXDA::Market::TelegramBot
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_digest: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
                    now: -> { Time.now.utc })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
       @cards = cards
       @close_card = close_card
+      @close_digest = close_digest
       @logger = logger
       @clock = clock
       @now = now
@@ -112,7 +113,14 @@ module ZeroXDA::Market::TelegramBot
       attempts = 0
       begin
         workspace = workspace_for(broker)
-        deliver(workspace, opening, offers, edit)
+        if @close_digest && !edit && opening.dig("artifact", "artifact_kind") == "trading.lead-close"
+          ref = row.fetch("notification_id").to_s
+          @close_digest.with_close(broker.fetch(:telegram_user_id), ref, opening.dig("artifact", "payload")) do
+            deliver(workspace, opening, [{ "id" => "close_details", "ref" => ref }])
+          end
+        else
+          deliver(workspace, opening, offers, edit)
+        end
         finish_replacement(broker, opening_id) if edit
         "sent"
       rescue PrismHubClient::Denied

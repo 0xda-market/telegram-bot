@@ -22,7 +22,7 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
-    ACTIONS = %w[s u d r c y b n l].freeze
+    ACTIONS = %w[s u d r c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
@@ -71,8 +71,8 @@ module ZeroXDA::Market::TelegramBot
         why_price_ran_past_entry: "ціна вже пішла за входом",
         why_leverage_too_high: "плече трейдера %<leverage>s× вище за %<max>s×: його ліквідує дрібний рух, а сигнал приходить із запізненням",
         why_thin_record: "про трейдера виміряно %<measured>s угод із потрібних %<min>s: замало, щоб довіряти його влучанню",
-        budget_current: "💼 Ваш бюджет: %<budget>s USDT. Змінити: /budget 300",
-        budget_none: "Бюджет не задано. Вкажіть суму в USDT, яку готові ризикувати: /budget 300",
+        budget_current: "Бюджет особистих паперових позицій: %<budget>s USDT",
+        budget_none: "Бюджет не задано для особистих паперових позицій.",
         budget_heading: "📌 Trading Lab · Бюджет",
         budget_subscriptions: "Підписки",
         budget_exposure_unavailable: "Дані про твої активні паперові позиції недоступні.",
@@ -109,12 +109,17 @@ module ZeroXDA::Market::TelegramBot
         verdict_mixed: "🟡 змішаний",
         verdict_rarely_misses: "🟢 рідко промазує",
         record_numbers: "%<trades>s · влучання не менше %<bound>s · середній %<avg>s на угоду",
-        bank_title: "💼 Паперовий банк Trading Lab — віртуальні гроші, не реальні",
+        bank_title: "💼 Паперовий банк Trading Lab",
         bank_start: "Старт %<date>s · %<cash>s USDT · %<share>s капіталу на угоду",
         bank_equity: "Капітал: %<equity>s USDT (%<return>s)",
         bank_trades: "Закрито угод: %<closed>s · виграшів %<wins>s · програшів %<losses>s · просадка %<drawdown>s",
         bank_open: "Відкрито копій: %<count>s · нереалізовано %<pnl>s USDT",
-        bank_traders: "За трейдерами:",
+        bank_traders: "За трейдерами",
+        bank_positions_label: "Відкриті копії",
+        bank_settings: "Змінити бюджет",
+        bank_screening: "Скринер",
+        bank_result: "Від старту: %<pnl>s USDT",
+        bank_closed: "Закриті копії (%<count>d): %<pnl>s USDT",
         bank_trader: "• %<code>s: %<pnl>s USDT за %<trades>s",
         bank_empty: "Угод ще не було: банк чекає на нові відкриття відібраних трейдерів.",
         bank_missing: "Паперовий банк ще не запущено.",
@@ -180,8 +185,8 @@ module ZeroXDA::Market::TelegramBot
         why_price_ran_past_entry: "the price has already run past the entry",
         why_leverage_too_high: "the trader's leverage %<leverage>s× is above %<max>s×: a small move liquidates it and the signal arrives late",
         why_thin_record: "only %<measured>s of the %<min>s trades needed have been measured for this trader: too few to trust the hit rate",
-        budget_current: "💼 Your budget: %<budget>s USDT. Change it: /budget 300",
-        budget_none: "No budget set. Send the amount in USDT you are ready to risk: /budget 300",
+        budget_current: "Personal paper position budget: %<budget>s USDT",
+        budget_none: "No budget set for personal paper positions.",
         budget_heading: "📌 Trading Lab · Budget",
         budget_subscriptions: "Subscriptions",
         budget_exposure_unavailable: "Your active paper positions are unavailable.",
@@ -218,12 +223,17 @@ module ZeroXDA::Market::TelegramBot
         verdict_mixed: "🟡 mixed",
         verdict_rarely_misses: "🟢 rarely misses",
         record_numbers: "%<trades>s · hit rate at least %<bound>s · average %<avg>s per trade",
-        bank_title: "💼 Trading Lab paper bank — virtual money, not real",
+        bank_title: "💼 Trading Lab paper bank",
         bank_start: "Started %<date>s · %<cash>s USDT · %<share>s of equity per trade",
         bank_equity: "Equity: %<equity>s USDT (%<return>s)",
         bank_trades: "Closed trades: %<closed>s · won %<wins>s · lost %<losses>s · drawdown %<drawdown>s",
         bank_open: "Open copies: %<count>s · unrealized %<pnl>s USDT",
-        bank_traders: "By trader:",
+        bank_traders: "By trader",
+        bank_positions_label: "Open copies",
+        bank_settings: "Change budget",
+        bank_screening: "Screener",
+        bank_result: "Since start: %<pnl>s USDT",
+        bank_closed: "Closed copies (%<count>d): %<pnl>s USDT",
         bank_trader: "• %<code>s: %<pnl>s USDT over %<trades>s",
         bank_empty: "No trades yet: the bank waits for new openings of the chosen traders.",
         bank_missing: "The paper bank has not started yet.",
@@ -269,10 +279,11 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, clock: -> { Time.now.utc })
       @clock = clock
       @hub = hub
       @cards = cards
+      @close_digest = close_digest
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
@@ -837,7 +848,17 @@ module ZeroXDA::Market::TelegramBot
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
       chat_id = chat.fetch("id")
-      return open_budget_subscriptions(callback, user.fetch("id"), owner, chat_id, locale) if action == "l"
+      if %w[details hide].include?(action)
+        @close_digest&.press(chat_id, callback.dig("message", "message_id"), action, unique_code)
+        return answer(callback, nil)
+      end
+      if %w[l positions traders settings].include?(action)
+        return bank_action(callback, action, user.fetch("id"), owner, chat_id, locale)
+      end
+      if action == "screening"
+        @telegram.send_message(chat_id: chat_id, text: screen_lines(locale).join("\n"))
+        return answer(callback, nil)
+      end
 
       if LIST_ACTIONS.include?(action)
         return with_watch_panel(owner, chat_id) do |panel|
@@ -880,12 +901,31 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    def open_budget_subscriptions(callback, user_id, owner, chat_id, locale)
+    def bank_action(callback, action, user_id, owner, chat_id, locale)
       current = with_bank_lock(chat_id) { read_bank_binding(chat_id) }
       slot = bank_slot(current)
       pressed = callback.dig("message", "message_id")
       unless current && current[:owner] == user_id && pressed && [slot.current, slot.candidate].include?(pressed)
         return answer(callback, text(locale, :list_replaced))
+      end
+
+      unless action == "l"
+        body = case action
+               when "settings" then text(locale, :budget_invalid)
+               when "traders"
+                 rows = @lab.paper_bank.fetch("by_trader").first(20)
+                 rows.map do |item|
+                   format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]),
+                          trades: trades_text(locale, item["trades"], accusative: true))
+                 end.join("\n")
+               when "positions"
+                 @lab.paper_bank.fetch("open_positions").first(30).map do |item|
+                   "#{item['instrument']} #{item['side']} · #{signed_plain(item['unrealized_pnl'])} USDT"
+                 end.join("\n")
+               end
+        label = { "settings" => :bank_settings, "positions" => :bank_positions_label, "traders" => :bank_traders }.fetch(action)
+        @telegram.send_message(chat_id: chat_id, text: [text(locale, label), body.empty? ? "—" : body].join("\n"))
+        return answer(callback, nil)
       end
 
       # A press asks to see the list, so it goes to the bottom of the chat like /watch_list. Editing an
@@ -1048,11 +1088,14 @@ module ZeroXDA::Market::TelegramBot
     def bank_store(chat_id) = PStore.new(File.join(@list_state_dir, "bank-#{Integer(chat_id)}.pstore"))
 
     def bank_keyboard(locale)
-      keyboard([[{ text: text(locale, :budget_subscriptions), callback_data: "wl" }]])
+      keyboard([[{ text: text(locale, :budget_subscriptions), callback_data: "wl" },
+                 { text: text(locale, :bank_positions_label), callback_data: "bank:positions" }],
+                [{ text: text(locale, :bank_traders), callback_data: "bank:traders" },
+                 { text: text(locale, :bank_settings), callback_data: "bank:settings" }]])
     end
 
     def bank_report(locale)
-      [text(locale, :bank_title), ""] + bank_lines(locale) + [""] + screen_lines(locale) + ["", text(locale, :bank_disclaimer)]
+      [text(locale, :bank_title)] + bank_lines(locale)
     end
 
     def bank_text(locale, user_id, report: bank_report(locale), refresh: false)
@@ -1060,7 +1103,7 @@ module ZeroXDA::Market::TelegramBot
       return unless snapshot
 
       budget, positions = snapshot
-      lines = [text(locale, :budget_heading), budget, "", *report]
+      lines = [*report, "", budget]
       lines.concat(["", *positions]) unless positions.empty?
       lines.join("\n")
     end
@@ -1196,7 +1239,8 @@ module ZeroXDA::Market::TelegramBot
         end
       end
       rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
-      [body, rows.empty? ? nil : keyboard(rows)]
+      rows << [{ text: text(locale, :bank_screening), callback_data: "bank:screening" }]
+      [body, keyboard(rows)]
     end
 
     # One block per trader, numbered like his button. `detail` 2 shows everything, 1 drops the 7/30/90
@@ -1418,25 +1462,20 @@ module ZeroXDA::Market::TelegramBot
     def bank_lines(locale)
       bank = @lab.paper_bank
       rules = bank.fetch("rules")
-      lines = [
-        format(text(locale, :bank_start), date: bank.fetch("started_at").to_s[0, 10], cash: plain(rules["starting_cash"], places: 2),
-                                          share: percent(rules["stake_share"], signed: false)),
-        format(text(locale, :bank_equity), equity: plain(bank["equity"], places: 2), return: percent(bank["return"]))
-      ]
+      equity = BigDecimal(bank.fetch("equity").to_s)
+      start = BigDecimal(rules.fetch("starting_cash").to_s)
       closed = bank.fetch("trades_closed").to_i
       open = bank.fetch("open_positions").size
-      return lines + [text(locale, :bank_empty)] if closed.zero? && open.zero?
-
-      lines << format(text(locale, :bank_trades), closed: closed, wins: bank["wins"], losses: bank["losses"],
-                                                  drawdown: percent(bank["max_drawdown_realized"], signed: false))
-      lines << format(text(locale, :bank_open), count: open, pnl: signed_plain(bank["unrealized_pnl"]))
-      traders = bank.fetch("by_trader").first(5)
-      return lines if traders.empty?
-
-      lines + [text(locale, :bank_traders)] + traders.map do |item|
-        format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]),
-                                          trades: trades_text(locale, item["trades"], accusative: true))
-      end
+      lines = [
+        format(text(locale, :bank_equity), equity: plain(bank["equity"], places: 2), return: percent(bank["return"])),
+        format(text(locale, :bank_result), pnl: signed_plain((equity - start).to_s("F"))),
+        format(text(locale, :bank_closed), count: closed, pnl: signed_plain(bank["realized_pnl"])),
+        format(text(locale, :bank_open), count: open, pnl: signed_plain(bank["unrealized_pnl"])),
+        format(text(locale, :bank_start), date: bank.fetch("started_at").to_s[0, 10], cash: plain(rules["starting_cash"], places: 2),
+                                          share: percent(rules["stake_share"], signed: false))
+      ]
+      lines << text(locale, :bank_empty) if closed.zero? && open.zero?
+      lines
     rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
       [text(locale, :bank_missing)]
     end
@@ -1630,7 +1669,7 @@ module ZeroXDA::Market::TelegramBot
       words = card_words(status)
       message_id = card.fetch(:message_id)
       if card[:copying]
-        body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
+        body = [result_line(locale, status), format(text(locale, :card_closed), **words)].compact.join("\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
