@@ -432,7 +432,9 @@ in [RELEASING.md](RELEASING.md).
 ### Trading Lab weekly digest preview
 
 `bin/send_weekly_digest_preview` reads a one-message preview intent from
-`prism-hub-preview-trading-digest` on stdin. By default it reports only the
+`prism-hub-preview-trading-digest --workspace market --channel
+weekly-digest-preview` on stdin. The bot accepts only that context, and Hub
+keeps no client default, so the operator passes it. By default it reports only the
 number of active Market brokers/admins with a matching private Telegram
 identity and chat binding; it does not call Telegram. `--send` is a manually
 authorized one-off and requires a Telegram token and an existing persistent
