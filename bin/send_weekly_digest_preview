@@ -20,6 +20,7 @@ begin
   result = send ? delivery.deliver(intent) : delivery.preview(intent)
   puts JSON.generate(result.merge("mode" => send ? "send" : "preview"))
   exit 3 if result.fetch("unconfirmed", 0).positive?
+  exit 4 if result.fetch("failed", 0).positive?
 rescue ArgumentError, JSON::ParserError, KeyError, ZeroXDA::Market::TelegramBot::MarketAPI::Error
   warn "weekly digest preview failed"
   exit 2

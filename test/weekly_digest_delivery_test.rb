@@ -24,11 +24,30 @@ class WeeklyDigestDeliveryTest < Minitest::Test
       service = Bot::WeeklyDigestDelivery.new(market_api: market, telegram_api: telegram, receipts_path: path)
       assert_equal({"eligible" => 2}, service.preview(intent))
       assert_empty sent
-      assert_equal({"eligible" => 2, "sent" => 1, "already_attempted" => 0, "unconfirmed" => 1}, service.deliver(intent))
+      assert_equal({"eligible" => 2, "sent" => 1, "already_attempted" => 0, "unconfirmed" => 1, "failed" => 0}, service.deliver(intent))
       assert_equal [["1", "Дайджест"], ["2", "Дайджест"]], sent
       another = Bot::WeeklyDigestDelivery.new(market_api: market, telegram_api: telegram, receipts_path: path)
       assert_equal 2, another.deliver(intent).fetch("already_attempted")
       assert_equal 2, sent.size
+    end
+  end
+
+  def test_a_refused_send_may_be_tried_again_but_an_unanswered_one_may_not
+    market = Struct.new(:active_users).new([profile("broker", 1), profile("admin", 2)])
+    telegram = Object.new
+    sent = []
+    telegram.define_singleton_method(:send_message) do |chat_id:, text:|
+      sent << chat_id
+      raise Bot::TelegramAPI::Error.new("Too Many Requests: retry after 3", status: 429) if chat_id == "1" && sent.size == 1
+      raise Bot::TelegramAPI::Error, "timeout" if chat_id == "2"
+      {"message_id" => 90}
+    end
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "digest.pstore")
+      service = Bot::WeeklyDigestDelivery.new(market_api: market, telegram_api: telegram, receipts_path: path)
+      assert_equal({"eligible" => 2, "sent" => 0, "already_attempted" => 0, "unconfirmed" => 1, "failed" => 1}, service.deliver(intent))
+      assert_equal({"eligible" => 2, "sent" => 1, "already_attempted" => 1, "unconfirmed" => 0, "failed" => 0}, service.deliver(intent))
+      assert_equal %w[1 2 1], sent
     end
   end
 

@@ -438,4 +438,5 @@ identity and chat binding; it does not call Telegram. `--send` is a manually
 authorized one-off and requires a Telegram token and an existing persistent
 storage directory for `WEEKLY_DIGEST_PREVIEW_RECEIPTS_PATH`. Keep the same
 intent and receipt file when checking the run. An ambiguous send is never
-retried automatically. No schedule or other recipients are enabled here.
+retried automatically (exit 3). A send Telegram refused, such as 429, counts as
+`failed` (exit 4), and running the same intent again tries only those chats. No schedule or other recipients are enabled here.

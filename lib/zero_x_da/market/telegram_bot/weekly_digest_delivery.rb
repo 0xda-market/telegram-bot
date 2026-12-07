@@ -32,7 +32,7 @@ module ZeroXDA::Market::TelegramBot
       raise ArgumentError, "Telegram and durable receipt storage are required" unless @telegram && @receipts
       artifact_id, body = issue(intent)
       recipients = recipient_chats
-      counts = {"eligible" => recipients.size, "sent" => 0, "already_attempted" => 0, "unconfirmed" => 0}
+      counts = {"eligible" => recipients.size, "sent" => 0, "already_attempted" => 0, "unconfirmed" => 0, "failed" => 0}
       recipients.each do |chat_id|
         key = "#{artifact_id}:#{chat_id}"
         unless claim(key)
@@ -46,9 +46,15 @@ module ZeroXDA::Market::TelegramBot
           else
             counts["unconfirmed"] += 1
           end
-        rescue TelegramAPI::Error
-          # A timeout may mean the message was already sent. Do not retry automatically.
-          counts["unconfirmed"] += 1
+        rescue TelegramAPI::Error => error
+          if error.status
+            # Telegram answered with a refusal, so nothing was sent: a later run may try this chat again.
+            release(key)
+            counts["failed"] += 1
+          else
+            # No answer may mean the message was already sent. Do not retry automatically.
+            counts["unconfirmed"] += 1
+          end
         end
       end
       counts
@@ -80,6 +86,13 @@ module ZeroXDA::Market::TelegramBot
           chat
         end
       end.uniq
+    end
+
+    def release(key)
+      File.open(@claim_lock, File::RDWR | File::CREAT, 0o600) do |lock|
+        raise IOError, "could not lock receipt store" unless lock.flock(File::LOCK_EX)
+        @receipts.transaction { @receipts.delete(key) }
+      end
     end
 
     def claim(key)
