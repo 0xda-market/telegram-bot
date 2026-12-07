@@ -44,7 +44,7 @@ module ZeroXDA::Market::TelegramBot
 
     Rejected = Class.new(StandardError)
 
-    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil)
+    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil)
       raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
 
       @app = app
@@ -52,6 +52,7 @@ module ZeroXDA::Market::TelegramBot
       @secret = secret.to_s
       @logger = logger
       @cards = cards
+      @close_digest = close_digest
       @sent = {}
       @lock = Mutex.new
     end
@@ -103,7 +104,7 @@ module ZeroXDA::Market::TelegramBot
 
       valid = list.is_a?(Array) && list.size <= MAX_OFFERS && list.all? do |offer|
         offer.is_a?(Hash) && offer.keys.sort == %w[id ref] && OFFER_ID.match?(offer["id"].to_s) && OFFER_REF.match?(offer["ref"].to_s) &&
-          OFFER_LABELS.key?(offer["id"])
+          (OFFER_LABELS.key?(offer["id"]) || (@close_digest && offer["id"] == "close_details" && list.size == 1))
       end
       raise Rejected unless valid
 
@@ -118,6 +119,11 @@ module ZeroXDA::Market::TelegramBot
 
     # One delivery at a time, so two retries of one key never both send.
     def deliver(chat_id, text, key, offers, edit)
+      if offers.first&.fetch("id") == "close_details"
+        raise Rejected if edit
+        return @close_digest.deliver(chat_id, offers.first.fetch("ref"), text)
+      end
+
       # Do not hold the endpoint's global delivery lock while acquiring the card lock.
       # The close relay can already hold the card lock while Hub calls back to edit.
       if !edit && @cards && offers.size == 1 && offers.first["id"] == "follow"

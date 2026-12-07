@@ -108,12 +108,16 @@ hub_client = unless hub_base_url.empty? || hub_token.empty?
 position_cards = ZeroXDA::Market::TelegramBot::PositionCards.new(
   state_dir: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "cards")
 )
+require_relative "lib/zero_x_da/market/telegram_bot/close_digest"
+close_digest = ZeroXDA::Market::TelegramBot::CloseDigest.new(
+  telegram: telegram_api, directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "closes")
+)
 # Trader Watch subscription controls for the Market bot.
 lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
                  trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
                  web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client,
-                 cards: position_cards
+                 close_digest: close_digest, cards: position_cards
                )
              end
 lead_watch&.start_bank_refresh
@@ -184,7 +188,7 @@ bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
 if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
-    app: bot_app, telegram_api: telegram_api, secret: delivery_secret, cards: position_cards
+    app: bot_app, telegram_api: telegram_api, secret: delivery_secret, close_digest: close_digest, cards: position_cards
   )
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
     hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret
@@ -194,7 +198,7 @@ if hub_client
   if trading_lab_api
     ZeroXDA::Market::TelegramBot::PrismOpeningRelay.new(
       trading_lab_api: trading_lab_api, market_api: market_api,
-      hub: hub_client, cards: position_cards,
+      hub: hub_client, close_digest: close_digest, cards: position_cards,
       close_card: lead_watch && ->(chat_id, ref) { lead_watch.close_living_card(chat_id, ref) }
     ).start
   end
