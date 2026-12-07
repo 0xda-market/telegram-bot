@@ -437,8 +437,11 @@ weekly-digest-preview` on stdin. The bot accepts only that context, and Hub
 keeps no client default, so the operator passes it. By default it reports only the
 number of active Market brokers/admins with a matching private Telegram
 identity and chat binding; it does not call Telegram. `--send` is a manually
-authorized one-off and requires a Telegram token and an existing persistent
-storage directory for `WEEKLY_DIGEST_PREVIEW_RECEIPTS_PATH`. Keep the same
+authorized one-off and requires a Telegram token. Receipts go to
+`WEEKLY_DIGEST_PREVIEW_RECEIPTS_PATH`, or by default to
+`weekly-digest-receipts.pstore` in `WATCH_LIST_STATE_DIR`. `--audience admins`
+sends to active admins only, for a test; the default `brokers` means every active
+broker and admin. Chats a test already reached are not sent the same issue again. Keep the same
 intent and receipt file when checking the run. An ambiguous send is never
 retried automatically (exit 3). A send Telegram refused, such as 429, counts as
 `failed` (exit 4), and running the same intent again tries only those chats. No schedule or other recipients are enabled here.

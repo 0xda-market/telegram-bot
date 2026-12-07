@@ -2,12 +2,18 @@
 # frozen_string_literal: true
 
 require "json"
+require "optparse"
 require_relative "../lib/zero_x_da/market/telegram_bot/market_api"
 require_relative "../lib/zero_x_da/market/telegram_bot/weekly_digest_delivery"
 
 begin
-  raise ArgumentError, "expected no arguments or --send" unless [[], ["--send"]].include?(ARGV)
-  send = ARGV == ["--send"]
+  send = false
+  audience = "brokers"
+  OptionParser.new do |options|
+    options.on("--send") { send = true }
+    options.on("--audience NAME", ZeroXDA::Market::TelegramBot::WeeklyDigestDelivery::AUDIENCES.keys) { |value| audience = value }
+  end.parse!(ARGV)
+  raise ArgumentError, "unexpected arguments" unless ARGV.empty?
   max_bytes = 32 * 1024
   raw = $stdin.read(max_bytes + 1).to_s
   raise ArgumentError, "preview intent too large" if raw.bytesize > max_bytes
@@ -15,13 +21,15 @@ begin
   bot = ZeroXDA::Market::TelegramBot
   market = bot::MarketAPI.new(base_url: ENV.fetch("MARKET_API_URL"), token: ENV.fetch("MARKET_API_TOKEN"))
   telegram = bot::TelegramAPI.new(token: ENV.fetch("TELEGRAM_BOT_TOKEN")) if send
-  path = ENV.fetch("WEEKLY_DIGEST_PREVIEW_RECEIPTS_PATH") if send
-  delivery = bot::WeeklyDigestDelivery.new(market_api: market, telegram_api: telegram, receipts_path: path)
+  # Receipts live with the bot's other durable state unless a path is given.
+  path = ENV["WEEKLY_DIGEST_PREVIEW_RECEIPTS_PATH"].to_s
+  path = File.join(ENV.fetch("WATCH_LIST_STATE_DIR"), "weekly-digest-receipts.pstore") if send && path.empty?
+  delivery = bot::WeeklyDigestDelivery.new(market_api: market, telegram_api: telegram, receipts_path: (path if send), audience: audience)
   result = send ? delivery.deliver(intent) : delivery.preview(intent)
-  puts JSON.generate(result.merge("mode" => send ? "send" : "preview"))
+  puts JSON.generate(result.merge("mode" => send ? "send" : "preview", "audience" => audience))
   exit 3 if result.fetch("unconfirmed", 0).positive?
   exit 4 if result.fetch("failed", 0).positive?
-rescue ArgumentError, JSON::ParserError, KeyError, ZeroXDA::Market::TelegramBot::MarketAPI::Error
+rescue ArgumentError, OptionParser::ParseError, JSON::ParserError, KeyError, ZeroXDA::Market::TelegramBot::MarketAPI::Error
   warn "weekly digest preview failed"
   exit 2
 end
