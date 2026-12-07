@@ -1669,7 +1669,7 @@ module ZeroXDA::Market::TelegramBot
       words = card_words(status)
       message_id = card.fetch(:message_id)
       if card[:copying]
-        body = [result_line(locale, status), format(text(locale, :card_closed), **words)].compact.join("\n")
+        body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
