@@ -4,11 +4,15 @@ require "pstore"
 require "time"
 require "fileutils"
 require_relative "namespace"
+require_relative "telegram_api"
 
 module ZeroXDA::Market::TelegramBot
   # Each notification keeps its own receipt. Only standalone closes with the same
   # exchange minute, trader, contract, side and leverage share a Telegram message.
   class CloseDigest
+    # A send that got no answer from Telegram may have arrived. It is never sent again.
+    OutcomeUnknown = Class.new(StandardError)
+
     def initialize(telegram:, directory: nil)
       @telegram = telegram
       @directory = directory
@@ -32,12 +36,12 @@ module ZeroXDA::Market::TelegramBot
 
       key = [*payload.values_at("venue", "trader_code", "instrument", "side"), payload.dig("stake", "leverage"),
              Time.iso8601(payload.fetch("exchange_closed_at")).to_i / 60]
-      change(chat) do |groups|
+      message = change(chat) do |groups|
         known = groups.values.find { |group| group[:items].key?(ref) }
-        next known[:message] if known
+        next known[:message] || :unknown if known
 
         group = groups.values.reverse.find do |g|
-          next false unless g[:key] == key && !g[:hidden] && g[:items].size < 5
+          next false unless g[:key] == key && !g[:hidden] && g[:message] && g[:items].size < 5
 
           g[:items].values.sum { |_, text| text.length + 2 } + detail.length <= 4096
         end
@@ -57,11 +61,14 @@ module ZeroXDA::Market::TelegramBot
             group.delete(:message)
           end
         end
-        group[:message] ||= @telegram.send_message(chat_id: chat, text: body, reply_markup: markup).fetch("message_id")
+        group[:message] ||= send_group(chat, body, markup)
         groups[group[:first]] = group
         groups.shift while groups.size > 500
-        group[:message]
+        group[:message] || :unknown
       end
+      raise OutcomeUnknown, "Close message outcome is unknown" if message == :unknown
+
+      message
     end
 
     def press(chat, message, action, ref)
@@ -81,6 +88,15 @@ module ZeroXDA::Market::TelegramBot
     end
 
     private
+
+    # Keeps the group when Telegram gave no answer, so a retry finds it and sends nothing.
+    def send_group(chat, body, markup)
+      @telegram.send_message(chat_id: chat, text: body, reply_markup: markup).fetch("message_id")
+    rescue TelegramAPI::Error => error
+      raise unless error.status.nil?
+
+      nil
+    end
 
     def change(chat)
       @locks[chat.hash % @locks.size].synchronize do

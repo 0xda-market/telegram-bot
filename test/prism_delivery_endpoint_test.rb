@@ -138,6 +138,17 @@ class PrismDeliveryEndpointTest < Minitest::Test
                                     input: JSON.generate(base.merge(document)))
   end
 
+  def test_a_close_whose_send_outcome_is_unknown_is_not_retried_by_hub
+    digest = Object.new
+    def digest.deliver(*) = raise(Bot::CloseDigest::OutcomeUnknown)
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil,
+                                                                  close_digest: digest))
+    response = post(client, "offers" => [{ "id" => "close_details", "ref" => "71" }])
+    assert_equal 400, response.status, "Hub retries other statuses"
+    assert_equal "bot.delivery.outcome_unknown", json(response).dig("error", "code")
+  end
+
   def test_an_edit_changes_a_known_card_of_this_chat_and_keeps_its_id
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 42, ref: "77", message_id: 701)
