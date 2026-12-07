@@ -7,12 +7,14 @@ require_relative "telegram_api"
 module ZeroXDA::Market::TelegramBot
   # One approved preview issue from Hub. The caller supplies no Telegram destination.
   class WeeklyDigestDelivery
-    ROLES = %w[broker admin].freeze
+    # Who an issue goes to: admins alone for a test, or every broker and admin.
+    AUDIENCES = {"admins" => %w[admin], "brokers" => %w[broker admin]}.freeze
     PRIVATE_CHAT = /\A[1-9][0-9]{0,15}\z/
     ARTIFACT_ID = /\Apreview-[0-9a-f]{64}\z/
     CONTEXT = {"workspace" => "market", "channel" => "weekly-digest-preview"}.freeze
 
-    def initialize(market_api:, telegram_api: nil, receipts_path: nil)
+    def initialize(market_api:, telegram_api: nil, receipts_path: nil, audience: "brokers")
+      @roles = AUDIENCES.fetch(audience) { raise ArgumentError, "audience must be #{AUDIENCES.keys.join(" or ")}" }
       @market = market_api
       @telegram = telegram_api
       if receipts_path
@@ -81,7 +83,7 @@ module ZeroXDA::Market::TelegramBot
       @market.active_users.filter_map do |profile|
         attributes = profile.fetch("attributes")
         chat = attributes["telegram_chat_id"].to_s
-        if attributes["status"] == "active" && ROLES.include?(attributes["role"]) &&
+        if attributes["status"] == "active" && @roles.include?(attributes["role"]) &&
            PRIVATE_CHAT.match?(chat) && attributes["telegram_user_id"].to_s == chat
           chat
         end

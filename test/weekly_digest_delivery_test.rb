@@ -51,6 +51,13 @@ class WeeklyDigestDeliveryTest < Minitest::Test
     end
   end
 
+  def test_a_test_audience_reaches_only_admins
+    market = Struct.new(:active_users).new([profile("broker", 1), profile("admin", 2)])
+    assert_equal({"eligible" => 1}, Bot::WeeklyDigestDelivery.new(market_api: market, audience: "admins").preview(intent))
+    assert_equal({"eligible" => 2}, Bot::WeeklyDigestDelivery.new(market_api: market).preview(intent))
+    assert_raises(ArgumentError) { Bot::WeeklyDigestDelivery.new(market_api: market, audience: "everyone") }
+  end
+
   def test_rejects_other_artifacts_routes_and_multimessage_output_before_reading_users
     service = Bot::WeeklyDigestDelivery.new(market_api: Object.new)
     assert_raises(ArgumentError) { service.preview(intent.merge("artifact_kind" => "mail.digest")) }
