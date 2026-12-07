@@ -7,6 +7,7 @@ require "json"
 require "rack"
 require_relative "telegram_api"
 require_relative "position_card_labels"
+require_relative "close_digest"
 
 module ZeroXDA::Market::TelegramBot
   # The Market bot's side of Prism Hub's bot delivery contract (HttpBotDeliveryGateway):
@@ -72,6 +73,9 @@ module ZeroXDA::Market::TelegramBot
       [200, JSON_HEADERS, [JSON.generate("status" => "ok", "delivery" => { "idempotency_key" => key, "provider_message_id" => message_id })]]
     rescue JSON::ParserError, Rejected
       error(400, "bot.delivery.invalid_request")
+    rescue CloseDigest::OutcomeUnknown
+      # Hub does not retry a 400, so a message that may have arrived is not sent twice.
+      error(400, "bot.delivery.outcome_unknown")
     rescue TelegramAPI::Error => failure
       telegram_failure(failure)
     end
