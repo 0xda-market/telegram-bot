@@ -1,0 +1,46 @@
+# © 2026 aiaiaiai · aiaiaiai.org
+# SPDX-License-Identifier: MIT
+
+# Asks aiaiaiai-org/infra for a read-only, counts-only summary of this bot's container logs and prints
+# the answer: counts of a fixed vocabulary of tokens (HTTP statuses, timeout, unavailable, failed),
+# the container's state and restarts. It prints no log line and holds no credential for infra: it files
+# a request in this repository and reads infra's public answer (infra docs/producer-diagnostics.md).
+# Changes nothing on any server.
+name: Request log summary
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: Window of the summary in hours (1-168)
+        required: true
+        type: string
+        default: '6'
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: request-log-summary
+  cancel-in-progress: false
+
+jobs:
+  request:
+    name: Request and read the log summary
+    # Infra honours only requests made from the default branch.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Request the summary and wait for infra's answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOURS: ${{ inputs.hours }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$HOURS" =~ ^[0-9]{1,3}$ ]]
+          scripts/request-log-summary.sh "$HOURS"
