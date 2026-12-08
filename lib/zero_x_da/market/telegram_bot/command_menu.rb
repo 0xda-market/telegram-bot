@@ -11,6 +11,7 @@ module ZeroXDA::Market::TelegramBot
     module CommandMenu
       COPY = {
         "en_US" => {
+          simulate: "⏱ Replay a paper bank",
           watch: "👀 follow a trader",
           watch_list: "📋 my subscriptions",
           bank: "💼 paper bank",
@@ -28,6 +29,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ set currency price"
         },
         "uk_UA" => {
+          simulate: "⏱ Симуляція банку",
           watch: "👀 стежити за трейдером",
           watch_list: "📋 мої підписки",
           bank: "💼 паперовий банк",
@@ -45,6 +47,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ встановити ціну валюти"
         },
         "ru_RU" => {
+          simulate: "⏱ Симуляция банка",
           watch: "👀 следить за трейдером",
           watch_list: "📋 мои подписки",
           bank: "💼 бумажный банк",
@@ -62,6 +65,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ установить цену валюты"
         },
         "fr_FR" => {
+          simulate: "⏱ Simuler un portefeuille",
           watch: "👀 suivre un trader",
           watch_list: "📋 mes abonnements",
           bank: "💼 banque fictive",
@@ -79,6 +83,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ définir le prix d’une devise"
         },
         "es_ES" => {
+          simulate: "⏱ Simular una cartera",
           watch: "👀 seguir a un trader",
           watch_list: "📋 mis suscripciones",
           bank: "💼 banco simulado",
@@ -96,6 +101,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ establecer precio de moneda"
         },
         "de_DE" => {
+          simulate: "⏱ Bank simulieren",
           watch: "👀 Trader folgen",
           watch_list: "📋 meine Abos",
           bank: "💼 Papier-Bank",
@@ -116,7 +122,7 @@ module ZeroXDA::Market::TelegramBot
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
       # /watch still works, as the same screen as /watch_list, but is not advertised twice.
-      WATCH_COMMANDS = %i[watch_list bank budget].freeze
+      WATCH_COMMANDS = %i[watch_list bank budget simulate].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze

@@ -166,6 +166,14 @@ module ZeroXDA::Market::TelegramBot
               named_errors: %w[opening_not_found])
     end
 
+    def subscription_replay(owner:, unique_code:, budget:, days:)
+      uri = endpoint("/v1/watch/subscription-replay")
+      request = watch_request(Net::HTTP::Post, uri, owner)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(unique_code: unique_code, budget: budget, days: days)
+      perform(uri, request, "subscription replay")
+    end
+
     def watch_subscriptions(owner:)
       uri = endpoint("/v1/watch/subscriptions")
       perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")

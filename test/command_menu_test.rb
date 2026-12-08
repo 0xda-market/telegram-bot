@@ -30,7 +30,7 @@ class CommandMenuTest < Minitest::Test
     admin = { "attributes" => { "role" => "admin" } }
     client = { "attributes" => { "role" => "client" } }
 
-    assert_equal %w[buy status ready watch_list bank budget], names.call(CommandMenu.for_user(broker, locale: "en_US", watch: true))
+    assert_equal %w[buy status ready watch_list bank budget simulate], names.call(CommandMenu.for_user(broker, locale: "en_US", watch: true))
     assert_equal %w[buy status ready], names.call(CommandMenu.for_user(broker, locale: "en_US"))
     assert_equal %w[buy watch_list bank budget], names.call(CommandMenu.for_user(admin, locale: "en_US", watch: true)).first(4)
     refute_includes names.call(CommandMenu.for_user(admin, locale: "en_US")), "watch"
@@ -66,7 +66,7 @@ class CommandMenuTest < Minitest::Test
       *CommandMenu.broker,
       *CommandMenu.admin(watch: true)
     ].map { |item| "/#{item.fetch(:command)}" }.uniq.sort
-    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch_list", "/bank", "/budget"]).uniq.sort
+    dispatcher_commands = (Bot::SUPPORTED_COMMANDS + ["/ready", "/watch_list", "/bank", "/budget", "/simulate"]).uniq.sort
 
     assert_equal menu_commands, dispatcher_commands
     assert_includes dispatcher_commands, "/ready"

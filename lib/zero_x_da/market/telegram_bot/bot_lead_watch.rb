@@ -14,13 +14,28 @@ module ZeroXDA::Market::TelegramBot
       super(**options)
     end
 
+    def handle(update)
+      message = update["message"]
+      if @lead_watch && message && message["text"] && !message["text"].start_with?("/") &&
+         @lead_watch.respond_to?(:replay_reply?) && @lead_watch.replay_reply?(message)
+        return @lead_watch.start_replay(message, message["text"])
+      end
+      super
+    end
+
     private
+
+    def handle_callback(callback)
+      return @lead_watch.replay_callback(callback) if @lead_watch && BankReplay::ACTION.match?(callback["data"].to_s)
+      super
+    end
 
     def watch_commands_available?
       !@lead_watch.nil?
     end
 
     def dispatch_command(command, message, argument)
+      return @lead_watch.start_replay(message, argument) if @lead_watch && command == "/simulate"
       if @lead_watch && command == "/start" && (focus = /\Afocus_([1-9]\d{0,17})\z/.match(argument.to_s))
         return @lead_watch.focus_opening(message, focus[1])
       end
