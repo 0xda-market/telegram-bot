@@ -102,6 +102,8 @@ dependent work.
 
 ### Verification
 
+Before merging, refresh the default branch and verify that the tested PR head includes its current tip. If the base advanced, integrate it into the task branch and wait for required CI on the resulting head. Check the base again immediately before merge.
+
 Treat CI as the authoritative correctness gate where CI exists.
 
 Full CI may include formatting, linting, static analysis, tests, contract
