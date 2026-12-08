@@ -14,6 +14,15 @@ module ZeroXDA::Market::TelegramBot
       super(**options)
     end
 
+    def handle(update)
+      message = update["message"]
+      if @lead_watch && message && message["text"] && !message["text"].start_with?("/") &&
+         @lead_watch.respond_to?(:replay_reply?) && @lead_watch.replay_reply?(message)
+        return @lead_watch.start_replay(message, message["text"])
+      end
+      super
+    end
+
     private
 
     def watch_commands_available?
@@ -21,6 +30,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def dispatch_command(command, message, argument)
+      return @lead_watch.start_replay(message, argument) if @lead_watch && command == "/simulate"
       if @lead_watch && command == "/start" && (focus = /\Afocus_([1-9]\d{0,17})\z/.match(argument.to_s))
         return @lead_watch.focus_opening(message, focus[1])
       end
@@ -53,6 +63,8 @@ module ZeroXDA::Market::TelegramBot
 
     def lead_watch_action(callback, action, unique_code)
       return super unless @lead_watch
+
+      return @lead_watch.replay_callback(callback) if action == "replay"
 
       @lead_watch.handle_action(callback, action, unique_code)
     end

@@ -179,6 +179,33 @@ class LeadWatchAlertsTest < Minitest::Test
       "message" => { "message_id" => 55, "chat" => { "id" => from, "type" => "private" } } }
   end
 
+  def test_replay_budget_trader_and_days_use_one_playback_message
+    lab = FakeLab.new
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      { "subscriptions" => [{ "label" => "Alice", "unique_code" => CODE, "replay_days" => 14 }] }
+    end
+    lab.define_singleton_method(:subscription_replay) do |**args|
+      calls << args
+      { "frames" => [{ "at" => "2026-12-01T00:00:00Z", "cash" => "101.2", "allocated" => {},
+                       "closed" => 1, "skipped" => 0 }] }
+    end
+    service, telegram = alerts(lab, [user(1)])
+    update = callback("")
+    message = update.fetch("message").merge("from" => update.fetch("from"))
+    service.start_replay(message, nil)
+    assert telegram.sent.last.dig(:reply_markup, :force_reply)
+    service.start_replay(message, "100 USDT")
+    choose = telegram.sent.last.dig(:reply_markup, :inline_keyboard, 0, 0, :callback_data)
+    service.replay_callback(callback(choose))
+    buttons = telegram.edits.last.dig(:reply_markup, :inline_keyboard).flatten
+    assert_equal((1..14).map(&:to_s), buttons.map { |b| b[:text] })
+    service.replay_callback(callback(buttons.last[:callback_data])).value
+    assert_equal({ owner: owner(1), unique_code: CODE, budget: "100", days: 14 }, lab.calls.last)
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }.uniq
+    assert_includes telegram.edits.last[:text], "101.20 USDT"
+    assert_includes telegram.edits.last[:text], "Симуляцію завершено"
+  end
+
   def test_follow_replaces_the_message_with_the_result_and_the_90_day_record
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1)])

@@ -3,6 +3,7 @@
 require_relative "namespace"
 
 require_relative "i18n"
+require_relative "bank_replay"
 
 module ZeroXDA::Market::TelegramBot
     module StatusCards
@@ -25,6 +26,8 @@ module ZeroXDA::Market::TelegramBot
 
       def handle_callback(callback)
         case callback.fetch("data").to_s
+        when BankReplay::ACTION
+          lead_watch_action(callback, "replay", nil)
         when ACCOUNT_CALLBACK
           refresh_account_status(callback)
         when SERVERS_CALLBACK

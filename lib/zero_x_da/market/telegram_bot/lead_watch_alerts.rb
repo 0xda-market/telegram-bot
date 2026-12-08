@@ -11,6 +11,7 @@ require "time"
 require "prism_bot_core"
 
 require_relative "namespace"
+require_relative "bank_replay"
 require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
@@ -22,6 +23,7 @@ require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
+    include BankReplay
     ACTIONS = %w[s u d r c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
@@ -280,6 +282,8 @@ module ZeroXDA::Market::TelegramBot
     }.freeze
 
     def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, clock: -> { Time.now.utc })
+      @replay_lock = Mutex.new
+      @replay_chats = {}
       @clock = clock
       @hub = hub
       @cards = cards
