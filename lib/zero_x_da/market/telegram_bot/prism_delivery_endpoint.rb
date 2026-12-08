@@ -31,6 +31,10 @@ module ZeroXDA::Market::TelegramBot
     OFFERS_KEY = "offers"
     # Hub may ask to change a message this bot sent earlier instead of sending a new one.
     EDIT_KEY = "edit_message_id"
+    # Hub may carry a picture to show above the text, as a link preview of this address. The text
+    # stays plain (no parse mode), so nothing in it can be read as markup.
+    PREVIEW_KEY = "preview_url"
+    PREVIEW_URL = %r{\Ahttps://[a-z0-9][a-z0-9.-]{0,120}/[!-~]{0,380}\z}
     MAX_OFFERS = 4
     OFFER_ID = /\A[a-z][a-z0-9_]{0,31}\z/
     OFFER_REF = /\A[0-9]{1,18}\z/
@@ -68,8 +72,8 @@ module ZeroXDA::Market::TelegramBot
       body = request.body.read(MAX_BODY_BYTES + 1).to_s
       return error(413, "bot.delivery.payload_too_large") if body.bytesize > MAX_BODY_BYTES
 
-      chat_id, text, key, offers, edit = parse(body)
-      message_id = deliver(chat_id, text, key, offers, edit)
+      chat_id, text, key, offers, edit, preview = parse(body)
+      message_id = deliver(chat_id, text, key, offers, edit, preview)
       [200, JSON_HEADERS, [JSON.generate("status" => "ok", "delivery" => { "idempotency_key" => key, "provider_message_id" => message_id })]]
     rescue JSON::ParserError, Rejected
       error(400, "bot.delivery.invalid_request")
@@ -84,7 +88,7 @@ module ZeroXDA::Market::TelegramBot
 
     def parse(body)
       document = JSON.parse(body)
-      raise Rejected unless document.is_a?(Hash) && (KEYS - document.keys).empty? && (document.keys - KEYS - [OFFERS_KEY, EDIT_KEY]).empty?
+      raise Rejected unless document.is_a?(Hash) && (KEYS - document.keys).empty? && (document.keys - KEYS - [OFFERS_KEY, EDIT_KEY, PREVIEW_KEY]).empty?
 
       chat_id = document["chat_id"]
       text = document["text"]
@@ -98,7 +102,10 @@ module ZeroXDA::Market::TelegramBot
       # Only a message this bot keeps as a position card in this chat may be changed, never any other.
       raise Rejected if edit && !@cards&.known_message?(chat_id: chat_id, message_id: edit)
 
-      [chat_id, text, key, offers(document[OFFERS_KEY]), edit]
+      preview = document[PREVIEW_KEY]
+      raise Rejected unless preview.nil? || (preview.is_a?(String) && PREVIEW_URL.match?(preview))
+
+      [chat_id, text, key, offers(document[OFFERS_KEY]), edit, preview && { url: preview, show_above_text: true }]
     end
 
     # Each offer must be one this bot can draw and a reference it can carry back; anything else refuses the
@@ -122,7 +129,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # One delivery at a time, so two retries of one key never both send.
-    def deliver(chat_id, text, key, offers, edit)
+    def deliver(chat_id, text, key, offers, edit, preview = nil)
       if offers.first&.fetch("id") == "close_details"
         raise Rejected if edit
         return @close_digest.deliver(chat_id, offers.first.fetch("ref"), text)
@@ -132,7 +139,7 @@ module ZeroXDA::Market::TelegramBot
       # The close relay can already hold the card lock while Hub calls back to edit.
       if !edit && @cards && offers.size == 1 && offers.first["id"] == "follow"
         ref = offers.first.fetch("ref")
-        message_id = deliver_opening(chat_id, ref, text)
+        message_id = deliver_opening(chat_id, ref, text, preview)
         return @lock.synchronize do
           @sent.shift while @sent.size >= MAX_REMEMBERED
           @sent[key] = message_id
@@ -146,10 +153,10 @@ module ZeroXDA::Market::TelegramBot
         markup = keyboard(offers)
         message_id = if edit
                        # The card stays where it is; an edit without offers takes its buttons away.
-                       @telegram.edit_message_text(chat_id: chat_id, message_id: edit, text: text, reply_markup: markup || { inline_keyboard: [] })
+                       @telegram.edit_message_text(chat_id: chat_id, message_id: edit, text: text, reply_markup: markup || { inline_keyboard: [] }, **preview_option(preview))
                        edit
                      else
-                       message = markup ? @telegram.send_message(chat_id: chat_id, text: text, reply_markup: markup) : @telegram.send_message(chat_id: chat_id, text: text)
+                       message = @telegram.send_message(chat_id: chat_id, text: text, **(markup ? { reply_markup: markup } : {}), **preview_option(preview))
                        message.fetch("message_id")
                      end
         # The card for an opening is the message its offer rides on; the reference is the opening.
@@ -159,7 +166,7 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def deliver_opening(chat_id, ref, text)
+    def deliver_opening(chat_id, ref, text, preview = nil)
       @cards.with_card_lock(chat_id, ref) do
         card = @cards.find(chat_id: chat_id, ref: ref)
         unless card
@@ -167,7 +174,7 @@ module ZeroXDA::Market::TelegramBot
           locale = @cards.locale_of(chat_id)
           buttons = { inline_keyboard: [[{ text: PositionCardLabels.text(locale, :watch), callback_data: "o:watch:#{ref}" },
                                           { text: PositionCardLabels.text(locale, :hide), callback_data: "o:hide:#{ref}" }]] }
-          message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons)
+          message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons, **preview_option(preview))
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
         end
 
@@ -181,6 +188,10 @@ module ZeroXDA::Market::TelegramBot
 
         card.fetch(:message_id)
       end
+    end
+
+    def preview_option(preview)
+      preview ? { link_preview_options: preview } : {}
     end
 
     def telegram_failure(failure)
