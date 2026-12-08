@@ -115,7 +115,9 @@ module ZeroXDA::Market::TelegramBot
             edit_message(id, panel, lines.join("\n"), nil)
             sleep 1.6 unless last
           end
-        rescue TradingLabAPI::Error, KeyError, TelegramAPI::Error => error
+        rescue TelegramAPI::Error => error
+          warn "Subscription replay delivery interrupted (#{error.class})"
+        rescue TradingLabAPI::Error, ArgumentError, KeyError => error
           warn "Subscription replay interrupted (#{error.class})"
           edit_message(id, panel, uk ? "Симуляцію перервано. /simulate" : "Replay interrupted. /simulate", nil)
         ensure

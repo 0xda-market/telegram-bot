@@ -25,11 +25,6 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    def handle_callback(callback)
-      return @lead_watch.replay_callback(callback) if @lead_watch && BankReplay::ACTION.match?(callback["data"].to_s)
-      super
-    end
-
     def watch_commands_available?
       !@lead_watch.nil?
     end
@@ -68,6 +63,8 @@ module ZeroXDA::Market::TelegramBot
 
     def lead_watch_action(callback, action, unique_code)
       return super unless @lead_watch
+
+      return @lead_watch.replay_callback(callback) if action == "replay"
 
       @lead_watch.handle_action(callback, action, unique_code)
     end
