@@ -206,6 +206,25 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.edits.last[:text], "Симуляцію завершено"
   end
 
+  def test_a_replay_failure_before_the_language_was_read_is_still_reported_in_it
+    lab = FakeLab.new
+    lab.define_singleton_method(:watch_owner_reference) { |_user_id| raise KeyError, "no owner" }
+    service, telegram = alerts(lab, [user(1)])
+    service.replay_callback(callback("rp:page:#{CODE}:100:0"))
+    assert_equal "Дані недоступні. /simulate", telegram.edits.last[:text]
+    english, telegram = alerts(lab, [user(1)])
+    english.replay_callback(callback("rp:page:#{CODE}:100:0", language: "en"))
+    assert_equal "History unavailable. /simulate", telegram.edits.last[:text]
+  end
+
+  def test_a_replay_callback_without_its_message_fails_quietly
+    lab = FakeLab.new
+    service, telegram = alerts(lab, [user(1)])
+    update = callback("rp:page:#{CODE}:100:0").reject { |key, _| key == "message" }
+    assert_nil service.replay_callback(update)
+    assert_empty telegram.edits
+  end
+
   def test_follow_replaces_the_message_with_the_result_and_the_90_day_record
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1)])

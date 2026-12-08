@@ -47,6 +47,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def replay_callback(callback)
+      # The person's language first, so that whatever fails below is reported in it.
+      uk = callback.dig("from", "language_code").to_s.start_with?("uk")
       action, code, amount, number = ACTION.match(callback["data"]).captures
       message = callback.fetch("message")
       chat = message.fetch("chat")
@@ -55,7 +57,6 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: callback.fetch("from"), chat: chat)
       return unless broker?(user)
       owner = @lab.watch_owner_reference(user.fetch("id"))
-      uk = callback.dig("from", "language_code").to_s.start_with?("uk")
       sub = @lab.watch_subscriptions(owner: owner).fetch("subscriptions").find { |row| row["unique_code"] == code }
       max = sub && sub.fetch("replay_days").to_i
       id = chat.fetch("id")
@@ -80,6 +81,9 @@ module ZeroXDA::Market::TelegramBot
       return unless (1..max).cover?(n)
       animate_replay(id, panel, owner, code, amount, n, label, uk)
     rescue TradingLabAPI::Error, KeyError
+      # A callback without its message has no panel to edit.
+      return unless message && chat
+
       edit_message(chat.fetch("id"), message.fetch("message_id"), uk ? "Дані недоступні. /simulate" : "History unavailable. /simulate", nil)
     end
 
