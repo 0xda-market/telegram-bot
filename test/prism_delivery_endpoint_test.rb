@@ -21,7 +21,10 @@ class PrismDeliveryEndpointTest < Minitest::Test
 
     attr_reader :edits
 
-    def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil)
+    attr_reader :previews
+
+    def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, link_preview_options: nil)
+      (@previews ||= []) << link_preview_options
       (@edits ||= []) << [chat_id, message_id, text, reply_markup]
       true
     end
@@ -33,8 +36,10 @@ class PrismDeliveryEndpointTest < Minitest::Test
       send_message(chat_id: chat_id, text: text, reply_markup: reply_markup)
     end
 
-    def send_message(chat_id:, text:, reply_markup: nil)
+    def send_message(chat_id:, text:, reply_markup: nil, link_preview_options: nil)
       raise Bot::TelegramAPI::Error, @failure if @failure
+
+      (@previews ||= []) << link_preview_options
 
       (@markups ||= []) << reply_markup
       @sent << [chat_id, text]
@@ -61,6 +66,24 @@ class PrismDeliveryEndpointTest < Minitest::Test
     assert_equal 200, response.status
     assert_equal({ "status" => "ok", "delivery" => { "idempotency_key" => KEY, "provider_message_id" => 701 } }, json(response))
     assert_equal [[42, "Trading Lab · Паперове спостереження"]], @telegram.sent
+  end
+
+  def test_a_picture_is_shown_above_the_plain_text_as_a_link_preview
+    url = "https://static.example.com/cdn/users/headimages/20261205/a7c73d48"
+    assert_equal 200, deliver({ "preview_url" => url }).status
+    assert_equal [{ url: url, show_above_text: true }], @telegram.previews
+  end
+
+  def test_a_delivery_without_a_picture_asks_for_no_preview
+    deliver
+    assert_equal [nil], @telegram.previews
+  end
+
+  def test_a_picture_address_that_is_not_plain_https_refuses_the_delivery
+    ["http://static.example.com/a.png", "https://x/ a", "javascript:alert(1)", "https://", 7, "https://#{'a' * 600}.example.com/x"].each do |bad|
+      assert_equal 400, deliver({ "preview_url" => bad }).status, bad.inspect
+    end
+    assert_empty @telegram.instance_variable_get(:@sent)
   end
 
   def test_a_retry_with_the_same_key_does_not_send_twice

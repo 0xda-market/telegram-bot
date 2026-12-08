@@ -37,8 +37,9 @@ module ZeroXDA::Market::TelegramBot
       post("getWebhookInfo", {})
     end
 
-    def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil)
+    def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil, link_preview_options: nil)
       payload = { chat_id: chat_id, text: text }
+      payload[:link_preview_options] = link_preview_options if link_preview_options
       payload[:reply_markup] = reply_markup if reply_markup
       payload[:parse_mode] = parse_mode if parse_mode
       post("sendMessage", payload)
@@ -46,8 +47,9 @@ module ZeroXDA::Market::TelegramBot
 
     def send_tracked_message(**options) = send_message(**options)
 
-    def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil)
+    def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, parse_mode: nil, link_preview_options: nil)
       payload = { chat_id: chat_id, message_id: message_id, text: text }
+      payload[:link_preview_options] = link_preview_options if link_preview_options
       payload[:reply_markup] = reply_markup if reply_markup
       payload[:parse_mode] = parse_mode if parse_mode
       post("editMessageText", payload)
