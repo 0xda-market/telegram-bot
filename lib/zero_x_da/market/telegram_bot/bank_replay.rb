@@ -95,12 +95,14 @@ module ZeroXDA::Market::TelegramBot
       Thread.new do
         begin
           frames = @lab.subscription_replay(owner: owner, unique_code: code, budget: amount, days: days).fetch("frames")
+          end_date = Time.iso8601(frames.last.fetch("at")).utc.strftime("%d.%m.%Y %H:%M")
           frames.each_with_index do |frame, i|
             at = Time.iso8601(frame.fetch("at")).utc
             cash = BigDecimal(frame.fetch("cash"))
             allocated = frame.fetch("allocated")
             total = allocated.values.sum(cash) { |v| BigDecimal(v) }
             lines = ["#{CLOCKS[i % CLOCKS.size]} #{at.strftime('%d.%m.%Y %H:%M')} UTC · #{label}",
+                     "#{days} #{uk ? 'дн. до' : 'days ending'} #{end_date} UTC",
                      "#{uk ? 'Банк' : 'Bank'} #{format('%.2f', total)} USDT · #{format('%+.2f', total - BigDecimal(amount))}",
                      "#{uk ? 'Вільно' : 'Available'} #{format('%.2f', cash)} USDT"]
             allocated.each { |symbol, value| lines << "#{symbol} · #{format('%.2f', value)} USDT" }
@@ -108,6 +110,13 @@ module ZeroXDA::Market::TelegramBot
               lines << "#{uk ? 'Останній вихід' : 'Last exit'} · #{trade['instrument']} #{format('%+.2f', trade['pnl'])} USDT"
             end
             lines << (uk ? "Закрито #{frame['closed']} · пропущено #{frame['skipped']}" : "Closed #{frame['closed']} · skipped #{frame['skipped']}")
+            if (reasons = frame["skipped_reasons"])
+              late = reasons.fetch("late_entry", 0) + reasons.fetch("late_exit", 0)
+              insufficient = reasons.fetch("insufficient_cash", 0)
+              other = frame.fetch("skipped") - late - insufficient
+              lines << (uk ? "Запізнілі #{late} · брак коштів #{insufficient} · інші #{other}" :
+                             "Late #{late} · insufficient cash #{insufficient} · other #{other}")
+            end
             lines << (uk ? "Лише підтверджені закриті угоди. На угоду 10% стартового банку. Позиції за ціною входу. Комісії враховано при виході." :
                            "Confirmed round trips only. 10% of initial cash per trade. Positions shown at entry cost. Fees included at exit.")
             last = i == frames.size - 1
@@ -117,9 +126,13 @@ module ZeroXDA::Market::TelegramBot
           end
         rescue TelegramAPI::Error => error
           warn "Subscription replay delivery interrupted (#{error.class})"
-        rescue TradingLabAPI::Error, ArgumentError, KeyError => error
+        rescue StandardError => error
           warn "Subscription replay interrupted (#{error.class})"
-          edit_message(id, panel, uk ? "Симуляцію перервано. /simulate" : "Replay interrupted. /simulate", nil)
+          begin
+            edit_message(id, panel, uk ? "Симуляцію перервано. /simulate" : "Replay interrupted. /simulate", nil)
+          rescue StandardError => delivery_error
+            warn "Subscription replay error notice failed (#{delivery_error.class})"
+          end
         ensure
           @replay_lock.synchronize { @replay_chats.delete(id) }
         end
