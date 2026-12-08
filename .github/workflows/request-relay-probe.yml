@@ -1,0 +1,47 @@
+# © 2026 aiaiaiai · aiaiaiai.org
+# SPDX-License-Identifier: MIT
+
+# Asks aiaiaiai-org/infra to run the bot's `relay_probe` in its container and prints the answer: counts
+# of what one Prism relay pass would meet and the name of the error Hub answers with, if any. It prints
+# no owner, trader, broker, message, id or error text, delivers nothing and acknowledges nothing. Holds
+# no credential for infra: it files a job request in this repository and reads infra's public answer
+# (infra docs/producer-jobs.md).
+name: Request relay probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      wait_minutes:
+        description: How long to wait for infra's answer before leaving the request filed (0-30)
+        required: false
+        type: string
+        default: '20'
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: request-relay-probe
+  cancel-in-progress: false
+
+jobs:
+  request:
+    name: Request and read the relay probe
+    # Infra honours only requests made from the default branch.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Request the probe and wait for infra's answer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_MINUTES: ${{ inputs.wait_minutes }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$WAIT_MINUTES" =~ ^[0-9]{1,2}$ ]] && (( WAIT_MINUTES <= 30 ))
+          export WAIT_SECONDS=$(( WAIT_MINUTES * 60 ))
+          scripts/request-job.sh market-bot-production relay-probe '{}'

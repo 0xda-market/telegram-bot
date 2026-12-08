@@ -1,0 +1,20 @@
+#!/usr/bin/env ruby
+# © 2026 aiaiaiai · aiaiaiai.org
+# SPDX-License-Identifier: MIT
+# frozen_string_literal: true
+
+# Counts what one pass of the Prism opening relay would meet, in the running container's own
+# configuration, without delivering or acknowledging anything. Prints one JSON line of counts and
+# error names: never an owner, trader, broker, message, id or error text. See PrismOpeningRelay#probe.
+require "json"
+require_relative "../lib/zero_x_da/market/telegram_bot/market_api"
+require_relative "../lib/zero_x_da/market/telegram_bot/prism_opening_relay"
+
+bot = ZeroXDA::Market::TelegramBot
+relay = bot::PrismOpeningRelay.new(
+  trading_lab_api: bot::TradingLabAPI.new(origin: ENV.fetch("TRADING_LAB_ORIGIN"), token: ENV.fetch("TRADING_LAB_TOKEN")),
+  market_api: bot::MarketAPI.new(base_url: ENV.fetch("MARKET_API_URL", "https://zeroxda-market.onrender.com"), token: ENV.fetch("MARKET_API_TOKEN")),
+  hub: bot::PrismHubClient.new(base_url: ENV.fetch("PRISM_HUB_BASE_URL"), token: ENV.fetch("PRISM_MARKET_HUB_TOKEN")),
+  logger: nil
+)
+puts JSON.generate(relay.probe)

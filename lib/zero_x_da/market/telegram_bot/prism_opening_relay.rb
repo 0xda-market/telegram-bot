@@ -75,6 +75,30 @@ module ZeroXDA::Market::TelegramBot
       acks.size
     end
 
+    # Counts only, and nothing changes: what one pass would meet, without delivering or acknowledging
+    # anything. It reads the queue and the brokers like a pass does and then asks Hub for the one
+    # record an opening needs (an idempotent upsert a pass would make itself), so that a Hub that
+    # refuses it shows as the refusing error's class and Hub's stable code. No owner, trader, broker,
+    # message or id appears in the result.
+    def probe(limit: BATCH)
+      report = { "stage" => "queue" }
+      rows = @lab.prism_watch_openings(limit: limit, schema: SCHEMA)
+      report["rows"] = rows.size
+      report["kinds"] = rows.map { |row| row.dig("artifact", "artifact_kind").to_s[/\A[a-z.\-]{1,40}\z/] || "other" }.tally.sort.to_h
+      report["stage"] = "brokers"
+      brokers = brokers_by_owner
+      report["brokers_known"] = brokers.size
+      report["no_broker"] = rows.count { |row| !brokers[row.fetch("owner_ref")] }
+      report["expired"] = rows.count { |row| expired?(row) }
+      report["stage"] = "hub_record"
+      row = rows.find { |candidate| brokers[candidate["owner_ref"]] && !expired?(candidate) && candidate.dig("artifact", "artifact_kind") == OPENING_KIND }
+      report["hub_record"] = row ? probe_record(row) : "no_opening_to_try"
+      report.delete("stage")
+      report
+    rescue StandardError => error
+      report.merge("failed" => probe_name(error))
+    end
+
     # One poller. After a failure the pause doubles up to five minutes, so a Hub or Trading Lab that
     # is down (or not yet upgraded) is not hammered; the first success returns to the normal pace.
     def start(interval: POLL_SECONDS, sleeper: ->(seconds) { sleep(seconds) })
@@ -202,10 +226,8 @@ module ZeroXDA::Market::TelegramBot
       Time.iso8601(row.fetch("expires_at")) <= @now.call
     end
 
-    # State deduplicates repeated issues by kind and subject.
-    def offers_for(row, opening)
-      return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
-
+    # Asks Hub for the record an opening's follow button needs. Returns the notification id.
+    def issue_offer_record(row, opening)
       payload = opening.dig("artifact", "payload")
       id = Integer(row.fetch("notification_id").to_s, 10)
       @hub.issue_record(
@@ -213,7 +235,27 @@ module ZeroXDA::Market::TelegramBot
         body: payload.slice("trader_code", "instrument", "side"),
         offers: [{ "id" => PositionOffer::FOLLOW, "until" => row.fetch("expires_at") }]
       )
-      [{ "id" => PositionOffer::FOLLOW, "ref" => id.to_s }]
+      id
+    end
+
+    def probe_record(row)
+      issue_offer_record(row, TraderWatchPreview.artifact(row))
+      "ok"
+    rescue StandardError => error
+      probe_name(error)
+    end
+
+    # The error's class and, for a Hub refusal, its stable code: never its message.
+    def probe_name(error)
+      code = error.respond_to?(:code) ? error.code.to_s[/\A[a-z0-9._\-]{1,64}\z/] : nil
+      [error.class.name.to_s[/\A[A-Za-z:]{1,60}\z/] || "Error", code].compact.join(" ")
+    end
+
+    # State deduplicates repeated issues by kind and subject.
+    def offers_for(row, opening)
+      return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
+
+      [{ "id" => PositionOffer::FOLLOW, "ref" => issue_offer_record(row, opening).to_s }]
     rescue PrismHubClient::Unauthorized
       raise
     rescue PrismHubClient::Error => error

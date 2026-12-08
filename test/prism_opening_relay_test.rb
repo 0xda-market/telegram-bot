@@ -151,6 +151,38 @@ class PrismOpeningRelayTest < Minitest::Test
       "artifact" => { "artifact_id" => "trading-lab-lead-loss-streak-#{id}", "artifact_kind" => "trading.lead-loss-streak", "payload" => payload } }
   end
 
+  def test_a_probe_counts_what_a_pass_would_meet_and_changes_nothing
+    stranger = row(2, owner_user: "u-9", "expires_at" => "2026-11-29T07:00:00Z")
+    subject = relay(rows: [row(1), stranger, close_row(3)])
+    report = subject.probe
+
+    assert_equal({ "rows" => 3, "kinds" => { "trading.lead-close" => 1, "trading.lead-opening" => 2 }, "brokers_known" => 1, "no_broker" => 1,
+                   "expired" => 1, "hub_record" => "ok" }, report)
+    assert_empty @lab.acks
+    assert_empty @hub.calls
+    assert_equal 1, @hub.issued.size
+    refute_includes JSON.generate(report), OWNER.call("u-1")
+  end
+
+  def test_a_probe_names_a_refusing_hub_by_class_and_code_never_by_message
+    refusal = Hub::Rejected.new("secret detail 8812", code: "hub.records.offer_closed")
+    subject = relay(hub: FakeHub.new.tap { |hub| hub.issue_failure = refusal })
+    report = subject.probe
+
+    assert_equal "Hub::Rejected hub.records.offer_closed".sub("Hub::", "ZeroXDA::Market::TelegramBot::PrismHubClient::"), report["hub_record"]
+    refute_includes JSON.generate(report), "secret"
+  end
+
+  def test_a_probe_that_cannot_read_a_stage_names_the_stage_and_the_error_class
+    subject = relay
+    @lab.failure = Hub::Unavailable.new("secret detail")
+    report = subject.probe
+
+    assert_equal "queue", report["stage"]
+    assert_equal "ZeroXDA::Market::TelegramBot::PrismHubClient::Unavailable", report["failed"]
+    refute_includes JSON.generate(report), "secret"
+  end
+
   def test_the_relay_asks_for_schema_2_and_carries_closes_and_streaks_like_openings
     subject = relay(rows: [row(1), close_row(2), streak_row(3)])
     delivered = []
