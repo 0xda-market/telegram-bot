@@ -908,7 +908,7 @@ module ZeroXDA::Market::TelegramBot
     # The name OKX shows for a trader, as the subscription list does; a trader Trading Lab has no name for
     # is shown by his code.
     def bank_trader_name(item)
-      name = item["nickname"].to_s.strip[0, 32]
+      name = item["nickname"].to_s.gsub(/[[:space:][:cntrl:]]+/, " ").strip[0, 32]
       name.empty? ? item["unique_code"] : name
     end
 

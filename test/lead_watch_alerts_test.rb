@@ -330,6 +330,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "Decisive-MFI-Herb", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => " Decisive-MFI-Herb " })
     assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72" })
     assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "  " })
+    assert_equal "Name fake row", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "Name\nfake\trow" })
     assert_equal 32, service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "n" * 60 }).length
   end
 
