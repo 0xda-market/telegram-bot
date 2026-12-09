@@ -332,6 +332,9 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "  " })
     assert_equal "Name fake row", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "Name\nfake\trow" })
     assert_equal 32, service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "n" * 60 }).length
+    entity = { "id" => "7", "name" => "Entity Name", "avatar" => nil, "identities" => [{ "venue" => "okx", "code" => "89CB0185A6F9BB72" }] }
+    assert_equal "Entity Name", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "Old", "trader" => entity })
+    assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "trader" => entity.merge("name" => nil) })
   end
 
   def test_a_number_of_trades_takes_the_form_its_number_asks_for
