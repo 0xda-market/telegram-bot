@@ -325,6 +325,14 @@ class LeadWatchAlertsTest < Minitest::Test
 
   end
 
+  def test_the_per_trader_ledger_names_a_trader_by_nickname_and_falls_back_to_the_code
+    service, = alerts(FakeLab.new, [user(1)])
+    assert_equal "Decisive-MFI-Herb", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => " Decisive-MFI-Herb " })
+    assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72" })
+    assert_equal "89CB0185A6F9BB72", service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "  " })
+    assert_equal 32, service.send(:bank_trader_name, { "unique_code" => "89CB0185A6F9BB72", "nickname" => "n" * 60 }).length
+  end
+
   def test_a_number_of_trades_takes_the_form_its_number_asks_for
     service, = alerts(FakeLab.new, [user(1)])
     forms = { 1 => "1 угода", 2 => "2 угоди", 4 => "4 угоди", 5 => "5 угод", 11 => "11 угод", 12 => "12 угод", 14 => "14 угод",

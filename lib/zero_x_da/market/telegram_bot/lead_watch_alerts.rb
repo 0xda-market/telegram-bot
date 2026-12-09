@@ -905,6 +905,13 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
+    # The name OKX shows for a trader, as the subscription list does; a trader Trading Lab has no name for
+    # is shown by his code.
+    def bank_trader_name(item)
+      name = item["nickname"].to_s.strip[0, 32]
+      name.empty? ? item["unique_code"] : name
+    end
+
     def bank_action(callback, action, user_id, owner, chat_id, locale)
       current = with_bank_lock(chat_id) { read_bank_binding(chat_id) }
       slot = bank_slot(current)
@@ -919,7 +926,7 @@ module ZeroXDA::Market::TelegramBot
                when "traders"
                  rows = @lab.paper_bank.fetch("by_trader").first(20)
                  rows.map do |item|
-                   format(text(locale, :bank_trader), code: item["unique_code"], pnl: signed_plain(item["pnl"]),
+                   format(text(locale, :bank_trader), code: bank_trader_name(item), pnl: signed_plain(item["pnl"]),
                           trades: trades_text(locale, item["trades"], accusative: true))
                  end.join("\n")
                when "positions"
