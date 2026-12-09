@@ -11,6 +11,15 @@ module ZeroXDA::Market::TelegramBot
     # a nested shape, or Optional(shape) for a nested shape that may be null. The payload is rebuilt
     # from it, so extra private feed metadata cannot leave.
     Optional = Struct.new(:shape)
+    # A field an older producer may leave out: kept when present, never invented when absent.
+    MayOmit = Struct.new(:type)
+    # A list of 1..max items of a nested shape.
+    ListOf = Struct.new(:shape, :max)
+    # The trader a card is about, as Trading Lab's entity (tied to no venue), and the name this owner
+    # gave the trader. Every kind may carry both.
+    TRADER = { "id" => :string, "name" => :nullable, "avatar" => :nullable,
+               "identities" => ListOf.new({ "venue" => :string, "code" => :string }.freeze, 16) }.freeze
+    WHO = { "trader" => MayOmit.new(Optional.new(TRADER)), "owner_label" => MayOmit.new(:nullable) }.freeze
     RECORD = { "verdict" => :string, "trades_measured" => :integer, "min_trades" => :integer, "hit_rate" => :nullable,
                "hit_rate_lower_bound" => :nullable, "average_return" => :nullable }.freeze
     STAKE = { "leverage" => :nullable, "margin" => :nullable, "size" => :nullable, "open_price" => :nullable }.freeze
@@ -33,10 +42,11 @@ module ZeroXDA::Market::TelegramBot
     }.freeze
     KINDS = {
       "trading.lead-opening" => { id: "trading-lab-lead-opening-",
-                                  schemas: { "trading-lab.lead-opening.v1" => OPENING_V1, "trading-lab.lead-opening.v2" => OPENING_V2 } },
-      "trading.lead-close" => { id: "trading-lab-lead-close-", schemas: { "trading-lab.lead-close.v1" => CLOSE_V1,
-                                                                                         "trading-lab.lead-close.v2" => CLOSE_V2 } },
-      "trading.lead-loss-streak" => { id: "trading-lab-lead-loss-streak-", schemas: { "trading-lab.lead-loss-streak.v1" => LOSS_STREAK_V1 } }
+                                  schemas: { "trading-lab.lead-opening.v1" => OPENING_V1.merge(WHO),
+                                             "trading-lab.lead-opening.v2" => OPENING_V2.merge(WHO) } },
+      "trading.lead-close" => { id: "trading-lab-lead-close-", schemas: { "trading-lab.lead-close.v1" => CLOSE_V1.merge(WHO),
+                                                                                         "trading-lab.lead-close.v2" => CLOSE_V2.merge(WHO) } },
+      "trading.lead-loss-streak" => { id: "trading-lab-lead-loss-streak-", schemas: { "trading-lab.lead-loss-streak.v1" => LOSS_STREAK_V1.merge(WHO) } }
     }.freeze
 
     def initialize(hub_base_url:, token:)
@@ -89,9 +99,10 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def self.rebuild(value, shape)
-      raise ArgumentError, "invalid Trading Lab news" unless value.is_a?(Hash) && shape.keys.all? { |field| value.key?(field) }
+      required = shape.reject { |_, type| type.is_a?(MayOmit) }.keys
+      raise ArgumentError, "invalid Trading Lab news" unless value.is_a?(Hash) && required.all? { |field| value.key?(field) }
 
-      shape.to_h { |field, type| [field, scalar(value.fetch(field), type)] }
+      shape.select { |field, _| value.key?(field) }.to_h { |field, type| [field, scalar(value.fetch(field), type)] }
     end
 
     def self.scalar(value, type)
@@ -104,6 +115,8 @@ module ZeroXDA::Market::TelegramBot
       return value if valid
       return rebuild(value, type) if type.is_a?(Hash)
       return value.nil? ? nil : rebuild(value, type.shape) if type.is_a?(Optional)
+      return scalar(value, type.type) if type.is_a?(MayOmit)
+      return value.map { |item| rebuild(item, type.shape) } if type.is_a?(ListOf) && value.is_a?(Array) && (1..type.max).cover?(value.size)
 
       raise ArgumentError, "invalid Trading Lab news"
     end

@@ -905,10 +905,11 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
-    # The name OKX shows for a trader, as the subscription list does; a trader Trading Lab has no name for
-    # is shown by his code.
+    # The trader's name as Trading Lab's trader entity gives it (the older `nickname` for an older lab);
+    # a trader with no name is shown by the code.
     def bank_trader_name(item)
-      name = item["nickname"].to_s.gsub(/[[:space:][:cntrl:]]+/, " ").strip[0, 32]
+      raw = item.dig("trader", "name") if item["trader"].is_a?(Hash)
+      name = (raw || item["nickname"]).to_s.gsub(/[[:space:][:cntrl:]]+/, " ").strip[0, 32]
       name.empty? ? item["unique_code"] : name
     end
 

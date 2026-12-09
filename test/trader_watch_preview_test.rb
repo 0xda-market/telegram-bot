@@ -73,6 +73,26 @@ class TraderWatchPreviewTest < Minitest::Test
     assert_equal v1, preview.older(built).dig("artifact", "payload")
   end
 
+  def test_every_kind_carries_the_trader_entity_and_the_owners_label_and_an_older_lab_may_leave_them_out
+    record = { "verdict" => "mixed", "trades_measured" => 25, "min_trades" => 20, "hit_rate" => nil, "hit_rate_lower_bound" => nil,
+               "average_return" => nil }
+    payload = { "schema_version" => "trading-lab.lead-loss-streak.v1", "venue" => "OKX", "trader_code" => "ABC", "losses" => 3,
+                "last_closed_at" => "a", "pnl_ratios" => %w[-0.1], "observed_at" => "b", "trader_record" => record }
+    trader = { "id" => "7", "name" => "Sky", "avatar" => "https://static.okx.com/a.png", "identities" => [{ "venue" => "okx", "code" => "ABC" }] }
+    row = ->(extra) { { "notification_id" => 5, "expires_at" => "z", "artifact" => { "artifact_id" => "trading-lab-lead-loss-streak-5",
+                                                                                      "artifact_kind" => "trading.lead-loss-streak", "payload" => payload.merge(extra) } } }
+    preview = ZeroXDA::Market::TelegramBot::TraderWatchPreview
+    built = preview.artifact(row.call("trader" => trader.merge("note" => "private"), "owner_label" => "Мій", "trader_name" => "loose"))
+    assert_equal payload.merge("trader" => trader, "owner_label" => "Мій"), built.dig("artifact", "payload")
+    assert_equal payload, preview.artifact(row.call({})).dig("artifact", "payload"), "an older lab sends neither"
+    assert_nil preview.artifact(row.call("trader" => nil, "owner_label" => nil)).dig("artifact", "payload", "trader")
+    [trader.merge("identities" => []), trader.merge("id" => 7), trader.except("avatar"), "Sky",
+     trader.merge("identities" => [{ "venue" => "okx" }])].each do |bad|
+      assert_raises(ArgumentError) { preview.artifact(row.call("trader" => bad)) }
+    end
+    assert_raises(ArgumentError) { preview.artifact(row.call("owner_label" => 7)) }
+  end
+
   def test_the_original_opening_reader_is_still_available
     row = { "notification_id" => 1, "expires_at" => "2026-11-29T00:15:00Z",
             "artifact" => { "artifact_id" => "trading-lab-lead-opening-1", "artifact_kind" => "trading.lead-opening",
