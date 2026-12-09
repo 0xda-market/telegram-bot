@@ -51,6 +51,28 @@ class TraderWatchPreviewTest < Minitest::Test
     assert_raises(ArgumentError) { preview.artifact(row.call("schema_version" => "trading-lab.lead-opening.v3")) }
   end
 
+  def test_a_v2_close_carries_the_price_at_delivery_or_null_and_falls_back_to_v1
+    stake = { "leverage" => "10.0", "margin" => "20.0", "size" => "2.0", "open_price" => "100.0" }
+    record = { "verdict" => "mixed", "trades_measured" => 25, "min_trades" => 20, "hit_rate" => nil, "hit_rate_lower_bound" => nil,
+               "average_return" => nil }
+    v1 = { "schema_version" => "trading-lab.lead-close.v1", "venue" => "OKX", "trader_code" => "ABC", "instrument" => "BTC-USDT-SWAP",
+           "side" => "long", "stake" => stake, "close_price" => "112.0", "exchange_opened_at" => "a", "exchange_closed_at" => "b",
+           "observed_at" => "c", "held_seconds" => "65", "trader_return" => "0.12", "trader_return_levered" => "1.2",
+           "follower_return" => "0.17", "follower_unmeasured_reason" => nil, "trader_record" => record }
+    delivery = { "mark_price" => "104.0", "observed_at" => "d" }
+    payload = v1.merge("schema_version" => "trading-lab.lead-close.v2", "at_delivery" => delivery)
+    row = ->(extra) { { "notification_id" => 4, "expires_at" => "z", "owner_ref" => "private",
+                        "artifact" => { "artifact_id" => "trading-lab-lead-close-4", "artifact_kind" => "trading.lead-close",
+                                        "payload" => payload.merge(extra) } } }
+    preview = ZeroXDA::Market::TelegramBot::TraderWatchPreview
+    built = preview.artifact(row.call("at_delivery" => delivery.merge("note" => "private")))
+    assert_equal payload, built.dig("artifact", "payload")
+    assert_nil preview.artifact(row.call("at_delivery" => nil)).dig("artifact", "payload", "at_delivery")
+    assert_raises(ArgumentError) { preview.artifact(row.call("at_delivery" => { "mark_price" => "104.0" })) }
+    assert_raises(ArgumentError) { preview.artifact(row.call("at_delivery" => "104.0")) }
+    assert_equal v1, preview.older(built).dig("artifact", "payload")
+  end
+
   def test_the_original_opening_reader_is_still_available
     row = { "notification_id" => 1, "expires_at" => "2026-11-29T00:15:00Z",
             "artifact" => { "artifact_id" => "trading-lab-lead-opening-1", "artifact_kind" => "trading.lead-opening",

@@ -234,7 +234,9 @@ module ZeroXDA::Market::TelegramBot
       raise ArgumentError, "schema must be 1 or 2" unless [1, 2].include?(schema)
       uri = endpoint("/v1/watch/prism-notifications")
       uri.query = URI.encode_www_form({ limit: limit }.merge(schema == 2 ? { schema: 2 } : {}))
-      perform(uri, Net::HTTP::Get.new(uri.request_uri), "watch opening preview").fetch("notifications")
+      request = Net::HTTP::Get.new(uri.request_uri)
+      request["X-Trading-Watch-Close-Version"] = "2" if schema == 2
+      perform(uri, request, "watch opening preview").fetch("notifications")
     end
 
     # Tells Trading Lab what became of each pending opening: "sent" once Hub accepted it, or
