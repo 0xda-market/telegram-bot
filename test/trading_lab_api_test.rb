@@ -325,6 +325,7 @@ class TradingLabAPITest < Minitest::Test
     with_lab(200, feed) do |client, seen|
       assert_equal [], client.prism_watch_openings(limit: 5, schema: 2)
       assert_equal "GET /v1/watch/prism-notifications?limit=5&schema=2 HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-close-version: 2") })
     end
     client = build("http://market-trading-lab:1927")
     assert_raises(ArgumentError) { client.prism_watch_openings(schema: 3) }
