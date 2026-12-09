@@ -8,7 +8,9 @@ module ZeroXDA::Market::TelegramBot
   class TraderWatchPreview
     # What each kind of Trading Lab news may carry across the Market boundary. A shape is a Hash of
     # field => type: :string, :nullable (a string or nil), :integer, :strings (a list of strings) or
-    # a nested shape. The payload is rebuilt from it, so extra private feed metadata cannot leave.
+    # a nested shape, or Optional(shape) for a nested shape that may be null. The payload is rebuilt
+    # from it, so extra private feed metadata cannot leave.
+    Optional = Struct.new(:shape)
     RECORD = { "verdict" => :string, "trades_measured" => :integer, "min_trades" => :integer, "hit_rate" => :nullable,
                "hit_rate_lower_bound" => :nullable, "average_return" => :nullable }.freeze
     STAKE = { "leverage" => :nullable, "margin" => :nullable, "size" => :nullable, "open_price" => :nullable }.freeze
@@ -23,6 +25,8 @@ module ZeroXDA::Market::TelegramBot
       "observed_at" => :string, "held_seconds" => :nullable, "trader_return" => :nullable, "trader_return_levered" => :nullable,
       "follower_return" => :nullable, "follower_unmeasured_reason" => :nullable, "trader_record" => RECORD
     }.freeze
+    # v2: the price when the opening reached this owner, or null when it never did.
+    CLOSE_V2 = CLOSE_V1.merge("at_delivery" => Optional.new({ "mark_price" => :string, "observed_at" => :string }.freeze)).freeze
     LOSS_STREAK_V1 = {
       "schema_version" => :string, "venue" => :string, "trader_code" => :string, "losses" => :integer,
       "last_closed_at" => :string, "pnl_ratios" => :strings, "observed_at" => :string, "trader_record" => RECORD
@@ -30,7 +34,8 @@ module ZeroXDA::Market::TelegramBot
     KINDS = {
       "trading.lead-opening" => { id: "trading-lab-lead-opening-",
                                   schemas: { "trading-lab.lead-opening.v1" => OPENING_V1, "trading-lab.lead-opening.v2" => OPENING_V2 } },
-      "trading.lead-close" => { id: "trading-lab-lead-close-", schemas: { "trading-lab.lead-close.v1" => CLOSE_V1 } },
+      "trading.lead-close" => { id: "trading-lab-lead-close-", schemas: { "trading-lab.lead-close.v1" => CLOSE_V1,
+                                                                                         "trading-lab.lead-close.v2" => CLOSE_V2 } },
       "trading.lead-loss-streak" => { id: "trading-lab-lead-loss-streak-", schemas: { "trading-lab.lead-loss-streak.v1" => LOSS_STREAK_V1 } }
     }.freeze
 
@@ -66,14 +71,20 @@ module ZeroXDA::Market::TelegramBot
       alias_method :opening, :artifact
     end
 
-    # The original form of a v2 opening, for a Hub that does not accept v2 yet: the same opening without
-    # the stake, the quote and the record. Nil for anything that is not a v2 opening.
+    # The original form of a v2 card, for a Hub that does not accept v2 yet: an opening without the
+    # stake, the quote and the record; a close without the price at delivery. Nil for anything else.
+    OLDER = {
+      ["trading.lead-opening", "trading-lab.lead-opening.v2"] => ["trading-lab.lead-opening.v1", OPENING_V1],
+      ["trading.lead-close", "trading-lab.lead-close.v2"] => ["trading-lab.lead-close.v1", CLOSE_V1]
+    }.freeze
+
     def self.older(artifact)
       document = artifact.fetch("artifact")
       payload = document.fetch("payload")
-      return nil unless document["artifact_kind"] == "trading.lead-opening" && payload["schema_version"] == "trading-lab.lead-opening.v2"
+      schema, shape = OLDER[[document["artifact_kind"], payload["schema_version"]]]
+      return nil unless schema
 
-      older = payload.slice(*OPENING_V1.keys).merge("schema_version" => "trading-lab.lead-opening.v1")
+      older = payload.slice(*shape.keys).merge("schema_version" => schema)
       artifact.merge("artifact" => document.merge("payload" => older))
     end
 
@@ -92,6 +103,7 @@ module ZeroXDA::Market::TelegramBot
               end
       return value if valid
       return rebuild(value, type) if type.is_a?(Hash)
+      return value.nil? ? nil : rebuild(value, type.shape) if type.is_a?(Optional)
 
       raise ArgumentError, "invalid Trading Lab news"
     end
