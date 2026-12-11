@@ -839,6 +839,8 @@ module ZeroXDA::Market::TelegramBot
       # A command is an answer to be seen: the list goes to the bottom of the chat. Editing the old
       # message in place would change something far up (or nothing, when the text is the same, which
       # Telegram refuses) and the command would look dead. Presses on the list still edit it in place.
+      # The command answers at once with a loading panel, then fills that same message with the list
+      # or the error, so a slow Trading Lab never leaves the command unanswered.
       with_watch_panel(owner, chat_id) do |panel|
         message_id = @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id),
                                        text: watch_list_body(locale, text(locale, :list_loading)), reply_markup: nil)
@@ -1242,14 +1244,16 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # One screen, edited in place: the traders the broker follows on top, and below them the best
-    # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
-    # best takes its place; with the limit nearly reached only the free places are offered.
-    # A trader just unfollowed is offered first so the press can be undone.
+    # Every watch-list screen (loading, list, error, confirmation) keeps the command header and its
+    # instructions on top, so navigation never loses what the panel is for.
     def watch_list_body(locale, body)
       [text(locale, :list_command), text(locale, :list_instructions), body].join("\n\n")
     end
 
+    # One screen, edited in place: the traders the broker follows on top, and below them the best
+    # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
+    # best takes its place; with the limit nearly reached only the free places are offered.
+    # A trader just unfollowed is offered first so the press can be undone.
     def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
