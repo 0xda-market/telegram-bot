@@ -437,28 +437,23 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
   end
 
-  def test_both_opening_schemas_wait_for_the_record_and_recover_after_state_returns
-    subject = close_relay(Bot::PositionCards.new, [row(1), v2_row(7), streak_row(3)], nil)
-    [Hub::Rejected.new("invalid"), Hub::Denied.new("records denied"), Hub::Unavailable.new("down")].each do |failure|
-      @lab.acks.clear
-      @hub.issue_failure = failure
-      subject.deliver_pending
-      assert_equal [{ "id" => 3, "outcome" => "sent" }], @lab.acks
-      assert_empty @hub.offered.flatten
+  def test_an_opening_whose_record_hub_refuses_goes_out_without_the_follow_button_and_says_why
+    [[Hub::Rejected.new("invalid", code: "hub.records.request.invalid", status: 422), "http_422 rejected hub.records.request.invalid"],
+     [Hub::Denied.new("records denied", status: 403), "http_403 denied"],
+     [Hub::Unavailable.new("down", status: 503), "http_503 unavailable"],
+     [Hub::Unavailable.new("unreachable"), "http_none unavailable"]].each do |failure, logged|
+      logs = StringIO.new
+      subject = relay(rows: [row(1), v2_row(7), streak_row(3)], hub: FakeHub.new.tap { |hub| hub.issue_failure = failure }, log: logs)
+      assert_equal 3, subject.deliver_pending
+      assert_equal [1, 7, 3].map { |id| { "id" => id, "outcome" => "sent" } }, @lab.acks
+      assert_equal [[], [], []], @hub.offered, "no follow button without its record"
+      assert_includes logs.string, "record failed #{logged}"
+      refute_includes logs.string, "records denied"
     end
-    @lab.rows = [row(1), v2_row(7)]
-    @hub.issue_failure = nil
-    assert_equal 2, subject.deliver_pending
-    assert_equal %w[opening-1 opening-7], @hub.issued.map { |record| record.fetch(:subject) }
-    assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }]], @hub.offered.last(2)
   end
 
-  def test_an_opening_whose_record_is_still_unconfirmed_when_it_expires_is_dropped_not_sent_late
+  def test_an_opening_that_expired_before_its_turn_is_dropped_not_sent_late
     subject = relay(rows: [v2_row(7)])
-    @hub.issue_failure = Hub::Unavailable.new("down")
-    assert_equal 0, subject.deliver_pending
-    assert_empty @lab.acks
-
     @now = Time.utc(2026, 11, 29, 9, 0)
     assert_equal 1, subject.deliver_pending
     assert_equal [{ "id" => 7, "outcome" => "undeliverable" }], @lab.acks

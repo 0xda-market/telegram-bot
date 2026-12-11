@@ -20,7 +20,15 @@ module ZeroXDA::Market::TelegramBot
   # - Rejected: the request itself will never succeed as sent (an opening that expired).
   # - Unavailable: Hub or the network is down for now. Try again later.
   class PrismHubClient
-    Error = Class.new(StandardError)
+    # `status` is the HTTP status Hub answered with, or nil when Hub was not reached.
+    class Error < StandardError
+      attr_reader :status
+
+      def initialize(message = nil, status: nil)
+        super(message)
+        @status = status
+      end
+    end
     Unauthorized = Class.new(Error)
     Denied = Class.new(Error)
     # The request will never succeed as sent. `code` is Hub's stable error name (`hub.records.offer_closed`),
@@ -28,8 +36,8 @@ module ZeroXDA::Market::TelegramBot
     class Rejected < Error
       attr_reader :code
 
-      def initialize(message = nil, code: nil)
-        super(message)
+      def initialize(message = nil, code: nil, status: nil)
+        super(message, status: status)
         @code = code
       end
     end
@@ -124,12 +132,12 @@ module ZeroXDA::Market::TelegramBot
       status, raw = @transport.call(uri, @token, JSON.generate(body))
       case status
       when 200 then parse(raw)
-      when 401 then raise Unauthorized, "Hub does not accept the Market credential"
-      when 403 then raise Denied, "Hub refused the request (#{error_code(raw)})"
+      when 401 then raise Unauthorized.new("Hub does not accept the Market credential", status: status)
+      when 403 then raise Denied.new("Hub refused the request (#{error_code(raw)})", status: status)
       when 400, 404, 409, 413, 415, 422
         code = error_code(raw)
-        raise Rejected.new("Hub rejected the request (#{code})", code: code == "no code" ? nil : code)
-      else raise Unavailable, "Hub answered #{status}"
+        raise Rejected.new("Hub rejected the request (#{code})", code: code == "no code" ? nil : code, status: status)
+      else raise Unavailable.new("Hub answered #{status}", status: status)
       end
     rescue IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError => error
       raise Unavailable, "Hub is unreachable (#{error.class})"
