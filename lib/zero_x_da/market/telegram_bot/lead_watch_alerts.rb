@@ -132,6 +132,9 @@ module ZeroXDA::Market::TelegramBot
         screen_missing: "Скринер ще не завершив перший відбір.",
         bank_disclaimer: "Паперовий результат за правилами Trading Lab, не порада і не обіцянка прибутку.",
         not_advice: "Лише інформація, не порада. Рішення за вами.",
+        list_command: "/watch_list — Підписки на трейдерів",
+        list_instructions: "Переглядайте результати симуляцій та керуйте підписками.",
+        list_loading: "Завантаження підписок…",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Угорі ті, за ким ви стежите. Внизу найкращі трейдери OKX, яких у вас ще немає: натисніть, щоб підписатися, і наступний найкращий займе його місце.",
         list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
@@ -246,6 +249,9 @@ module ZeroXDA::Market::TelegramBot
         screen_missing: "The screener has not finished its first screening yet.",
         bank_disclaimer: "A paper result under Trading Lab's rules, not advice and no promise of profit.",
         not_advice: "Information only, not advice. The decision is yours.",
+        list_command: "/watch_list — Trader subscriptions",
+        list_instructions: "Review simulation results and manage subscriptions.",
+        list_loading: "Loading subscriptions…",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Your traders are on top. Below are the best OKX traders you do not follow yet: tap one to follow, and the next best takes its place.",
         list_empty: "You do not follow anyone yet. Pick one of the best below.",
@@ -833,7 +839,17 @@ module ZeroXDA::Market::TelegramBot
       # A command is an answer to be seen: the list goes to the bottom of the chat. Editing the old
       # message in place would change something far up (or nothing, when the text is the same, which
       # Telegram refuses) and the command would look dead. Presses on the list still edit it in place.
-      replace_watch_panel(owner, chat_id, list: true) { list_view(locale, subscriptions(owner)) }
+      with_watch_panel(owner, chat_id) do |panel|
+        message_id = @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id),
+                                       text: watch_list_body(locale, text(locale, :list_loading)), reply_markup: nil)
+        begin
+          body, markup = list_view(locale, subscriptions(owner))
+          message_id = show_list_message(chat_id, message_id, body, markup)
+        rescue TradingLabAPI::Error
+          message_id = show_list_message(chat_id, message_id, watch_list_body(locale, text(locale, :unavailable)), nil)
+        end
+        { message_id: message_id, list: true }
+      end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
     end
@@ -1230,6 +1246,10 @@ module ZeroXDA::Market::TelegramBot
     # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
     # best takes its place; with the limit nearly reached only the free places are offered.
     # A trader just unfollowed is offered first so the press can be undone.
+    def watch_list_body(locale, body)
+      [text(locale, :list_command), text(locale, :list_instructions), body].join("\n\n")
+    end
+
     def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
@@ -1240,7 +1260,7 @@ module ZeroXDA::Market::TelegramBot
       activity = activities(followed.map(&:first), picks.map(&:first))
       body = nil
       [2, 1, 0].each do |detail|
-        body = list_text(locale, head, followed, picks, activity, detail)
+        body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))
         break if body.length <= TEXT_LIMIT
       end
       rows = followed.each_with_index.map { |(code, label), index| [button("✅ #{index + 1}. #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
@@ -1414,7 +1434,7 @@ module ZeroXDA::Market::TelegramBot
       lines = [format(text(locale, :confirm_all), count: followed.size)] + followed.map { |_code, label| "• #{label}" }
       rows = [[{ text: text(locale, :confirm_yes), callback_data: "wy:#{revision(followed)}" }],
               [{ text: text(locale, :confirm_no), callback_data: "wb" }]]
-      [lines.join("\n"), keyboard(rows)]
+      [watch_list_body(locale, lines.join("\n")), keyboard(rows)]
     end
 
     # Trading Lab removes one subscription per call, so a failure part-way leaves some removed. What
