@@ -130,10 +130,10 @@ module ZeroXDA::Market::TelegramBot
       return decision if decision
 
       opening = TraderWatchPreview.artifact(row)
+      # An expired opening is never delivered late.
+      return "undeliverable" if opening.dig("artifact", "artifact_kind") == OPENING_KIND && expired?(row)
+
       offers = offers_for(row, opening)
-      # Leave this opening pending until Prism confirms its record, but only while it is fresh: an expired
-      # opening is never delivered late, and a record Prism never confirms cannot hold the queue forever.
-      return (expired?(row) ? "undeliverable" : nil) unless offers
       attempts = 0
       begin
         workspace = workspace_for(broker)
@@ -252,6 +252,9 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # State deduplicates repeated issues by kind and subject.
+    # An opening whose follow record Hub does not take is still news: it goes out without the follow
+    # button rather than waiting for a record that may never come. The refusal is logged with tokens the
+    # log summary counts (`record failed http_503 unavailable`), so it shows without reading a log line.
     def offers_for(row, opening)
       return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
 
@@ -259,8 +262,9 @@ module ZeroXDA::Market::TelegramBot
     rescue PrismHubClient::Unauthorized
       raise
     rescue PrismHubClient::Error => error
-      @logger&.puts("prism opening relay: record pending for #{row["notification_id"]}: #{error.class}: #{error.message}")
-      nil
+      kind = error.class.name.to_s.split("::").last.to_s.downcase
+      @logger&.puts("prism opening relay: record failed http_#{error.status || 'none'} #{kind}#{" #{error.code}" if error.respond_to?(:code) && error.code}")
+      []
     end
 
     # A person who has never been delivered to is onboarded and bound to their private chat now; the
