@@ -1470,18 +1470,18 @@ module ZeroXDA::Market::TelegramBot
     # (per-trader follow and unfollow) still work, see handle_list_action.
     def list_view(locale, followed, removed: nil, notice: nil, excluded: [])
       free = SUBSCRIPTION_LIMIT - followed.size
-      picks = suggestions(followed, removed, free.positive? ? SUGGESTIONS : 0, excluded: excluded)
+      picks = suggestions(followed, removed, [free, SUGGESTIONS].min, excluded: excluded)
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << format(text(locale, :list_removed), label: removed.last) if removed
       head << text(locale, notice) if notice
       head << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
       head << (locale == "uk" ? "Рейтинг підписок: дохідність за 7 днів." : "Following ranked by 7-day return.") unless followed.empty?
       activity = activities(followed.map(&:first), picks.map(&:first))
-      followed = followed.sort_by do |code, _label|
-        value = activity.dig(code, "windows", "7d", "pnl_ratio")
-        ratio = BigDecimal(value.to_s, exception: false)
-        ratio&.finite? ? [0, -ratio, code] : [1, 0, code]
-      end
+      # Best weekly return first; equal or unknown returns keep the subscription order.
+      followed = followed.each_with_index.sort_by do |(code, _label), index|
+        ratio = BigDecimal(activity.dig(code, "windows", "7d", "pnl_ratio").to_s, exception: false)
+        ratio&.finite? ? [0, -ratio, index] : [1, 0, index]
+      end.map(&:first)
       body = nil
       [2, 1, 0].each do |detail|
         body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))

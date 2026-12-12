@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The watch list ranks followed traders by 7-day return (ties keep subscription order) and open lists are refreshed in
+  place once per UTC day. Offers are still capped by the free places.
 - Unfollowing from a trader card is two-phase: "Unfollowing…", then "You unfollowed" with a three-second Undo, then
   the card becomes the list. A late or restart-orphaned Undo is answered and re-renders the card.
 - Trader cards: `/watch <code>` and the deep link `/start watch_<code>` open one trader's card (verdict, latest bet,

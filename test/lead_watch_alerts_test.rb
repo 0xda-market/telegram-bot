@@ -1028,6 +1028,42 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.screens.first[:text], "Остання ставка: BTC-USDT-SWAP LONG · 3 год тому · відкрита, зараз +4.2 USDT"
   end
 
+  def test_followed_traders_are_ranked_by_weekly_return_and_ties_keep_subscription_order
+    lab = tracking_lab(CODE, code_of(1), code_of(2))
+    lab.activities = {
+      CODE => activity(CODE, windows: { "7d" => "0.01" }),
+      code_of(1) => activity(code_of(1), windows: { "7d" => "0.30" }),
+      code_of(2) => activity(code_of(2), windows: { "7d" => "0.01" })
+    }
+    service, telegram = timed_alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+
+    assert_equal [code_of(1), CODE, code_of(2)], followed_links_of(telegram.screens.last[:text])
+    assert_includes telegram.screens.last[:text], "Рейтинг підписок: дохідність за 7 днів."
+  end
+
+  def test_the_daily_refresh_edits_each_list_once_per_utc_day
+    Dir.mktmpdir do |directory|
+      now = NOW
+      lab = tracking_lab(CODE)
+      telegram = FakeTelegram.new
+      service = Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1, chat: "1")]), telegram_api: telegram,
+                                         web_app_url: "https://market.example/webapp/", bot_username: BOT,
+                                         list_state_dir: directory, clock: -> { now })
+      service.show_watch_list(list_message)
+      edits = telegram.edits.size
+
+      service.send(:refresh_daily_watch_lists)
+      assert_equal edits, telegram.edits.size, "a list drawn today is not redrawn today"
+
+      now += 24 * 3600
+      service.send(:refresh_daily_watch_lists)
+      assert_equal edits + 1, telegram.edits.size, "the next day the same message is refreshed in place"
+      service.send(:refresh_daily_watch_lists)
+      assert_equal edits + 1, telegram.edits.size, "and only once"
+    end
+  end
+
   def test_offered_traders_show_the_latest_bet_and_cost_one_read_each_without_windows
     lab = tracking_lab(CODE)
     lab.activities = { code_of(1) => activity(code_of(1), position: position("2026-11-30T12:00:00.000Z", "0.5")) }
