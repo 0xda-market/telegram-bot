@@ -806,6 +806,11 @@ module ZeroXDA::Market::TelegramBot
       Thread.new do
         loop do
           sleep interval
+          begin
+            refresh_daily_watch_lists
+          rescue StandardError => error
+            warn "Daily watch list refresh failed (#{error.class})"
+          end
           refresh_bank_messages
         rescue StandardError => error
           warn "Paper bank refresh failed (#{error.class})"
@@ -814,6 +819,41 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Background updates edit the stored panel through the shared engine; they never send a new one.
+    # Refresh existing watch panels once per UTC day. A command always reads fresh activity.
+    def refresh_daily_watch_lists
+      day = @clock.call.utc.strftime("%Y-%m-%d")
+      return if @watch_digest_day == day
+
+      chat_ids = if @list_state_dir
+                   Dir.glob("*.pstore", base: @list_state_dir).filter_map do |filename|
+                     Integer(filename.delete_suffix(".pstore"), 10, exception: false)
+                   end
+                 else
+                   @list_messages.keys.map(&:last).uniq
+                 end
+      unless chat_ids.empty?
+        @market.active_users.each do |user|
+          next unless broker?(user)
+          attributes = user.fetch("attributes")
+          chat_id = Integer(attributes["telegram_chat_id"].to_s, 10, exception: false)
+          next unless chat_ids.include?(chat_id) && attributes["telegram_user_id"].to_s == chat_id.to_s
+
+          owner = @lab.watch_owner_reference(user.fetch("id"))
+          with_watch_panel(owner, chat_id) do |panel|
+            next panel unless panel && panel[:list] && panel[:digest_day] != day
+
+            locale = panel[:locale] || locale_of(attributes["language_code"])
+            body, markup = list_view(locale, subscriptions(owner))
+            edit_message(chat_id, panel.fetch(:message_id), body, markup)
+            panel.merge(locale: locale, digest_day: day)
+          end
+        rescue TradingLabAPI::Error, TelegramAPI::Error => error
+          warn "Daily watch list refresh failed (#{error.class})"
+        end
+      end
+      @watch_digest_day = day
+    end
+
     def refresh_bank_messages
       chat_ids = if @list_state_dir
                    Dir.glob("bank-*.pstore", base: @list_state_dir).filter_map do |filename|
@@ -908,7 +948,7 @@ module ZeroXDA::Market::TelegramBot
         rescue TradingLabAPI::Error
           message_id = show_list_message(chat_id, message_id, watch_list_body(locale, text(locale, :unavailable)), nil)
         end
-        { message_id: message_id, list: true }
+        { message_id: message_id, list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
       end
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :unavailable))
@@ -948,7 +988,7 @@ module ZeroXDA::Market::TelegramBot
             panel
           else
             handle_list_action(callback, action, unique_code, locale, owner)
-            { message_id: message_id, list: true }
+            { message_id: message_id, list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
           end
         end
       end
@@ -1016,7 +1056,7 @@ module ZeroXDA::Market::TelegramBot
                 # The previous list may already have been removed.
               end
             end
-            { message_id: fresh, list: true }
+            { message_id: fresh, list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
           end
         end
         { message_id: id, list: false, undo_code: code, undo_label: label, undo_deadline: deadline,
@@ -1037,7 +1077,7 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, nil)
         render_trader_card(chat_id, id, locale, owner, code)
         previous = panel[:previous_list_id]
-        previous ? { message_id: refresh_list_message(owner, chat_id, previous, locale), list: true } : nil
+        previous ? { message_id: refresh_list_message(owner, chat_id, previous, locale), list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") } : nil
       end
     end
 
@@ -1098,7 +1138,7 @@ module ZeroXDA::Market::TelegramBot
 
       # A press asks to see the list, so it goes to the bottom of the chat like /watch_list. Editing an
       # earlier list in place would change a message far up, or one hidden by a cleared history.
-      replace_watch_panel(owner, chat_id, list: true) { list_view(locale, subscriptions(owner)) }
+      replace_watch_panel(owner, chat_id, list: true, locale: locale) { list_view(locale, subscriptions(owner)) }
       answer(callback, nil)
     end
 
@@ -1209,7 +1249,7 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def replace_watch_panel(owner, chat_id, list:)
+    def replace_watch_panel(owner, chat_id, list:, locale: nil)
       with_watch_panel(owner, chat_id) do |panel|
         body, markup = yield
         message_id = if body.is_a?(HtmlList)
@@ -1219,7 +1259,7 @@ module ZeroXDA::Market::TelegramBot
                      else
                        @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id), text: body, reply_markup: markup)
                      end
-        { message_id: message_id, list: list }
+        { message_id: message_id, list: list, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
       end
     end
 
@@ -1430,12 +1470,18 @@ module ZeroXDA::Market::TelegramBot
     # (per-trader follow and unfollow) still work, see handle_list_action.
     def list_view(locale, followed, removed: nil, notice: nil, excluded: [])
       free = SUBSCRIPTION_LIMIT - followed.size
-      picks = suggestions(followed, removed, [free, SUGGESTIONS].min, excluded: excluded)
+      picks = suggestions(followed, removed, free.positive? ? SUGGESTIONS : 0, excluded: excluded)
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << format(text(locale, :list_removed), label: removed.last) if removed
       head << text(locale, notice) if notice
       head << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
+      head << (locale == "uk" ? "Рейтинг підписок: дохідність за 7 днів." : "Following ranked by 7-day return.") unless followed.empty?
       activity = activities(followed.map(&:first), picks.map(&:first))
+      followed = followed.sort_by do |code, _label|
+        value = activity.dig(code, "windows", "7d", "pnl_ratio")
+        ratio = BigDecimal(value.to_s, exception: false)
+        ratio&.finite? ? [0, -ratio, code] : [1, 0, code]
+      end
       body = nil
       [2, 1, 0].each do |detail|
         body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))
@@ -1461,7 +1507,11 @@ module ZeroXDA::Market::TelegramBot
         data = activity[code]
         lines << "   #{bet_line(locale, data)}" if detail >= 1 && data
         lines << "   #{win_rate_line(locale, data)}" if detail >= 1 && data && win_rate_line(locale, data)
-        lines << "   #{windows_line(locale, data)}" if detail >= 2 && data && data["windows"]&.any?
+        if detail >= 2 && data && data["windows"]&.any?
+          lines << "   #{windows_line(locale, data)}"
+        else
+          lines << "   #{locale == "uk" ? "7 дн" : "7d"} #{percent(data&.dig("windows", "7d", "pnl_ratio"))}"
+        end
         lines.join("\n")
       end
       offered = picks.each_with_index.map do |(code, label, ratio), index|
