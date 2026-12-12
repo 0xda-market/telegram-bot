@@ -34,9 +34,18 @@ module ZeroXDA::Market::TelegramBot
       if @lead_watch && command == "/start" && (focus = /\Afocus_([1-9]\d{0,17})\z/.match(argument.to_s))
         return @lead_watch.focus_opening(message, focus[1])
       end
+      if @lead_watch && command == "/start" && (trader = /\Awatch_([0-9A-Za-z]{16}|[0-9]{18})\z/.match(argument.to_s))
+        return @lead_watch.show_trader(message, trader[1])
+      end
       return super unless %w[/watch /watch_list /bank /budget].include?(command) && @lead_watch
 
       case command
+      when "/watch"
+        if argument.to_s.strip.empty?
+          acknowledge_reopened_bank(message, @lead_watch.show_bank(message))
+        else
+          @lead_watch.show_trader(message, argument.to_s.strip)
+        end
       when "/watch_list"
         @lead_watch.show_watch_list(message)
       when "/budget"
