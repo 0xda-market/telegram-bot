@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Trader cards: `/watch <code>` and the deep link `/start watch_<code>` open one trader's card (verdict, latest bet,
+  win share, 7/30/90 day return) with Follow or Unfollow. The card loads first and is then edited in place; a
+  malformed code is answered with a usage hint and never reaches Trading Lab.
 - A plan Trading Lab refuses because the trader's leverage is above 20× or fewer than 20 of his trades are measured
   now says so on the card, with the lab's own numbers, instead of failing to draw it.
 
@@ -20,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `/watch_list` names each trader as a link to the trader's card, built from the bot's configured
+  `TELEGRAM_BOT_USERNAME`, with names HTML-escaped and link previews off. The per-trader Follow and Unfollow buttons
+  are gone from new lists (old ones keep working); the list keeps "unfollow all" and the screener. Bare `/watch` is now
+  the same list as `/watch_list`; the main panel is `/bank`.
 - The paper bank panel follows the shared Prism Bot engine (`aiaiaiai-prism-bot-core`, built from
   `aiaiaiai-org/prism-bot` with Rust and libclang in the image) instead of rules written in this bot. `/bank` removes
   the previous card only after the new one is pinned, retries a failed pin on the same card, never sends a second

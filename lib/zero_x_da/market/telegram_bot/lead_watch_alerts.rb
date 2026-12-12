@@ -19,6 +19,7 @@ require_relative "position_card_labels"
 require_relative "position_cards"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
+require_relative "bot_identity"
 require_relative "telegram_api"
 require_relative "trading_lab_api"
 
@@ -26,6 +27,8 @@ module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
     include BankReplay
     HtmlList = Class.new(String)
+    # A list of t.me links must not grow a preview card of the first one.
+    NO_LINK_PREVIEW = { is_disabled: true }.freeze
     ACTIONS = %w[s u d r c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
@@ -137,6 +140,8 @@ module ZeroXDA::Market::TelegramBot
         list_command: "/watch_list — Підписки на трейдерів",
         list_instructions: "Переглядайте результати симуляцій та керуйте підписками.",
         list_loading: "Завантаження підписок…",
+        card_loading: "Завантаження картки…",
+        watch_usage: "Вкажіть код трейдера з /watch_list, наприклад /watch FE701D3CB0AC0E8F, або відкрийте картку за посиланням у списку.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Натисніть на ім’я трейдера, щоб відкрити картку та керувати підпискою.",
         list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
@@ -144,7 +149,6 @@ module ZeroXDA::Market::TelegramBot
         list_divider: "⭐ Найкращі, яких у вас ще немає",
         win_rate: "Вдалих угод: %<rate>s (%<wins>d з %<closed>d)",
         suggestion_wins: " · вдалих угод %<rate>s",
-        resubscribe: "Підписатися знову",
         last_bet: "Остання ставка: %<bet>s",
         last_bet_none: "Остання ставка: немає даних",
         bet_open: "відкрита, зараз %<result>s",
@@ -254,6 +258,8 @@ module ZeroXDA::Market::TelegramBot
         list_command: "/watch_list — Trader subscriptions",
         list_instructions: "Review simulation results and manage subscriptions.",
         list_loading: "Loading subscriptions…",
+        card_loading: "Loading the card…",
+        watch_usage: "Give a trader code from /watch_list, for example /watch FE701D3CB0AC0E8F, or open the card from a link in the list.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Tap a trader’s name to open their card and manage the subscription.",
         list_empty: "You do not follow anyone yet. Pick one of the best below.",
@@ -261,7 +267,6 @@ module ZeroXDA::Market::TelegramBot
         list_divider: "⭐ Best traders you do not follow",
         win_rate: "Winning trades: %<rate>s (%<wins>d of %<closed>d)",
         suggestion_wins: " · %<rate>s winning trades",
-        resubscribe: "Follow again",
         last_bet: "Latest bet: %<bet>s",
         last_bet_none: "Latest bet: no data",
         bet_open: "open, now %<result>s",
@@ -289,7 +294,7 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, bot_username: nil, clock: -> { Time.now.utc })
       @replay_lock = Mutex.new
       @replay_chats = {}
       @clock = clock
@@ -303,6 +308,9 @@ module ZeroXDA::Market::TelegramBot
         telegram: telegram_api, delivery_error: TelegramAPI::Error, logger: Logger.new($stderr)
       )
       @web_app_url = web_app_url
+      # The bot's own username (already configured as TELEGRAM_BOT_USERNAME), so list links open this bot and
+      # not another one. Without it names stay plain text.
+      @bot_username = bot_username && TelegramBotIdentity.validate!(bot_username)
       @labels = {}
       @labels_lock = Mutex.new
       @unavailable_traders = {}
@@ -836,16 +844,16 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       chat_id = chat.fetch("id")
       return @telegram.send_message(chat_id: chat_id, text: text(locale, :brokers_only)) unless broker?(user)
-      return @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable)) unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :watch_usage)) unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
       title = "/watch #{code} — #{locale == "uk" ? "Трейдер" : "Trader"}"
       instruction = locale == "uk" ? "Переглядайте активність та керуйте підпискою." : "Review activity and manage your subscription."
       header = "#{title}\n\n#{instruction}\n\n"
-      id = @telegram.send_tracked_message(chat_id: chat_id, text: header + text(locale, :list_loading)).fetch("message_id")
+      id = @telegram.send_tracked_message(chat_id: chat_id, text: header + text(locale, :card_loading)).fetch("message_id")
       begin
         owner = @lab.watch_owner_reference(user.fetch("id"))
         followed = subscriptions(owner)
-        label = label_for(owner, code)
+        label = followed.to_h[code] || remembered_label(code)
         data = @lab.trader_activity(code)
         lines = [label, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
         lines << windows_line(locale, data) if data["windows"]&.any?
@@ -1107,13 +1115,23 @@ module ZeroXDA::Market::TelegramBot
         body, markup = yield
         message_id = if body.is_a?(HtmlList)
                        fresh = show_list_message(chat_id, nil, body, markup)
-                       @telegram.delete_message(chat_id: chat_id, message_id: panel[:message_id]) if panel
+                       remove_old_panel(chat_id, panel)
                        fresh
                      else
                        @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id), text: body, reply_markup: markup)
                      end
         { message_id: message_id, list: list }
       end
+    end
+
+    # Like MessageLifecycle#replace: the new panel is already sent, so a panel that is gone or cannot be
+    # deleted is logged and must not undo the state that points at the new one.
+    def remove_old_panel(chat_id, panel)
+      return unless panel&.fetch(:message_id, nil)
+
+      @telegram.delete_message(chat_id: chat_id, message_id: panel.fetch(:message_id))
+    rescue TelegramAPI::Error => error
+      warn "Telegram message cleanup failed (#{error.class})"
     end
 
     # Trading Lab owns subscriptions. This store holds only the chat's current watch panel.
@@ -1224,14 +1242,15 @@ module ZeroXDA::Market::TelegramBot
     def show_list_message(chat_id, message_id, body, markup)
       if body.is_a?(HtmlList)
         begin
-          if message_id && @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
-                                                       reply_markup: markup, parse_mode: "HTML") != false
+          if message_id && @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body, reply_markup: markup,
+                                                       parse_mode: "HTML", link_preview_options: NO_LINK_PREVIEW) != false
             return message_id
           end
         rescue TelegramAPI::Error => error
           raise unless error.message.include?("message to edit not found")
         end
-        return @telegram.send_tracked_message(chat_id: chat_id, text: body, reply_markup: markup, parse_mode: "HTML").fetch("message_id")
+        return @telegram.send_tracked_message(chat_id: chat_id, text: body, reply_markup: markup, parse_mode: "HTML",
+                                              link_preview_options: NO_LINK_PREVIEW).fetch("message_id")
       end
       if message_id && @messages.edit(chat_id: chat_id, message_id: message_id, text: body,
                                       reply_markup: markup || { inline_keyboard: [] })
@@ -1298,16 +1317,18 @@ module ZeroXDA::Market::TelegramBot
       [text(locale, :list_command), text(locale, :list_instructions), body].join("\n\n")
     end
 
-    # One screen, edited in place: the traders the broker follows on top, and below them the best
-    # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
-    # best takes its place; with the limit nearly reached only the free places are offered.
-    # A trader just unfollowed is offered first so the press can be undone.
+    # A trader's name as a link that opens this bot on that trader's card. The label is already HTML-escaped.
     def trader_link(code, escaped_label)
-      return escaped_label unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
+      return escaped_label unless @bot_username && TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
-      %(<a href="https://t.me/zeroxda_market_bot?start=watch_#{code}">#{escaped_label}</a>)
+      %(<a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
     end
 
+    # One screen, edited in place: the traders the broker follows on top, and below them the best
+    # ones they do not follow yet, each name a link to its card where it is followed or unfollowed. With
+    # the limit nearly reached only the free places are offered. Only the screens that act on the whole
+    # list keep buttons: unfollow all, and the screener. Buttons of lists sent before the cards existed
+    # (per-trader follow and unfollow) still work, see handle_list_action.
     def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
@@ -1327,7 +1348,10 @@ module ZeroXDA::Market::TelegramBot
         end
         break if CGI.unescapeHTML(body.gsub(/<[^>]*>/, "")).length <= TEXT_LIMIT
       end
-      [HtmlList.new(body), keyboard([])]
+      rows = []
+      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
+      rows << [{ text: text(locale, :bank_screening), callback_data: "bank:screening" }]
+      [HtmlList.new(body), keyboard(rows)]
     end
 
     # One block per trader, numbered like his button. `detail` 2 shows everything, 1 drops the 7/30/90
@@ -1434,11 +1458,6 @@ module ZeroXDA::Market::TelegramBot
       workers.each { |worker| worker.join([deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max) } # failures are caught in the worker
       workers.each(&:kill)
       lock.synchronize { results.dup }
-    end
-
-    def suggestion_label(code, label, removed, locale)
-      mark = removed && removed.first == code ? "↩️" : "➕"
-      "#{mark} #{label} · #{text(locale, mark == '↩️' ? :resubscribe : :subscribe)}"
     end
 
     def remember_unavailable_trader(code)
@@ -1848,7 +1867,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def edit_message(chat_id, message_id, body, markup)
-      options = body.is_a?(HtmlList) ? { parse_mode: "HTML" } : {}
+      options = body.is_a?(HtmlList) ? { parse_mode: "HTML", link_preview_options: NO_LINK_PREVIEW } : {}
       @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
                                   reply_markup: markup || { inline_keyboard: [] }, **options)
     end
@@ -1860,7 +1879,12 @@ module ZeroXDA::Market::TelegramBot
     # An owner label takes precedence over the public leaderboard name.
     def label_for(owner, unique_code)
       mine = @lab.watch_subscriptions(owner: owner).fetch("subscriptions").find { |item| item["unique_code"] == unique_code }
-      mine&.fetch("label", nil) || @labels_lock.synchronize { @labels[unique_code] } || unique_code
+      mine&.fetch("label", nil) || remembered_label(unique_code)
+    end
+
+    # The name last seen for a trader in a list or on a card, or its code.
+    def remembered_label(unique_code)
+      @labels_lock.synchronize { @labels[unique_code] } || unique_code
     end
 
     def remember(unique_code, label)
