@@ -42,7 +42,7 @@ module ZeroXDA::Market::TelegramBot
       case command
       when "/watch"
         if argument.to_s.strip.empty?
-          acknowledge_reopened_bank(message, @lead_watch.show_bank(message))
+          @lead_watch.show_watch_list(message)
         else
           @lead_watch.show_trader(message, argument.to_s.strip)
         end
