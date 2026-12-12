@@ -3,6 +3,7 @@
 
 require "bigdecimal"
 require "digest"
+require "cgi"
 require "fileutils"
 require "logger"
 require "pstore"
@@ -24,6 +25,7 @@ require_relative "trading_lab_api"
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
     include BankReplay
+    HtmlList = Class.new(String)
     ACTIONS = %w[s u d r c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
@@ -136,7 +138,7 @@ module ZeroXDA::Market::TelegramBot
         list_instructions: "Переглядайте результати симуляцій та керуйте підписками.",
         list_loading: "Завантаження підписок…",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
-        list_hint: "Угорі ті, за ким ви стежите. Внизу найкращі трейдери OKX, яких у вас ще немає: натисніть, щоб підписатися, і наступний найкращий займе його місце.",
+        list_hint: "Натисніть на ім’я трейдера, щоб відкрити картку та керувати підпискою.",
         list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
         list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
         list_divider: "⭐ Найкращі, яких у вас ще немає",
@@ -253,7 +255,7 @@ module ZeroXDA::Market::TelegramBot
         list_instructions: "Review simulation results and manage subscriptions.",
         list_loading: "Loading subscriptions…",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
-        list_hint: "Your traders are on top. Below are the best OKX traders you do not follow yet: tap one to follow, and the next best takes its place.",
+        list_hint: "Tap a trader’s name to open their card and manage the subscription.",
         list_empty: "You do not follow anyone yet. Pick one of the best below.",
         list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
         list_divider: "⭐ Best traders you do not follow",
@@ -825,6 +827,35 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
+    def show_trader(message, code)
+      chat = message.fetch("chat")
+      from = message.fetch("from")
+      return unless chat["type"] == "private" && chat["id"] == from["id"]
+
+      locale = locale_of(from["language_code"])
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      chat_id = chat.fetch("id")
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :brokers_only)) unless broker?(user)
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable)) unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
+
+      title = "/watch #{code} — #{locale == "uk" ? "Трейдер" : "Trader"}"
+      instruction = locale == "uk" ? "Переглядайте активність та керуйте підпискою." : "Review activity and manage your subscription."
+      header = "#{title}\n\n#{instruction}\n\n"
+      id = @telegram.send_tracked_message(chat_id: chat_id, text: header + text(locale, :list_loading)).fetch("message_id")
+      begin
+        owner = @lab.watch_owner_reference(user.fetch("id"))
+        followed = subscriptions(owner)
+        label = label_for(owner, code)
+        data = @lab.trader_activity(code)
+        lines = [label, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
+        lines << windows_line(locale, data) if data["windows"]&.any?
+        markup = followed.any? { |entry| entry.first == code } ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+        edit_message(chat_id, id, header + lines.compact.join("\n"), markup)
+      rescue TradingLabAPI::Error
+        edit_message(chat_id, id, header + text(locale, :unavailable), nil)
+      end
+    end
+
     def show_watch_list(message)
       chat = message.fetch("chat")
       return unless chat["type"] == "private"
@@ -1074,7 +1105,13 @@ module ZeroXDA::Market::TelegramBot
     def replace_watch_panel(owner, chat_id, list:)
       with_watch_panel(owner, chat_id) do |panel|
         body, markup = yield
-        message_id = @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id), text: body, reply_markup: markup)
+        message_id = if body.is_a?(HtmlList)
+                       fresh = show_list_message(chat_id, nil, body, markup)
+                       @telegram.delete_message(chat_id: chat_id, message_id: panel[:message_id]) if panel
+                       fresh
+                     else
+                       @messages.replace(chat_id: chat_id, previous_id: panel&.fetch(:message_id), text: body, reply_markup: markup)
+                     end
         { message_id: message_id, list: list }
       end
     end
@@ -1185,6 +1222,17 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def show_list_message(chat_id, message_id, body, markup)
+      if body.is_a?(HtmlList)
+        begin
+          if message_id && @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
+                                                       reply_markup: markup, parse_mode: "HTML") != false
+            return message_id
+          end
+        rescue TelegramAPI::Error => error
+          raise unless error.message.include?("message to edit not found")
+        end
+        return @telegram.send_tracked_message(chat_id: chat_id, text: body, reply_markup: markup, parse_mode: "HTML").fetch("message_id")
+      end
       if message_id && @messages.edit(chat_id: chat_id, message_id: message_id, text: body,
                                       reply_markup: markup || { inline_keyboard: [] })
         return message_id
@@ -1254,6 +1302,12 @@ module ZeroXDA::Market::TelegramBot
     # ones they do not follow yet. Pressing a trader below follows it, so it moves up and the next
     # best takes its place; with the limit nearly reached only the free places are offered.
     # A trader just unfollowed is offered first so the press can be undone.
+    def trader_link(code, escaped_label)
+      return escaped_label unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
+
+      %(<a href="https://t.me/zeroxda_market_bot?start=watch_#{code}">#{escaped_label}</a>)
+    end
+
     def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
       picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
@@ -1265,18 +1319,15 @@ module ZeroXDA::Market::TelegramBot
       body = nil
       [2, 1, 0].each do |detail|
         body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))
-        break if body.length <= TEXT_LIMIT
-      end
-      rows = followed.each_with_index.map { |(code, label), index| [button("✅ #{index + 1}. #{label} · #{text(locale, :unsubscribe)}", "wd", code)] }
-      unless picks.empty?
-        rows << [{ text: text(locale, :list_divider), callback_data: "wn" }]
-        picks.each_with_index do |(code, label, _ratio), index|
-          rows << [button(suggestion_label(code, "#{followed.size + index + 1}. #{label}", removed, locale), "wr", code)]
+        body = CGI.escapeHTML(body)
+        (followed + picks).each_with_index do |(code, label), index|
+          prefix = "#{index + 1}. "
+          escaped = CGI.escapeHTML(label)
+          body = body.sub(/^#{Regexp.escape(prefix + escaped)}/) { "#{prefix}#{trader_link(code, escaped)}" }
         end
+        break if CGI.unescapeHTML(body.gsub(/<[^>]*>/, "")).length <= TEXT_LIMIT
       end
-      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
-      rows << [{ text: text(locale, :bank_screening), callback_data: "bank:screening" }]
-      [body, keyboard(rows)]
+      [HtmlList.new(body), keyboard([])]
     end
 
     # One block per trader, numbered like his button. `detail` 2 shows everything, 1 drops the 7/30/90
@@ -1797,8 +1848,9 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def edit_message(chat_id, message_id, body, markup)
+      options = body.is_a?(HtmlList) ? { parse_mode: "HTML" } : {}
       @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
-                                  reply_markup: markup || { inline_keyboard: [] })
+                                  reply_markup: markup || { inline_keyboard: [] }, **options)
     end
 
     def answer(callback, body)
