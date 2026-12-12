@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Unfollowing from a trader card is two-phase: "Unfollowing…", then "You unfollowed" with a three-second Undo, then
+  the card becomes the list. A late or restart-orphaned Undo is answered and re-renders the card.
 - Trader cards: `/watch <code>` and the deep link `/start watch_<code>` open one trader's card (verdict, latest bet,
   win share, 7/30/90 day return) with Follow or Unfollow. The card loads first and is then edited in place; a
   malformed code is answered with a usage hint and never reaches Trading Lab.

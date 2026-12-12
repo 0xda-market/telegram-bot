@@ -181,10 +181,10 @@ class LeadWatchAlertsTest < Minitest::Test
 
   BOT = "market_test_bot"
 
-  def alerts(lab, users, telegram = BudgetTelegram.new, list_state_dir: nil)
+  def alerts(lab, users, telegram = BudgetTelegram.new, list_state_dir: nil, **options)
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new(users), telegram_api: telegram,
                               web_app_url: "https://market.example/webapp/", list_state_dir: list_state_dir,
-                              bot_username: BOT), telegram]
+                              bot_username: BOT, **options), telegram]
   end
 
   def callback(data, from: 1, language: "uk")
@@ -903,7 +903,7 @@ class LeadWatchAlertsTest < Minitest::Test
       service.show_watch_list(list_message)
       # The action originates from a separate /watch menu message.
       menu_id = telegram.send_message(chat_id: 1, text: "Trader menu").fetch("message_id")
-      restarted, _ = alerts(lab, [user(1)], telegram, list_state_dir: directory)
+      restarted, _ = alerts(lab, [user(1)], telegram, list_state_dir: directory, undo_seconds: 0)
       trader = code_of(2)
 
       %w[s u].each do |action|
@@ -912,13 +912,17 @@ class LeadWatchAlertsTest < Minitest::Test
         restarted.handle_action(press, action, trader)
       end
 
+      restarted.await_transitions
       assert_equal 2, telegram.sent.size
       list_edits = telegram.edits.select { |edit| edit[:message_id] == 55 }
-      # The first edit fills the loading message; the two presses then refresh that same list.
-      assert_equal ["📋 Підписки: 1 з 20", "📋 Підписки: 2 з 20", "📋 Підписки: 1 з 20"],
-                   list_edits.map { |edit| list_title(edit[:text]) }
-      assert_includes followed_links_of(list_edits[1][:text]), trader
-      refute_includes followed_links_of(list_edits.last[:text]), trader
+      # The first edit fills the loading message; the follow then refreshes that same list.
+      assert_equal ["📋 Підписки: 1 з 20", "📋 Підписки: 2 з 20"], list_edits.map { |edit| list_title(edit[:text]) }
+      assert_includes followed_links_of(list_edits.last[:text]), trader
+      # The unfollow turns the menu message into the list and the older list goes.
+      final = telegram.edits.select { |edit| edit[:message_id] == menu_id }.last
+      assert_equal "📋 Підписки: 1 з 20", list_title(final[:text])
+      refute_includes followed_links_of(final[:text]), trader
+      assert_equal [55], telegram.deleted.map { |item| item[:message_id] }
       assert_equal [[:subscribe, owner(1), trader], [:unsubscribe, owner(1), trader]],
                    lab.calls.map { |call| call.take(3) }
     end
@@ -1310,16 +1314,111 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal({ inline_keyboard: [] }, telegram.screens.last[:reply_markup], "no buttons that could be wrong")
   end
 
-  def test_unfollow_replaces_the_message_and_offers_follow_again
-    lab = FakeLab.new
-    service, telegram = alerts(lab, [user(1, language: "en")])
-    service.handle_action(callback("wu:#{CODE}", language: "en"), "u", CODE)
+  # --- Unfollow from a card: a moment to undo, then the card becomes the list ---
+
+  def test_unfollowing_from_a_card_shows_an_undo_and_then_the_card_becomes_the_list
+    lab = tracking_lab(CODE, code_of(1))
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 0)
+    service.handle_action(callback("wu:#{CODE}"), "u", CODE)
+    service.await_transitions
+
     assert_equal [:unsubscribe, owner(1), CODE], lab.calls.last
-    edit = telegram.edits.last
-    assert_equal "🔕 You no longer follow Kelcrypto (mine)", edit[:text].lines.first.chomp, "falls back to the owner's own label"
-    assert_includes edit[:text], "90-day record: return +565.11% · PnL 692347.63 USDT"
-    assert_equal [[{ text: "Follow", callback_data: "ws:#{CODE}" }]], edit[:reply_markup][:inline_keyboard]
-    assert_equal ["Unfollowed"], telegram.answers
+    edits = telegram.edits.select { |edit| edit[:message_id] == 55 }
+    assert_equal [card_head(CODE) + "Відписуємось…", card_head(CODE) + "Ви відписалися"], edits.first(2).map { |edit| edit[:text] }
+    assert_equal ["wz:#{CODE}"], data_of(edits[1][:reply_markup]), "the undo button is on the card"
+    assert_equal "📋 Підписки: 1 з 20", list_title(edits.last[:text]), "the same message ends as the list"
+    assert_equal [code_of(1)], followed_links_of(edits.last[:text])
+    refute_includes links_of(edits.last[:text]), CODE, "the trader just unfollowed is not offered straight back"
+    assert_equal [nil], telegram.answers
+  end
+
+  def test_undo_within_the_window_follows_again_and_shows_the_card
+    now = Time.utc(2026, 12, 12, 10, 0, 0)
+    lab = tracking_lab(CODE)
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 60, clock: -> { now })
+    service.handle_action(callback("wu:#{CODE}"), "u", CODE)
+    now += 2
+    service.handle_action(callback("wz:#{CODE}"), "z", CODE)
+
+    assert_equal [[:unsubscribe, owner(1), CODE], [:subscribe, owner(1), CODE, "Kelcrypto (mine)"]], lab.calls.map { |call| call.take(4).compact }
+    assert_equal ["wu:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card is back, followed"
+    assert_equal [CODE], lab.followed
+  end
+
+  def test_undo_after_the_window_says_so_and_leaves_no_dead_button
+    now = Time.utc(2026, 12, 12, 10, 0, 0)
+    lab = tracking_lab(CODE)
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 60, clock: -> { now })
+    service.handle_action(callback("wu:#{CODE}"), "u", CODE)
+    now += 61
+    service.handle_action(callback("wz:#{CODE}"), "z", CODE)
+
+    assert_equal [nil, "Скасувати вже не можна."], telegram.answers
+    assert_empty lab.calls.select { |call| call.first == :subscribe }
+    assert_equal ["ws:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card shows the real state: not followed"
+
+    restarted, telegram = alerts(lab, [user(1)])
+    restarted.handle_action(callback("wz:#{CODE}"), "z", CODE)
+    assert_equal ["Скасувати вже не можна."], telegram.answers, "an undo button from before a restart is answered too"
+  end
+
+  def test_a_second_press_inside_the_window_unfollows_once
+    lab = tracking_lab(CODE)
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 60)
+    2.times { service.handle_action(callback("wu:#{CODE}"), "u", CODE) }
+
+    assert_equal 1, lab.calls.count { |call| call.first == :unsubscribe }
+    assert_equal [nil, nil], telegram.answers
+  end
+
+  def test_a_failed_unfollow_puts_the_card_back
+    lab = FakeLab.new
+    lab.failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 0)
+    service.handle_action(callback("wu:#{CODE}"), "u", CODE)
+    service.await_transitions
+
+    assert_equal [card_head(CODE) + "Відписуємось…"], telegram.edits.first(1).map { |edit| edit[:text] }
+    assert_equal ["wu:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "still followed, the card is back"
+    assert_equal 2, telegram.edits.size, "no undo and no list: nothing changed"
+  end
+
+  def test_the_card_becomes_the_list_and_the_older_list_goes_once_the_window_ends
+    lab = tracking_lab(CODE, code_of(1))
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 0)
+    service.show_watch_list(list_message)
+    press = callback("wu:#{CODE}")
+    press["message"]["message_id"] = 60
+    service.handle_action(press, "u", CODE)
+    service.await_transitions
+
+    assert_equal [55], telegram.deleted.map { |item| item[:message_id] }, "the list that was far up is replaced"
+    assert_equal "📋 Підписки: 1 з 20", list_title(telegram.edits.select { |edit| edit[:message_id] == 60 }.last[:text])
+    service.show_watch_list(list_message)
+    assert_includes telegram.deleted.map { |item| item[:message_id] }, 60, "the next /watch_list replaces the list the card became"
+  end
+
+  def test_undo_refreshes_the_older_list_that_is_still_on_screen
+    now = Time.utc(2026, 12, 12, 10, 0, 0)
+    lab = tracking_lab(CODE, code_of(1))
+    service, telegram = alerts(lab, [user(1)], undo_seconds: 60, clock: -> { now })
+    service.show_watch_list(list_message)
+    press = callback("wu:#{CODE}")
+    press["message"]["message_id"] = 60
+    service.handle_action(press, "u", CODE)
+    service.handle_action(callback("wz:#{CODE}").tap { |item| item["message"]["message_id"] = 60 }, "z", CODE)
+
+    assert_empty telegram.deleted, "the older list stays"
+    assert_equal [CODE, code_of(1)].sort, followed_links_of(telegram.edits.select { |edit| edit[:message_id] == 55 }.last[:text]).sort
+  end
+
+  def test_the_undo_callback_reaches_alerts_through_the_bot
+    calls = []
+    watch = Object.new
+    watch.define_singleton_method(:handle_action) { |callback, action, code| calls << [callback["data"], action, code] }
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: FakeTelegram.new, lead_watch: watch)
+    bot.handle("callback_query" => callback("wz:#{CODE}"))
+    assert_equal [["wz:#{CODE}", "z", CODE]], calls
   end
 
   def test_buttons_are_refused_to_non_brokers_and_failures_are_explained

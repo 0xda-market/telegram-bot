@@ -54,8 +54,9 @@ In `/watch_list` the broker's subscriptions are on top, each with its own unfoll
 best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
 list and the next best takes its place. Only the free places are offered: with 18 of 20
-subscriptions two are offered, with 20 none. Unfollowing one trader offers it first again with a
-button to undo. A button below unfollows everyone, but only after a confirmation that names the
+subscriptions two are offered, with 20 none. Unfollowing a trader shows "You unfollowed" with an Undo button for three seconds, then the same message
+turns into the list (the trader is not offered straight back and an older list is replaced); a late Undo is
+answered with a notice and the card shows the real state. A button below unfollows everyone, but only after a confirmation that names the
 list it was drawn from: an older message whose list has since changed refreshes instead of deleting.
 If the bulk removal stops half-way the screen shows what is left. The limit is Trading Lab's per-broker limit
 (20 subscriptions, 50 traders in all). All three commands appear in the menu for brokers and admins

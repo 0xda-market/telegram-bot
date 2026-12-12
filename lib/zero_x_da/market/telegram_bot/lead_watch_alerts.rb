@@ -29,10 +29,12 @@ module ZeroXDA::Market::TelegramBot
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
-    ACTIONS = %w[s u d r c y b n l positions traders settings screening details hide].freeze
+    ACTIONS = %w[s u z d r c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
+    # After an unfollow from a card the person may undo it for this long, then the card turns into the list.
+    UNDO_SECONDS = 3
     SUGGESTIONS = 3
     # Telegram refuses a text over 4096 characters; the list drops detail before it reaches that.
     TEXT_LIMIT = 3900
@@ -140,7 +142,13 @@ module ZeroXDA::Market::TelegramBot
         list_command: "/watch_list — Підписки на трейдерів",
         list_instructions: "Переглядайте результати симуляцій та керуйте підписками.",
         list_loading: "Завантаження підписок…",
+        card_title: "Трейдер",
+        card_instructions: "Переглядайте активність та керуйте підпискою.",
         card_loading: "Завантаження картки…",
+        unfollowing: "Відписуємось…",
+        unfollowed: "Ви відписалися",
+        undo: "Скасувати",
+        undo_expired: "Скасувати вже не можна.",
         watch_usage: "Вкажіть код трейдера з /watch_list, наприклад /watch FE701D3CB0AC0E8F, або відкрийте картку за посиланням у списку.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Натисніть на ім’я трейдера, щоб відкрити картку та керувати підпискою.",
@@ -258,7 +266,13 @@ module ZeroXDA::Market::TelegramBot
         list_command: "/watch_list — Trader subscriptions",
         list_instructions: "Review simulation results and manage subscriptions.",
         list_loading: "Loading subscriptions…",
+        card_title: "Trader",
+        card_instructions: "Review activity and manage your subscription.",
         card_loading: "Loading the card…",
+        unfollowing: "Unfollowing…",
+        unfollowed: "You unfollowed",
+        undo: "Undo",
+        undo_expired: "It is too late to undo.",
         watch_usage: "Give a trader code from /watch_list, for example /watch FE701D3CB0AC0E8F, or open the card from a link in the list.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Tap a trader’s name to open their card and manage the subscription.",
@@ -294,10 +308,13 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, bot_username: nil, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, bot_username: nil, undo_seconds: UNDO_SECONDS, clock: -> { Time.now.utc })
       @replay_lock = Mutex.new
       @replay_chats = {}
       @clock = clock
+      @undo_seconds = undo_seconds
+      @transitions = []
+      @transitions_lock = Mutex.new
       @hub = hub
       @cards = cards
       @close_digest = close_digest
@@ -846,22 +863,24 @@ module ZeroXDA::Market::TelegramBot
       return @telegram.send_message(chat_id: chat_id, text: text(locale, :brokers_only)) unless broker?(user)
       return @telegram.send_message(chat_id: chat_id, text: text(locale, :watch_usage)) unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
-      title = "/watch #{code} — #{locale == "uk" ? "Трейдер" : "Trader"}"
-      instruction = locale == "uk" ? "Переглядайте активність та керуйте підпискою." : "Review activity and manage your subscription."
-      header = "#{title}\n\n#{instruction}\n\n"
-      id = @telegram.send_tracked_message(chat_id: chat_id, text: header + text(locale, :card_loading)).fetch("message_id")
-      begin
-        owner = @lab.watch_owner_reference(user.fetch("id"))
-        followed = subscriptions(owner)
-        label = followed.to_h[code] || remembered_label(code)
-        data = @lab.trader_activity(code)
-        lines = [label, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
-        lines << windows_line(locale, data) if data["windows"]&.any?
-        markup = followed.any? { |entry| entry.first == code } ? following_keyboard(locale, code) : follow_keyboard(locale, code)
-        edit_message(chat_id, id, header + lines.compact.join("\n"), markup)
-      rescue TradingLabAPI::Error
-        edit_message(chat_id, id, header + text(locale, :unavailable), nil)
-      end
+      owner = @lab.watch_owner_reference(user.fetch("id"))
+      id = @telegram.send_tracked_message(chat_id: chat_id, text: trader_header(locale, code) + text(locale, :card_loading)).fetch("message_id")
+      render_trader_card(chat_id, id, locale, owner, code)
+    end
+
+    def trader_header(locale, code)
+      "/watch #{code} — #{text(locale, :card_title)}\n\n#{text(locale, :card_instructions)}\n\n"
+    end
+
+    def render_trader_card(chat_id, id, locale, owner, code)
+      followed = subscriptions(owner)
+      data = @lab.trader_activity(code)
+      lines = [followed.to_h[code] || remembered_label(code), record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
+      lines << windows_line(locale, data) if data["windows"]&.any?
+      markup = followed.any? { |entry| entry.first == code } ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+      edit_message(chat_id, id, trader_header(locale, code) + lines.compact.join("\n"), markup)
+    rescue TradingLabAPI::Error
+      edit_message(chat_id, id, trader_header(locale, code) + text(locale, :unavailable), nil)
     end
 
     def show_watch_list(message)
@@ -934,6 +953,9 @@ module ZeroXDA::Market::TelegramBot
         end
       end
 
+      return unsubscribe_trader(callback, owner, chat_id, locale, unique_code) if action == "u"
+      return undo_unsubscribe(callback, owner, chat_id, locale, unique_code) if action == "z"
+
       label = label_for(owner, unique_code)
       with_watch_panel(owner, chat_id) do |panel|
         if action == "s"
@@ -960,7 +982,84 @@ module ZeroXDA::Market::TelegramBot
       answer(callback, text(locale, :unavailable))
     end
 
+    def unsubscribe_trader(callback, owner, chat_id, locale, code)
+      id = callback.fetch("message").fetch("message_id")
+      label = label_for(owner, code)
+      with_watch_panel(owner, chat_id) do |panel|
+        if panel && panel[:undo_code] && panel[:message_id] == id
+          answer(callback, nil)
+          next panel
+        end
+        answer(callback, nil)
+        edit_message(chat_id, id, trader_header(locale, code) + text(locale, :unfollowing), nil)
+        begin
+          @lab.watch_unsubscribe(owner: owner, unique_code: code)
+        rescue TradingLabAPI::Error
+          render_trader_card(chat_id, id, locale, owner, code)
+          next panel
+        end
+        edit_message(chat_id, id, trader_header(locale, code) + text(locale, :unfollowed),
+                     keyboard([[button(text(locale, :undo), "wz", code)]]))
+        deadline = @clock.call.to_f + @undo_seconds
+        start_transition do
+          sleep @undo_seconds
+          with_watch_panel(owner, chat_id) do |current|
+            next current unless current && current[:message_id] == id && current[:undo_deadline] == deadline
+
+            body, markup = list_view(locale, subscriptions(owner), excluded: [code])
+            fresh = show_list_message(chat_id, id, body, markup)
+            previous = current[:previous_list_id]
+            if previous && previous != fresh
+              begin
+                @telegram.delete_message(chat_id: chat_id, message_id: previous)
+              rescue TelegramAPI::Error
+                # The previous list may already have been removed.
+              end
+            end
+            { message_id: fresh, list: true }
+          end
+        end
+        { message_id: id, list: false, undo_code: code, undo_label: label, undo_deadline: deadline,
+          previous_list_id: panel && (panel[:list] ? panel[:message_id] : panel[:previous_list_id]) }
+      end
+    end
+
+    def undo_unsubscribe(callback, owner, chat_id, locale, code)
+      id = callback.fetch("message").fetch("message_id")
+      with_watch_panel(owner, chat_id) do |panel|
+        unless panel && panel[:message_id] == id && panel[:undo_code] == code && @clock.call.to_f < panel[:undo_deadline]
+          # A restart, a newer unfollow or the end of the window: say so, and leave no button that does nothing.
+          answer(callback, text(locale, :undo_expired))
+          render_trader_card(chat_id, id, locale, owner, code)
+          next panel
+        end
+        @lab.watch_subscribe(owner: owner, unique_code: code, label: panel[:undo_label])
+        answer(callback, nil)
+        render_trader_card(chat_id, id, locale, owner, code)
+        previous = panel[:previous_list_id]
+        previous ? { message_id: refresh_list_message(owner, chat_id, previous, locale), list: true } : nil
+      end
+    end
+
+    # Waits for the unfollow transitions that are still running (tests and an orderly shutdown).
+    def await_transitions
+      @transitions_lock.synchronize { @transitions.dup }.each(&:join)
+    end
+
     private
+
+    # A background step after an answer, such as turning a card into the list when the undo window ends. A
+    # failure is logged and never kills the bot; it leaves the card as it is.
+    def start_transition(&step)
+      @transitions_lock.synchronize do
+        @transitions.select!(&:alive?)
+        @transitions << Thread.new do
+          step.call
+        rescue StandardError => error
+          warn "Unfollow transition failed (#{error.class})"
+        end
+      end
+    end
 
     # The trader's name as Trading Lab's trader entity gives it (the older `nickname` for an older lab);
     # a trader with no name is shown by the code.
@@ -1329,9 +1428,9 @@ module ZeroXDA::Market::TelegramBot
     # the limit nearly reached only the free places are offered. Only the screens that act on the whole
     # list keep buttons: unfollow all, and the screener. Buttons of lists sent before the cards existed
     # (per-trader follow and unfollow) still work, see handle_list_action.
-    def list_view(locale, followed, removed: nil, notice: nil)
+    def list_view(locale, followed, removed: nil, notice: nil, excluded: [])
       free = SUBSCRIPTION_LIMIT - followed.size
-      picks = suggestions(followed, removed, [free, SUGGESTIONS].min)
+      picks = suggestions(followed, removed, [free, SUGGESTIONS].min, excluded: excluded)
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << format(text(locale, :list_removed), label: removed.last) if removed
       head << text(locale, notice) if notice
@@ -1468,7 +1567,7 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def suggestions(followed, removed, slots)
+    def suggestions(followed, removed, slots, excluded: [])
       return [] unless slots.positive?
 
       unavailable = @unavailable_traders_lock.synchronize do
@@ -1476,7 +1575,7 @@ module ZeroXDA::Market::TelegramBot
         @unavailable_traders.delete_if { |_code, until_time| until_time <= now }
         @unavailable_traders.keys
       end
-      skip = followed.map(&:first) + unavailable
+      skip = followed.map(&:first) + unavailable + excluded
       picks = removed && !skip.include?(removed.first) ? [[removed.first, removed.last, nil]] : []
       skip += picks.map(&:first)
       (1..LEADER_PAGES).each do |page|
