@@ -32,14 +32,19 @@ reports the failure. Running `/bank` in an accessible chat creates a fresh card.
 `/watch` and `/watch_list` share one other card. Each command sends a new card at the bottom of the chat,
 then tries to delete the previous card. Telegram limits message deletion to within 48 hours of sending.
 Buttons on the active list edit it in place. The bot also removes the user's `/bank`, `/watch` and `/watch_list`
-messages after handling them in the private chat.
+messages after handling them in the private chat. Every command answers at once with a loading message that is
+then edited into the list, or into the Trading Lab error.
 
-Each trader in `/watch_list` is a numbered block of text with a button of the same number (a button cannot hold
-the details). A followed trader's block gives his verdict, his latest bet (instrument, side, how long ago, and the
+Each trader in `/watch_list` is a numbered block of text whose name is a link (a button cannot hold the details).
+The link opens this bot with `/start watch_<code>`, built from the bot's own configured username
+(`TELEGRAM_BOT_USERNAME`), and shows that trader's card; names are HTML-escaped, link previews are off, and the
+length limit counts the text without its tags. The list keeps only the buttons that act on the whole list: unfollow
+all (asks first) and the screener. Buttons of lists sent before the cards (follow, unfollow per trader) still work.
+A followed trader's block gives his verdict, his latest bet (instrument, side, how long ago, and the
 result in USDT; an open bet shows its running result), the share of his newest closed positions that ended in
 profit, and his return over 7, 30 and 90 days; an offered trader's block gives his 90 day return, that share and his
-latest bet. A trader just unfollowed is offered first with a Follow again button. `/watch` is the same screen as
-`/watch_list` and is no longer in the command menu. It comes from Trading Lab's
+latest bet. A trader just unfollowed through an old button is offered first. Bare `/watch` is the same screen as
+`/watch_list` and is not in the command menu; the main panel is `/bank`. The numbers come from Trading Lab's
 `GET /v1/watch/traders/<code>/activity`, which reads OKX at its own pace, so the list asks for four traders at a
 time and waits at most seven seconds: a trader whose activity is not ready is listed without it and has it on the
 next view. A long list drops the 7/30/90 day lines, then the latest bets, before the text would pass Telegram's
@@ -48,9 +53,10 @@ limit.
 In `/watch_list` the broker's subscriptions are on top, each with its own unfollow button. Below them are the
 best OKX traders (the leaderboard's own order)
 that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
-list and the next best takes its place. Only the free places are offered: with 18 of 20
-subscriptions two are offered, with 20 none. Unfollowing one trader offers it first again with a
-button to undo. A button below unfollows everyone, but only after a confirmation that names the
+list and the next best takes its place. Three are offered while any place is free: with 19 of 20
+subscriptions you still pick from three, and following one fills the last place, so the others disappear; with 20 none. Unfollowing a trader shows "You unfollowed" with an Undo button for three seconds, then the same message
+turns into the list (the trader is not offered straight back and an older list is replaced); a late Undo is
+answered with a notice and the card shows the real state. A button below unfollows everyone, but only after a confirmation that names the
 list it was drawn from: an older message whose list has since changed refreshes instead of deleting.
 If the bulk removal stops half-way the screen shows what is left. The limit is Trading Lab's per-broker limit
 (20 subscriptions, 50 traders in all). All three commands appear in the menu for brokers and admins

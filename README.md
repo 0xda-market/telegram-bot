@@ -110,15 +110,16 @@ performs those actions and stores the slot. `/bank` sends a fresh message at the
 bottom of the chat, including after the user clears their chat history, and pins
 it silently. Only after that pin succeeds does the bot remove the previous card
 (or release its pin when Telegram refuses deletion); a failed pin keeps the
-previous card and the next request pins the same new one. `/budget`, `/watch`
+previous card and the next request pins the same new one. `/budget`
 and background refresh edit the stored card and never send one; unchanged
 content is not edited. When Telegram gives no answer to a send, no other card is
 sent automatically and `/budget` asks for `/bank`.
 
 The **Subscriptions** button opens a second, optional, unpinned message, with
 current subscriptions above recommendations. Like `/watch_list`, each press
-shows the list at the bottom of the chat and replaces the previous list. `/watch` opens the main panel. When an
-explicit command reuses the main panel, a short reply points to it.
+shows the list at the bottom of the chat and replaces the previous list. `/watch` without a code is the same list;
+`/watch <code>` or a trader's name in the list opens that trader's card. When an explicit command reuses the main
+panel, a short reply points to it.
 
 The main panel has its own identity. The position feed remains separate: a card
 is keyed to the position it represents, not to the main panel's Telegram

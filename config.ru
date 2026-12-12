@@ -117,7 +117,7 @@ lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
                  trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
                  web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client,
-                 close_digest: close_digest, cards: position_cards
+                 close_digest: close_digest, cards: position_cards, bot_username: telegram_username
                )
              end
 lead_watch&.start_bank_refresh
