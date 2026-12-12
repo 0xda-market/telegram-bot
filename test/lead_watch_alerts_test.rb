@@ -967,11 +967,19 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
   end
 
-  def test_only_the_free_places_are_offered_when_the_limit_is_near_and_none_at_the_limit
+  def test_three_are_offered_while_any_place_is_free_and_none_once_the_limit_is_reached
     nineteen = (1..19).map { |i| code_of(i) }
     service, telegram = alerts(tracking_lab(*nineteen), [user(1)])
     service.show_watch_list(list_message)
-    assert_equal [code_of(20)], links_of(telegram.screens.last[:text]) - nineteen, "one place left, one trader offered"
+    offered = links_of(telegram.screens.last[:text]) - nineteen
+    assert_equal [code_of(20), code_of(21), code_of(22)], offered, "one place left, still three to choose from"
+
+    # Following any one fills the last place, so the other two disappear.
+    service.handle_action(callback("wr:#{offered[1]}"), "r", offered[1])
+    after = links_of(telegram.edits.last[:text])
+    assert_equal nineteen + [offered[1]], after.sort_by { |code| (nineteen + [offered[1]]).index(code) || 99 }
+    refute_includes telegram.edits.last[:text], "⭐"
+    assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок"
 
     service, telegram = alerts(tracking_lab(*nineteen, code_of(20)), [user(1)])
     service.show_watch_list(list_message)
