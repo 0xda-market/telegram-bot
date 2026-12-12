@@ -1470,7 +1470,7 @@ module ZeroXDA::Market::TelegramBot
     # (per-trader follow and unfollow) still work, see handle_list_action.
     def list_view(locale, followed, removed: nil, notice: nil, excluded: [])
       free = SUBSCRIPTION_LIMIT - followed.size
-      picks = suggestions(followed, removed, [free, SUGGESTIONS].min, excluded: excluded)
+      picks = suggestions(followed, removed, free.positive? ? SUGGESTIONS : 0, excluded: excluded)
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << format(text(locale, :list_removed), label: removed.last) if removed
       head << text(locale, notice) if notice
