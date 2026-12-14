@@ -90,6 +90,8 @@ User commands:
 - `/start` — authenticate the Telegram identity
 - `/buy` — open the active product catalog
 - `/status` — show the persisted role and account status
+- `/login` — sign in with aiaiaiai and connect that account to this market user
+  (production bot, private chat only; see [Sign in with aiaiaiai](#sign-in-with-aiaiaiai))
 
 Administrator controls are delivered only through role-scoped private command
 menus and are intentionally not listed in the public README. Non-admin chats do
@@ -249,6 +251,40 @@ registration is deliberately separate from deployment and gated by
 `REGISTER_TELEGRAM_WEBAPP=1`; the default `0` never mutates Telegram settings.
 
 See [`docs/architecture/telegram-mini-app.md`](docs/architecture/telegram-mini-app.md).
+
+## Sign in with aiaiaiai
+
+`/login`, or the deep link `/start login`, connects the person's aiaiaiai account
+to the market user of their Telegram account, so signing in at `market.nilx.one`
+with aiaiaiai reaches the same user as the bot. Only the production bot offers it:
+AIS registers the callback for that bot alone.
+
+```text
+/login (private chat)
+  -> one-time transaction (10 minutes) on the state volume
+  -> Mini App button: auth.aiaiaiai.org/market, OIDC code + PKCE, scope telegram_binding
+  -> market.nilx.one/bot?provider=telegram&code=…&state=…  (the bot sees /?provider=telegram…)
+  -> code redeemed, EdDSA id_token checked against AIS's JWKS
+  -> proof that this Telegram account signed in (below), else nothing is linked
+  -> core POST /v1/auth/external/link
+  -> the chat is told the outcome; the page closes the Mini App
+```
+
+The link needs proof that the person who signed in is the Telegram account that
+sent `/login`: AIS's `telegram_binding` claim (the aiaiaiai account is linked to
+that Telegram account), or Telegram `initData` from the Mini App, signed for this
+bot, naming that account and opened after `/login`. A sign-in button sent on to
+someone else proves neither.
+
+Core never merges users. An aiaiaiai account that already has its own market
+user, or a market user that already has another aiaiaiai account, is refused
+with 409 and the person is told why.
+
+`market.nilx.one/bot?provider=telegram` without a state opens the bot on
+`/start login`; every other provider answers 404. Transactions are files under
+`$WATCH_LIST_STATE_DIR/sign-in`, named by a hash of the state and taken by an
+atomic rename, so a state is spent once even across restarts. No new secret is
+needed.
 
 ## Localization and pricing replies
 

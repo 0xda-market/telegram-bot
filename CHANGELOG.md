@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sign in with aiaiaiai from the chat: `/login` (or `/start login`, which `market.nilx.one/bot?provider=telegram`
+  opens) connects the person's aiaiaiai account to their market user through core's link endpoint. The link needs
+  AIS's `telegram_binding` or this bot's Mini App `initData` for the same Telegram account; core never merges two
+  users. Production only.
 - The watch list ranks followed traders by 7-day return (ties keep subscription order) and open lists are refreshed in
   place once per UTC day. Up to three traders are offered while any place is free; filling the last one clears the offers.
 - Unfollowing from a trader card is two-phase: "Unfollowing…", then "You unfollowed" with a three-second Undo, then
