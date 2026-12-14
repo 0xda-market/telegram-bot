@@ -1171,11 +1171,101 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal [card_head(code_of(3)) + "Завантаження картки…"], telegram.sent.map { |message| message[:text] }
     assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }, "the same message gets the card"
+    assert_equal [10], telegram.deleted.map { |item| item[:message_id] }, "the deep link command is cleared"
     edit = telegram.edits.last
     assert edit[:text].start_with?(card_head(code_of(3))), "the card keeps its command header"
     assert_includes edit[:text], code_of(3)
     assert_equal ["ws:#{code_of(3)}"], data_of(edit[:reply_markup]).compact, "a trader not followed offers Follow"
     assert_equal [[code_of(3), true]], lab.activity_calls
+  end
+
+  def test_follow_from_deep_link_preserves_card_and_shows_subscription_state
+    bot, telegram, lab = card_bot
+    code = code_of(3)
+    bot.handle("message" => private_message("/start watch_#{code}"))
+    assert_includes telegram.edits.last[:text], "Ви не підписані"
+    press = callback("ws:#{code}")
+    press["message"]["text"] = telegram.edits.last[:text]
+    bot.handle("callback_query" => press)
+
+    assert_equal 1, telegram.sent.size
+    assert_equal [55, 55, 55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_equal card_head(code) + "Підписуємось…", telegram.edits[-2][:text]
+    assert_includes telegram.edits.last[:text], "✅ Ви підписані"
+    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_includes lab.followed, code
+  end
+
+  def test_refused_subscription_shows_the_reason_in_the_card
+    lab = FakeLab.new
+    bot, telegram, = card_bot(lab)
+    code = code_of(3)
+    bot.handle("message" => private_message("/start watch_#{code}"))
+    press = callback("ws:#{code}")
+    press["message"]["text"] = telegram.edits.last[:text]
+    lab.failure = Bot::TradingLabAPI::JobError.new(409, "subscription_limit")
+    bot.handle("callback_query" => press)
+
+    assert_equal 1, telegram.sent.size
+    assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
+    assert_includes telegram.edits.last[:text], "Ви не підписані"
+    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+  end
+
+  def test_successful_subscription_keeps_unfollow_when_activity_is_unavailable
+    bot, telegram, lab = card_bot
+    code = code_of(3)
+    bot.handle("message" => private_message("/start watch_#{code}"))
+    press = callback("ws:#{code}")
+    press["message"]["text"] = telegram.edits.last[:text]
+    lab.activity_failure = Bot::TradingLabAPI::Error.new("down")
+    bot.handle("callback_query" => press)
+
+    assert_equal 1, telegram.sent.size
+    assert_includes lab.followed, code
+    assert_includes telegram.edits.last[:text], "✅ Ви підписані"
+    assert_includes telegram.edits.last[:text], "Trading Lab тимчасово недоступний"
+    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["Підписано"], telegram.answers
+  end
+
+  def test_refused_subscription_keeps_follow_when_activity_is_unavailable
+    lab = FakeLab.new
+    bot, telegram, = card_bot(lab)
+    code = code_of(3)
+    bot.handle("message" => private_message("/start watch_#{code}"))
+    press = callback("ws:#{code}")
+    press["message"]["text"] = telegram.edits.last[:text]
+    lab.failure = Bot::TradingLabAPI::JobError.new(409, "subscription_limit")
+    lab.activity_failure = Bot::TradingLabAPI::Error.new("down")
+    bot.handle("callback_query" => press)
+
+    assert_includes telegram.edits.last[:text], "Ви не підписані"
+    assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
+    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+  end
+
+  def test_subscription_result_retries_a_failed_telegram_edit_without_repeating_the_write
+    bot, telegram, lab = card_bot
+    code = code_of(3)
+    bot.handle("message" => private_message("/start watch_#{code}"))
+    press = callback("ws:#{code}")
+    press["message"]["text"] = telegram.edits.last[:text]
+    edits = 0
+    original = telegram.method(:edit_message_text)
+    telegram.define_singleton_method(:edit_message_text) do |**options|
+      edits += 1
+      raise Bot::TelegramAPI::Error.new("temporary failure", status: 503) if edits == 2
+
+      original.call(**options)
+    end
+    bot.handle("callback_query" => press)
+
+    assert_equal 1, lab.calls.count { |call| call.first == :subscribe }
+    assert_equal 1, telegram.sent.size
+    assert_includes telegram.edits.last[:text], "✅ Ви підписані"
+    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["Підписано"], telegram.answers
   end
 
   def test_the_card_of_a_followed_trader_offers_unfollow_and_the_watch_command_deletes_itself
