@@ -316,6 +316,19 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.screens.last[:text], "@example · SHORT"
   end
 
+  def test_bank_compares_filtered_equity_without_replacing_the_baseline
+    lab = FakeLab.new
+    lab.bank = lab.paper_bank.merge("entry_filter" => { "max_adverse_bps" => 25, "equity_delta" => "-3.25",
+      "trades_closed" => 8, "skipped" => { "adverse_entry" => 3, "no_leader_entry" => 2 } })
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+    body = telegram.screens.last[:text]
+    assert_includes body, "Від старту:"
+    assert_includes body, "більш ніж на 0.25%"
+    assert_includes body, "Різниця капіталу: −3.25 USDT · закрито: 8"
+    assert_includes body, "Пропущено через ціну: 3 · без ціни трейдера: 2"
+  end
+
   def test_bank_shows_the_paper_bank_and_the_screeners_choice
     lab = FakeLab.new
     lab.bank = lab.paper_bank.merge("equity" => "1012.4", "realized_pnl" => "10.3", "return" => "0.0124", "trades_closed" => 7, "wins" => 5, "losses" => 2,
