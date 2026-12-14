@@ -1813,6 +1813,24 @@ module ZeroXDA::Market::TelegramBot
                                           share: percent(rules["stake_share"], signed: false))
       ]
       lines << text(locale, :bank_empty) if closed.zero? && open.zero?
+      filter = bank["entry_filter"]
+      if filter.is_a?(Hash) && filter["skipped"].is_a?(Hash) && filter["max_adverse_bps"].is_a?(Integer) &&
+         filter["equity_delta"].to_s.match?(/\A-?\d+(?:\.\d+)?\z/) && filter["trades_closed"].is_a?(Integer)
+        threshold = percent((BigDecimal(filter["max_adverse_bps"].to_s) / 10_000).to_s("F"), signed: false)
+        delta = signed_plain(filter["equity_delta"])
+        skipped = filter["skipped"].fetch("adverse_entry", 0).to_i
+        missing = filter["skipped"].fetch("no_leader_entry", 0).to_i
+        lines << ""
+        if locale == "uk"
+          lines << "Тест: не входити гірше за трейдера більш ніж на #{threshold}"
+          lines << "Різниця капіталу: #{delta} USDT · закрито: #{filter['trades_closed']}"
+          lines << "Пропущено через ціну: #{skipped} · без ціни трейдера: #{missing}"
+        else
+          lines << "Test: skip entries worse than the trader’s by over #{threshold}"
+          lines << "Equity difference: #{delta} USDT · closed: #{filter['trades_closed']}"
+          lines << "Skipped on price: #{skipped} · missing trader price: #{missing}"
+        end
+      end
       lines
     rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError
       [text(locale, :bank_missing)]
