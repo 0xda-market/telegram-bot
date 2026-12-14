@@ -37,6 +37,8 @@ require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_registration"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_hub_client"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_opening_relay"
+require_relative "lib/zero_x_da/market/telegram_bot/bot_aiaiaiai_login"
+require_relative "lib/zero_x_da/market/telegram_bot/telegram_sign_in_endpoint"
 
 bot_token = ENV.fetch("TELEGRAM_BOT_TOKEN")
 public_url = ENV.fetch("PUBLIC_URL").delete_suffix("/")
@@ -122,7 +124,25 @@ lead_watch = if trading_lab_api
              end
 lead_watch&.start_bank_refresh
 lead_watch&.start_card_refresh
+# Sign in with aiaiaiai from the chat (/login): it connects the person's aiaiaiai account to their
+# market user. AIS registers its callback, market.nilx.one/bot?provider=telegram, for the production
+# bot alone. Its one-time transactions keep to the bot's state volume beside the watch lists.
+aiaiaiai_login = if deploy_environment == "production"
+                   state_dir = ENV["WATCH_LIST_STATE_DIR"].to_s
+                   ZeroXDA::Market::TelegramBot::AiaiaiaiLogin.new(
+                     sign_in: ZeroXDA::Market::TelegramBot::AiaiaiaiSignIn.new,
+                     transactions: ZeroXDA::Market::TelegramBot::SignInTransactions.new(
+                       directory: state_dir.empty? ? nil : File.join(state_dir, "sign-in")
+                     ),
+                     market_api: market_api,
+                     telegram_api: telegram_api,
+                     web_app_auth: ZeroXDA::Market::TelegramBot::TelegramWebAppAuth.new(
+                       bot_token: bot_token, max_age_seconds: 2 * ZeroXDA::Market::TelegramBot::SignInTransactions::TTL
+                     )
+                   )
+                 end
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
+  aiaiaiai_login: aiaiaiai_login,
   lead_watch: lead_watch,
   special_checkout: special_checkout,
   market_api: market_api,
@@ -182,6 +202,11 @@ bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(
   update_observer: recipient_picker,
   payment_handler: payments
 )
+if aiaiaiai_login
+  bot_app = ZeroXDA::Market::TelegramBot::TelegramSignInEndpoint.new(
+    app: bot_app, login: aiaiaiai_login, bot_username: telegram_username
+  )
+end
 # Prism Hub hands Trader Watch messages to this bot (POST /api/v1/delivery). The bot makes the secret
 # Hub signs them with itself, keeps it in memory and registers it with Hub, using the credential it
 # already has for Hub: nothing is provisioned. Without that credential the route does not exist.

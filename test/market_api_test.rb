@@ -147,6 +147,28 @@ class MarketAPITest < Minitest::Test
     refute body.fetch("provider_data").key?("last_name")
   end
 
+  def test_links_another_identity_to_the_telegram_user_through_the_generic_contract
+    api = api_with(
+      response("201", '{"data":{"id":"user-1","attributes":{"identities":[]},"meta":{"linked":true}}}'),
+      response("409", '{"errors":[{"code":"identity_linked_elsewhere","message":"no"}]}')
+    )
+
+    user = api.link_to_telegram(telegram_user_id: 77, provider: "aiaiaiai", provider_user_id: "sub-1",
+                                provider_data: { "pub_dress" => "0x1" })
+
+    assert user.dig("meta", "linked")
+    assert_equal "/v1/auth/external/link", api.uris.first.path
+    assert_equal({ "to" => { "provider" => "telegram", "provider_user_id" => "77" }, "provider" => "aiaiaiai",
+                   "provider_user_id" => "sub-1", "provider_data" => { "pub_dress" => "0x1" } },
+                 JSON.parse(api.requests.first.body))
+
+    error = assert_raises(ZeroXDA::Market::TelegramBot::MarketAPI::Error) do
+      api.link_to_telegram(telegram_user_id: 77, provider: "aiaiaiai", provider_user_id: "sub-1")
+    end
+    assert_equal ["identity_linked_elsewhere", 409], [error.code, error.status]
+    assert_equal 2, api.attempts, "a refusal is not retried"
+  end
+
   def test_adapts_generic_profiles_for_telegram_ui
     api = api_with(response("200", generic_users_payload))
 

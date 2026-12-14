@@ -59,6 +59,21 @@ module ZeroXDA::Market::TelegramBot
         document.fetch("data")
       end
 
+      # Adds a verified identity of another provider to the market user of this
+      # Telegram account, so signing in with either reaches that user. Core never
+      # merges users: it refuses with 409 and the reason as the error code
+      # (identity_linked_elsewhere, provider_already_linked, user_not_active).
+      def link_to_telegram(telegram_user_id:, provider:, provider_user_id:, provider_data: {})
+        document = post(
+          "v1/auth/external/link",
+          to: { provider: TELEGRAM_PROVIDER, provider_user_id: telegram_user_id.to_s },
+          provider: provider,
+          provider_user_id: provider_user_id.to_s,
+          provider_data: provider_data
+        )
+        document.fetch("data")
+      end
+
       def health
         get("health", authenticated: false, allow_error_status: true)
       end
