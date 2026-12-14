@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Trader card subscriptions show loading, the confirmed state or a persistent refusal. If the activity read or final Telegram edit fails, the result retains a usable subscription action. Deep-link commands are cleared like `/watch`.
+
 - `/watch_list` did not answer: reading a suggested trader's activity built an invalid request path, and the
   failure of any such reading took the whole command down. A failed reading now only leaves that trader without the
   extra lines, and the request is built correctly (covered by a test through the real Trading Lab client).
