@@ -145,6 +145,9 @@ module ZeroXDA::Market::TelegramBot
         card_title: "Трейдер",
         card_instructions: "Переглядайте активність та керуйте підпискою.",
         card_loading: "Завантаження картки…",
+        card_subscribed: "✅ Ви підписані",
+        card_not_subscribed: "Ви не підписані",
+        card_subscribing: "Підписуємось…",
         unfollowing: "Відписуємось…",
         unfollowed: "Ви відписалися",
         undo: "Скасувати",
@@ -269,6 +272,9 @@ module ZeroXDA::Market::TelegramBot
         card_title: "Trader",
         card_instructions: "Review activity and manage your subscription.",
         card_loading: "Loading the card…",
+        card_subscribed: "✅ You follow this trader",
+        card_not_subscribed: "You do not follow this trader",
+        card_subscribing: "Following…",
         unfollowing: "Unfollowing…",
         unfollowed: "You unfollowed",
         undo: "Undo",
@@ -912,15 +918,18 @@ module ZeroXDA::Market::TelegramBot
       "/watch #{code} — #{text(locale, :card_title)}\n\n#{text(locale, :card_instructions)}\n\n"
     end
 
-    def render_trader_card(chat_id, id, locale, owner, code)
+    def render_trader_card(chat_id, id, locale, owner, code, notice: nil)
       followed = subscriptions(owner)
       data = @lab.trader_activity(code)
-      lines = [followed.to_h[code] || remembered_label(code), record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
+      subscribed = followed.any? { |entry| entry.first == code }
+      lines = [followed.to_h[code] || remembered_label(code),
+               subscribed ? text(locale, :card_subscribed) : text(locale, :card_not_subscribed),
+               notice, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
       lines << windows_line(locale, data) if data["windows"]&.any?
-      markup = followed.any? { |entry| entry.first == code } ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+      markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
       edit_message(chat_id, id, trader_header(locale, code) + lines.compact.join("\n"), markup)
     rescue TradingLabAPI::Error
-      edit_message(chat_id, id, trader_header(locale, code) + text(locale, :unavailable), nil)
+      edit_message(chat_id, id, trader_header(locale, code) + (notice || text(locale, :unavailable)), nil)
     end
 
     def show_watch_list(message)
@@ -993,6 +1002,9 @@ module ZeroXDA::Market::TelegramBot
         end
       end
 
+      if action == "s" && callback.dig("message", "text").to_s.start_with?("/watch #{unique_code} — ")
+        return subscribe_from_card(callback, owner, chat_id, locale, unique_code)
+      end
       return unsubscribe_trader(callback, owner, chat_id, locale, unique_code) if action == "u"
       return undo_unsubscribe(callback, owner, chat_id, locale, unique_code) if action == "z"
 
@@ -1020,6 +1032,29 @@ module ZeroXDA::Market::TelegramBot
       answer(callback, COPY.fetch(locale || "en").fetch(error.code.to_sym, text(locale, :unavailable)))
     rescue TradingLabAPI::Error
       answer(callback, text(locale, :unavailable))
+    end
+
+    # The card stays a card after a subscription attempt. Callback toasts alone
+    # disappear before a user can see why an otherwise unchanged card failed.
+    def subscribe_from_card(callback, owner, chat_id, locale, code)
+      id = callback.fetch("message").fetch("message_id")
+      with_watch_panel(owner, chat_id) do |panel|
+        edit_message(chat_id, id, trader_header(locale, code) + text(locale, :card_subscribing), nil)
+        begin
+          @lab.watch_subscribe(owner: owner, unique_code: code, label: label_for(owner, code))
+        rescue TradingLabAPI::Error => error
+          reason = error.is_a?(TradingLabAPI::JobError) ? COPY.fetch(locale).fetch(error.code.to_sym, text(locale, :unavailable)) : text(locale, :unavailable)
+          remember_unavailable_trader(code) if error.is_a?(TradingLabAPI::JobError) && error.code == "trader_unobservable"
+          render_trader_card(chat_id, id, locale, owner, code, notice: reason)
+          answer(callback, reason)
+          next panel
+        end
+        render_trader_card(chat_id, id, locale, owner, code)
+        answer(callback, text(locale, :done_subscribed))
+        next panel unless panel && panel[:list]
+
+        panel.merge(message_id: refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale))
+      end
     end
 
     def unsubscribe_trader(callback, owner, chat_id, locale, code)
