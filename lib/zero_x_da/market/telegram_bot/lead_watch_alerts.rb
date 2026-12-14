@@ -918,18 +918,29 @@ module ZeroXDA::Market::TelegramBot
       "/watch #{code} — #{text(locale, :card_title)}\n\n#{text(locale, :card_instructions)}\n\n"
     end
 
-    def render_trader_card(chat_id, id, locale, owner, code, notice: nil)
-      followed = subscriptions(owner)
+    def render_trader_card(chat_id, id, locale, owner, code, notice: nil, known_subscription: nil, known_label: nil)
+      subscribed = known_subscription
+      label = known_label || remembered_label(code)
+      if subscribed.nil?
+        followed = subscriptions(owner)
+        subscribed = followed.any? { |entry| entry.first == code }
+        label = followed.to_h[code] || label
+      end
       data = @lab.trader_activity(code)
-      subscribed = followed.any? { |entry| entry.first == code }
-      lines = [followed.to_h[code] || remembered_label(code),
-               subscribed ? text(locale, :card_subscribed) : text(locale, :card_not_subscribed),
+      lines = [label, subscribed ? text(locale, :card_subscribed) : text(locale, :card_not_subscribed),
                notice, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
       lines << windows_line(locale, data) if data["windows"]&.any?
       markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
       edit_message(chat_id, id, trader_header(locale, code) + lines.compact.join("\n"), markup)
     rescue TradingLabAPI::Error
-      edit_message(chat_id, id, trader_header(locale, code) + (notice || text(locale, :unavailable)), nil)
+      if known_subscription.nil? && notice.nil?
+        edit_message(chat_id, id, trader_header(locale, code) + text(locale, :unavailable), nil)
+      else
+        state = subscribed.nil? ? nil : text(locale, subscribed ? :card_subscribed : :card_not_subscribed)
+        lines = [label, state, notice, text(locale, :unavailable)].compact.uniq
+        markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+        edit_message(chat_id, id, trader_header(locale, code) + lines.join("\n"), markup)
+      end
     end
 
     def show_watch_list(message)
@@ -1039,21 +1050,58 @@ module ZeroXDA::Market::TelegramBot
     def subscribe_from_card(callback, owner, chat_id, locale, code)
       id = callback.fetch("message").fetch("message_id")
       with_watch_panel(owner, chat_id) do |panel|
-        edit_message(chat_id, id, trader_header(locale, code) + text(locale, :card_subscribing), nil)
+        # Keep the previous action available even if Telegram cannot deliver the final edit.
+        # The lab's subscribe endpoint is idempotent for this owner and trader.
         begin
-          @lab.watch_subscribe(owner: owner, unique_code: code, label: label_for(owner, code))
-        rescue TradingLabAPI::Error => error
-          reason = error.is_a?(TradingLabAPI::JobError) ? COPY.fetch(locale).fetch(error.code.to_sym, text(locale, :unavailable)) : text(locale, :unavailable)
-          remember_unavailable_trader(code) if error.is_a?(TradingLabAPI::JobError) && error.code == "trader_unobservable"
-          render_trader_card(chat_id, id, locale, owner, code, notice: reason)
-          answer(callback, reason)
+          edit_message(chat_id, id, trader_header(locale, code) + text(locale, :card_subscribing), follow_keyboard(locale, code))
+        rescue TelegramAPI::Error
+          answer_subscription(callback, text(locale, :unavailable))
           next panel
         end
-        render_trader_card(chat_id, id, locale, owner, code)
-        answer(callback, text(locale, :done_subscribed))
-        next panel unless panel && panel[:list]
+
+        label = remembered_label(code)
+        subscribed = nil
+        notice = nil
+        begin
+          followed = subscriptions(owner)
+          subscribed = followed.any? { |entry| entry.first == code }
+          label = followed.to_h[code] || label
+          @lab.watch_subscribe(owner: owner, unique_code: code, label: label)
+          subscribed = true
+        rescue TradingLabAPI::Error => error
+          # A transport failure has an unknown outcome; never assert a failed write.
+          subscribed = nil unless error.is_a?(TradingLabAPI::JobError)
+          notice = error.is_a?(TradingLabAPI::JobError) ? COPY.fetch(locale).fetch(error.code.to_sym, text(locale, :unavailable)) : text(locale, :unavailable)
+          remember_unavailable_trader(code) if error.is_a?(TradingLabAPI::JobError) && error.code == "trader_unobservable"
+        end
+
+        answer_subscription(callback, notice || text(locale, :done_subscribed))
+        render_subscription_result(chat_id, id, locale, owner, code, subscribed, label, notice)
+        next panel unless panel && panel[:list] && (subscribed || notice)
 
         panel.merge(message_id: refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale))
+      end
+    end
+
+    def answer_subscription(callback, message)
+      answer(callback, message)
+    rescue TelegramAPI::Error => error
+      warn "Trader subscription acknowledgement failed (#{error.class})"
+    end
+
+    def render_subscription_result(chat_id, id, locale, owner, code, subscribed, label, notice)
+      render_trader_card(chat_id, id, locale, owner, code, notice: notice,
+                         known_subscription: subscribed, known_label: label)
+    rescue TelegramAPI::Error
+      # If the detailed edit failed, try a small result with the known state and action.
+      # Do not send a duplicate message or repeat the subscription write.
+      lines = [label, subscribed.nil? ? nil : text(locale, subscribed ? :card_subscribed : :card_not_subscribed),
+               notice, text(locale, :unavailable)].compact.uniq
+      markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+      begin
+        edit_message(chat_id, id, trader_header(locale, code) + lines.join("\n"), markup)
+      rescue TelegramAPI::Error
+        warn "Trader subscription result edit failed (#{error.class})"
       end
     end
 
