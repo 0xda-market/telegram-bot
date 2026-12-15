@@ -38,23 +38,25 @@ then edited into the list, or into the Trading Lab error.
 Each trader in `/watch_list` is a numbered block of text whose name is a link (a button cannot hold the details).
 The link opens this bot with `/start watch_<code>`, built from the bot's own configured username
 (`TELEGRAM_BOT_USERNAME`), and shows that trader's card; names are HTML-escaped, link previews are off, and the
-length limit counts the text without its tags. The list keeps only the buttons that act on the whole list: unfollow
-all (asks first) and the screener. Buttons of lists sent before the cards (follow, unfollow per trader) still work.
+length limit counts the text without its tags. List actions include discovery, bulk unfollow
+with confirmation and the screener. Buttons of lists sent before the cards (follow, unfollow per trader) still work.
 A followed trader's block gives his verdict, his latest bet (instrument, side, how long ago, and the
 result in USDT; an open bet shows its running result), the share of his newest closed positions that ended in
 profit, and his return over 7, 30 and 90 days; an offered trader's block gives his 90 day return, that share and his
-latest bet. A trader just unfollowed through an old button is offered first. Bare `/watch` is the same screen as
+latest bet. Bare `/watch` is the same screen as
 `/watch_list` and is not in the command menu; the main panel is `/bank`. The numbers come from Trading Lab's
 `GET /v1/watch/traders/<code>/activity`, which reads OKX at its own pace, so the list asks for four traders at a
 time and waits at most seven seconds: a trader whose activity is not ready is listed without it and has it on the
 next view. A long list drops the 7/30/90 day lines, then the latest bets, before the text would pass Telegram's
 limit.
 
-In `/watch_list` the broker's subscriptions are on top, each with its own unfollow button. Below them are the
-best OKX traders (the leaderboard's own order)
-that the broker does not follow yet, at most three. Pressing one follows it, it moves to the top
-list and the next best takes its place. Three are offered while any place is free: with 19 of 20
-subscriptions you still pick from three, and following one fills the last place, so the others disappear; with 20 none. Unfollowing a trader shows "You unfollowed" with an Undo button for three seconds, then the same message
+The subscription overview does not query the leaderboard. **Find traders** opens a separate
+view in the same message. It shows up to three OKX candidates in leaderboard order, excluding
+followed traders and recent observability refusals. A follow refreshes the count and candidates.
+With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
+button remains on the discovery screen. Missing metrics appear as a dash.
+
+Unfollowing a trader shows "You unfollowed" with an Undo button for three seconds, then the same message
 turns into the list (the trader is not offered straight back and an older list is replaced); a late Undo is
 answered with a notice and the card shows the real state. A button below unfollows everyone, but only after a confirmation that names the
 list it was drawn from: an older message whose list has since changed refreshes instead of deleting.

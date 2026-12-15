@@ -524,7 +524,14 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [55], telegram.pins.map(&:last)
     assert_empty telegram.edits, "an earlier list far up the chat is not edited"
     assert_equal [56], telegram.deleted.map { |item| item[:message_id] }, "the previous list is replaced"
-    assert_operator telegram.screens.last[:text].index("Kelcrypto (mine)"), :<, telegram.screens.last[:text].index("Candidate")
+    assert_includes telegram.screens.last[:text], "Kelcrypto (mine)"
+    refute_includes telegram.screens.last[:text], "Candidate"
+    bot.handle("callback_query" => callback("wf").tap { _1["message"]["message_id"] = 57 })
+    assert_equal [57], telegram.edits.map { |item| item[:message_id] }
+    assert_includes telegram.screens.last[:text], "Candidate"
+    refute_includes telegram.screens.last[:text], "Kelcrypto (mine)"
+    assert_equal [55], telegram.pins.map(&:last)
+    assert_equal 3, telegram.sent.size
   end
 
   def test_bank_reuses_its_message_and_recreates_it_only_when_missing

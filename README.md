@@ -118,7 +118,7 @@ content is not edited. When Telegram gives no answer to a send, no other card is
 sent automatically and `/budget` asks for `/bank`.
 
 The **Subscriptions** button opens a second, optional, unpinned message, with
-current subscriptions above recommendations. Like `/watch_list`, each press
+current subscriptions. **Find traders** opens OKX candidates in that message. Like `/watch_list`, each press
 shows the list at the bottom of the chat and replaces the previous list. `/watch` without a code is the same list;
 `/watch <code>` or a trader's name in the list opens that trader's card. When an explicit command reuses the main
 panel, a short reply points to it.

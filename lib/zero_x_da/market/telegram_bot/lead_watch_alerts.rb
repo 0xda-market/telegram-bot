@@ -1567,11 +1567,7 @@ module ZeroXDA::Market::TelegramBot
       %(<a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
     end
 
-    # One screen, edited in place: the traders the broker follows on top, and below them the best
-    # ones they do not follow yet, each name a link to its card where it is followed or unfollowed. With
-    # the limit nearly reached only the free places are offered. Only the screens that act on the whole
-    # list keep buttons: unfollow all, and the screener. Buttons of lists sent before the cards existed
-    # (per-trader follow and unfollow) still work, see handle_list_action.
+    # Only this screen reads the leaderboard. Each follow refreshes the same message.
     def discovery_view(locale, followed, notice)
       full = followed.size >= SUBSCRIPTION_LIMIT
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
