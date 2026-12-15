@@ -31,7 +31,6 @@ module ZeroXDA::Market::TelegramBot
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
     ACTIONS = %w[s u z d r v m f c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r f m c y b].freeze
-    HIDDEN_CANDIDATE_TTL_SECONDS = 7 * 24 * 60 * 60
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     # After an unfollow from a card the person may undo it for this long, then the card turns into the list.
@@ -352,7 +351,6 @@ module ZeroXDA::Market::TelegramBot
       @list_state_dir = list_state_dir
       FileUtils.mkdir_p(@list_state_dir, mode: 0o700) if @list_state_dir
       @list_messages = {}
-      @hidden_watch_candidates = {}
       @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
     end
@@ -1020,13 +1018,13 @@ module ZeroXDA::Market::TelegramBot
       end
 
       if LIST_ACTIONS.include?(action)
-        return with_watch_panel(owner, chat_id) do |panel, hidden|
+        return with_watch_panel(owner, chat_id) do |panel|
           message_id = callback.fetch("message").fetch("message_id")
           if panel && (!panel[:list] || panel[:message_id] != message_id)
             answer(callback, text(locale, :list_replaced))
             panel
           else
-            handle_list_action(callback, action, unique_code, locale, owner, hidden)
+            handle_list_action(callback, action, unique_code, locale, owner)
             { message_id: message_id, list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
           end
         end
@@ -1375,7 +1373,7 @@ module ZeroXDA::Market::TelegramBot
       warn "Telegram message cleanup failed (#{error.class})"
     end
 
-    # Trading Lab owns subscriptions. This store holds the chat's panel and private discovery exclusions.
+    # Trading Lab owns subscriptions. This store holds only the chat's current watch panel.
     def with_watch_panel(owner, chat_id)
       @list_locks[chat_id.hash % @list_locks.length].synchronize do
         if @list_state_dir
@@ -1383,26 +1381,11 @@ module ZeroXDA::Market::TelegramBot
           store.transaction do
             panel = store[owner]
             panel = { message_id: panel, list: true } if panel.is_a?(Integer)
-            hidden_key = [:hidden_candidates, owner]
-            hidden = store[hidden_key] || {}
-            updated = yield panel, hidden
-            if hidden.empty?
-              store.delete(hidden_key)
-            else
-              store[hidden_key] = hidden
-            end
-            store[owner] = updated
+            store[owner] = yield panel
           end
         else
           key = [owner, chat_id]
-          hidden = @hidden_watch_candidates.fetch(key, {})
-          updated = yield @list_messages[key], hidden
-          if hidden.empty?
-            @hidden_watch_candidates.delete(key)
-          else
-            @hidden_watch_candidates[key] = hidden
-          end
-          @list_messages[key] = updated
+          @list_messages[key] = yield @list_messages[key]
         end
       end
     end
@@ -1516,7 +1499,7 @@ module ZeroXDA::Market::TelegramBot
       @messages.replace(chat_id: chat_id, previous_id: nil, text: body, reply_markup: markup)
     end
 
-    def handle_list_action(callback, action, unique_code, locale, owner, hidden)
+    def handle_list_action(callback, action, unique_code, locale, owner)
       case action
       when "d"
         label = label_for(owner, unique_code)
@@ -1525,11 +1508,9 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, text(locale, :done_unsubscribed))
       when "f", "r", "m"
         current = subscriptions(owner)
-        now = @clock.call.to_i
-        hidden.delete_if { |_code, expires_at| expires_at <= now }
         notice = nil
         if action == "m"
-          hidden[unique_code] ||= now + HIDDEN_CANDIDATE_TTL_SECONDS
+          @lab.hide_recommendation(owner: owner, unique_code: unique_code)
           notice = :candidate_hidden
         elsif action == "r"
           if current.assoc(unique_code)
@@ -1554,7 +1535,7 @@ module ZeroXDA::Market::TelegramBot
             current = subscriptions(owner)
           end
         end
-        edit(callback, *discovery_view(locale, current, notice, hidden.keys))
+        edit(callback, *discovery_view(locale, current, notice, owner))
         answer(callback, notice && text(locale, notice))
       when "b"
         edit(callback, *list_view(locale, subscriptions(owner)))
@@ -1601,13 +1582,14 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Only this screen reads the leaderboard. Follow and hide both refresh the same message.
-    def discovery_view(locale, followed, notice, hidden_codes)
+    def discovery_view(locale, followed, notice, owner)
       full = followed.size >= SUBSCRIPTION_LIMIT
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << text(locale, notice) if notice
       picks = []
       unless full
         begin
+          hidden_codes = @lab.recommendation_hides(owner: owner).map { |row| row.fetch("unique_code") }
           picks = suggestions(followed, hidden_codes)
           head << text(locale, :no_candidates) if picks.empty?
         rescue TradingLabAPI::Error

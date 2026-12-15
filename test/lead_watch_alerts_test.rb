@@ -72,6 +72,20 @@ class LeadWatchAlertsTest < Minitest::Test
 
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
 
+    attr_accessor :recommendation_hides_failure
+
+    def recommendation_hides(owner:)
+      raise @recommendation_hides_failure if @recommendation_hides_failure
+
+      (@recommendation_hides || {}).fetch(owner, []).map { |code| { "unique_code" => code } }
+    end
+
+    def hide_recommendation(owner:, unique_code:)
+      @recommendation_hides ||= {}
+      @recommendation_hides[owner] = @recommendation_hides.fetch(owner, []) | [unique_code]
+      { "hidden" => true }
+    end
+
     def watch_subscribe(owner:, unique_code:, label:)
       raise @failure if @failure
       @calls << [:subscribe, owner, unique_code, label]
@@ -1004,36 +1018,36 @@ class LeadWatchAlertsTest < Minitest::Test
     refute_includes lab.calls.map(&:first), :subscribe
   end
 
-  def test_hiding_a_candidate_replaces_it_only_for_this_broker_until_expiry
-    Dir.mktmpdir do |dir|
-      now = Time.utc(2026, 12, 15, 10)
-      hidden_at = now
-      lab = tracking_lab
-      start = -> { alerts(lab, [user(1), user(2)], list_state_dir: dir, clock: -> { now }) }
-      service, telegram = start.call
-      bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
-      service.show_watch_list(list_message)
-      bot.handle("callback_query" => callback("wf"))
-      first = code_of(1)
-      assert_includes data_of(telegram.screens.last[:reply_markup]), "wm:#{first}"
-      bot.handle("callback_query" => callback("wm:#{first}"))
-      assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
-      assert_includes telegram.screens.last[:text], "Сховано на 7 днів"
-      assert_equal 1, telegram.sent.size, "hiding only edits the discovery message"
-      assert_empty lab.followed
+  def test_hiding_a_candidate_replaces_it_using_shared_account_preferences
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1), user(2)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wf"))
+    first = code_of(1)
+    assert_includes data_of(telegram.screens.last[:reply_markup]), "wm:#{first}"
+    bot.handle("callback_query" => callback("wm:#{first}"))
+    assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
+    assert_includes telegram.screens.last[:text], "Сховано на 7 днів"
+    assert_equal 1, telegram.sent.size, "hiding only edits the discovery message"
+    assert_empty lab.followed
 
-      now = hidden_at + Bot::LeadWatchAlerts::HIDDEN_CANDIDATE_TTL_SECONDS - 1
-      service, telegram = start.call
-      service.handle_action(callback("wf"), "f", nil)
-      assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
+    fresh, fresh_telegram = alerts(lab, [user(1), user(2)])
+    fresh.handle_action(callback("wf"), "f", nil)
+    assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(fresh_telegram.edits.last)
+    fresh.handle_action(callback("wf", from: 2), "f", nil)
+    assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(fresh_telegram.edits.last)
+  end
 
-      service.handle_action(callback("wf", from: 2), "f", nil)
-      assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
+  def test_discovery_does_not_offer_unfiltered_candidates_when_shared_hides_are_unavailable
+    lab = tracking_lab
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wf"), "f", nil)
 
-      now += 1
-      service.handle_action(callback("wf"), "f", nil)
-      assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
-    end
+    assert_empty discovery_codes(telegram.screens.last)
+    assert_includes telegram.screens.last[:text], "Спробуйте ще раз"
   end
 
   def test_duplicate_discovery_taps_write_once

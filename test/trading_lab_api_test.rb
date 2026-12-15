@@ -217,6 +217,21 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.prism_watch_acknowledge((1..101).map { |id| { "id" => id, "outcome" => "sent" } }) }
   end
 
+  def test_recommendation_hides_use_the_same_account_owner_on_get_and_put
+    owner = "a" * 64
+    code = "FE701D3CB0AC0E8F"
+    with_lab(200, JSON.generate(status: "ok", data: { hidden_traders: [{ unique_code: code }] })) do |client, seen|
+      assert_equal [code], client.recommendation_hides(owner: owner).map { |row| row.fetch("unique_code") }
+      assert_equal "GET /v1/watch/recommendation-hides HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+    with_lab(200, JSON.generate(status: "ok", data: { hidden: true })) do |client, seen|
+      assert client.hide_recommendation(owner: owner, unique_code: code).fetch("hidden")
+      assert_equal "PUT /v1/watch/recommendation-hides/#{code} HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+  end
+
   def test_watch_subscribe_sends_owner_code_and_label_and_keeps_named_errors
     owner = "a" * 64
     with_lab(200, JSON.generate(status: "ok", data: { unique_code: "FE701D3CB0AC0E8F", hidden_positions: 0 })) do |client, seen|
