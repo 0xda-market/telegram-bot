@@ -782,18 +782,16 @@ class LeadWatchAlertsTest < Minitest::Test
   def data_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:callback_data] }
   def texts_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:text] }
 
-  def test_watch_list_shows_the_subscriptions_on_top_and_the_three_best_others_below
+  def test_overview_keeps_candidates_separate
     service, telegram = alerts(tracking_lab(CODE, code_of(1), code_of(2)), [user(1)])
     service.show_watch_list(list_message)
 
     sent = telegram.screens.last
     assert_equal "📋 Підписки: 3 з 20", list_title(sent[:text])
     assert_equal [CODE, code_of(1), code_of(2)], followed_links_of(sent[:text])
-    assert_equal [CODE, code_of(1), code_of(2), code_of(3), code_of(4), code_of(5)], links_of(sent[:text])
+    refute_includes sent[:text], "Top3"
     assert_includes sent[:text], %(2. <a href="https://t.me/#{BOT}?start=watch_#{code_of(1)}">Kelcrypto (mine)</a>)
-    assert_includes sent[:text], %(4. <a href="https://t.me/#{BOT}?start=watch_#{code_of(3)}">Top3</a>)
-    assert_equal ["wc:#{revision_of(CODE, code_of(1), code_of(2))}", "bank:screening"], data_of(sent[:reply_markup]),
-                 "names open cards; only the buttons that act on the whole list remain"
+    assert_equal ["wf", "wc:#{revision_of(CODE, code_of(1), code_of(2))}", "bank:screening"], data_of(sent[:reply_markup])
     assert_equal "HTML", sent[:parse_mode]
     assert_equal({ is_disabled: true }, sent[:link_preview_options], "a list of links grows no preview card")
   end
@@ -823,9 +821,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service.handle_action(callback("wr:#{code}"), "r", code)
     assert_equal [code], lab.followed
     now += Bot::LeadWatchAlerts::UNAVAILABLE_TRADER_TTL_SECONDS
-    service.show_watch_list(list_message)
-    assert_equal (1..3).map { |id| code_of(id) }, links_of(telegram.screens.last[:text].split("⭐").last),
-                 "the cooled-down traders are offered again, below the trader just followed"
+    service.handle_action(callback("wf"), "f", nil)
+    assert_equal (1..3).map { |id| code_of(id) }, links_of(telegram.edits.last[:text])
   end
 
   def test_watch_list_names_each_followed_trader_with_the_verdict_and_reads_each_record_once_a_minute
@@ -974,23 +971,62 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal :subscribe, lab.calls.last.first
     markup = telegram.edits.last[:reply_markup]
-    assert_equal [code_of(1), code_of(2)], followed_links_of(telegram.edits.last[:text])
-    assert_equal [code_of(1), code_of(2), code_of(3), code_of(4), code_of(5)], links_of(telegram.edits.last[:text])
-    assert_equal ["wc:#{revision_of(code_of(1), code_of(2))}", "bank:screening"], data_of(markup)
+    assert_includes telegram.edits.last[:text], "OKX"
+    assert_equal [code_of(3), code_of(4), code_of(5)], links_of(telegram.edits.last[:text])
+    assert_equal [3, 4, 5].map { |id| "wr:#{code_of(id)}" } + ["wb"], data_of(markup)
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_duplicate_discovery_taps_write_once
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wf"), "f", nil)
+    2.times { service.handle_action(callback("wr:#{CODE}"), "r", CODE) }
+    assert_equal 1, lab.calls.count { |call| call.first == :subscribe }
+    assert_includes telegram.edits.last[:text], "Підписки: 1 з 20"
+  end
+
+  def test_discovery_refreshes_capacity_when_another_client_fills_the_last_slot
+    lab = tracking_lab(*(1..19).map { |i| code_of(i) })
+    lab.define_singleton_method(:watch_subscribe) do |owner:, unique_code:, label:|
+      @followed << CODE
+      raise Bot::TradingLabAPI::JobError.new(409, "subscription_limit")
+    end
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wr:#{code_of(20)}"), "r", code_of(20))
+    assert_includes telegram.edits.last[:text], "Підписки: 20 з 20"
+    assert_equal ["wb"], data_of(telegram.edits.last[:reply_markup])
+    service.handle_action(callback("wr:#{code_of(20)}"), "r", code_of(20))
+    assert_equal 20, lab.followed.size
+  end
+
+  def test_discovery_distinguishes_no_candidates_from_a_failed_read
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    lab.define_singleton_method(:leaders) { |options:| { "traders" => [] } }
+    service.handle_action(callback("wf"), "f", nil)
+    assert_includes telegram.edits.last[:text], "Немає нових кандидатів"
+    lab.define_singleton_method(:leaders) { |options:| raise Bot::TradingLabAPI::Error }
+    service.handle_action(callback("wf"), "f", nil)
+    assert_includes telegram.edits.last[:text], "Спробуйте ще раз"
+    assert_equal %w[wf wb], data_of(telegram.edits.last[:reply_markup])
   end
 
   def test_three_are_offered_while_any_place_is_free_and_none_once_the_limit_is_reached
     nineteen = (1..19).map { |i| code_of(i) }
     service, telegram = alerts(tracking_lab(*nineteen), [user(1)])
     service.show_watch_list(list_message)
-    offered = links_of(telegram.screens.last[:text]) - nineteen
+    service.handle_action(callback("wf"), "f", nil)
+    offered = links_of(telegram.screens.last[:text])
     assert_equal [code_of(20), code_of(21), code_of(22)], offered, "one place left, still three to choose from"
 
     # Following any one fills the last place, so the other two disappear.
     service.handle_action(callback("wr:#{offered[1]}"), "r", offered[1])
     after = links_of(telegram.edits.last[:text])
-    assert_equal nineteen + [offered[1]], after.sort_by { |code| (nineteen + [offered[1]]).index(code) || 99 }
+    assert_empty after
     refute_includes telegram.edits.last[:text], "⭐"
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок"
 
@@ -1001,12 +1037,12 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.screens.last[:text], "Досягнуто ліміту підписок"
   end
 
-  def test_watch_list_without_subscriptions_offers_the_best_and_is_for_brokers_only
+  def test_empty_overview_offers_discovery_to_brokers_only
     service, telegram = alerts(tracking_lab, [user(1), user(2, role: "client")])
     service.show_watch_list(list_message)
     assert_includes telegram.screens.last[:text], "Ви ще ні за ким не стежите"
-    assert_equal [code_of(1), code_of(2), code_of(3)], links_of(telegram.screens.last[:text])
-    assert_equal %w[bank:screening], data_of(telegram.screens.last[:reply_markup]), "no one to unfollow all"
+    assert_empty links_of(telegram.screens.last[:text])
+    assert_equal %w[wf bank:screening], data_of(telegram.screens.last[:reply_markup]), "no one to unfollow all"
     service.show_watch_list(list_message(from: 2))
     assert_equal "Стеження за трейдерами доступне брокерам.", telegram.screens.last[:text]
   end
@@ -1091,6 +1127,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = timed_alerts(lab, [user(1)])
     service.show_watch_list(list_message)
 
+    service.handle_action(callback("wf"), "f", nil)
     assert_includes telegram.screens.first[:text], "   90 дн +150% · остання ставка 1 дн тому (+0.5 USDT)"
     assert_equal [true], lab.activity_calls.select { |code, _| code == CODE }.map(&:last)
     assert(lab.activity_calls.reject { |code, _| code == CODE }.all? { |_, windows| windows == false })
@@ -1118,7 +1155,8 @@ class LeadWatchAlertsTest < Minitest::Test
 
     text = telegram.screens.first[:text]
     assert_includes text, "   Вдалих угод: 81.82% (81 з 99)"
-    assert_includes text, "   90 дн +150% · вдалих угод 60% · остання ставка 1 дн тому (+0.5 USDT)"
+    service.handle_action(callback("wf"), "f", nil)
+    assert_includes telegram.edits.last[:text], "   90 дн +150% · вдалих угод 60% · остання ставка 1 дн тому (+0.5 USDT)"
   end
 
   def test_a_trader_without_closed_positions_shows_no_winning_share
@@ -1152,7 +1190,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 20, text.scan(/^\d+\. /).size, "every trader is still named"
   end
 
-  def test_an_old_unfollow_button_still_works_and_offers_that_trader_first_so_it_can_be_followed_again
+  def test_legacy_unfollow_returns_to_subscriptions
     lab = tracking_lab(CODE, code_of(1))
     service, telegram = alerts(lab, [user(1)])
     service.handle_action(callback("wd:#{CODE}"), "d", CODE)
@@ -1161,8 +1199,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert_includes edit[:text], "🔕 Ви відписалися від Kelcrypto (mine)."
     assert_equal [code_of(1)], followed_links_of(edit[:text])
-    assert_equal [code_of(1), CODE, code_of(2), code_of(3)], links_of(edit[:text])
-    assert_equal ["bank:screening"], data_of(edit[:reply_markup])
+    assert_equal ["wf", "bank:screening"], data_of(edit[:reply_markup])
   end
 
   # --- Trader cards, links and the list under them ---
@@ -1364,7 +1401,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(lab, [user(1)])
     service.show_watch_list(list_message)
     assert_equal [CODE], links_of(telegram.screens.last[:text])
-    assert_equal ["bank:screening"], data_of(telegram.screens.last[:reply_markup])
+    assert_equal ["wf", "bank:screening"], data_of(telegram.screens.last[:reply_markup])
   end
 
   def revision_of(*codes) = Digest::SHA256.hexdigest(codes.sort.join(","))[0, 16]
@@ -1383,7 +1420,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.handle_action(callback("wy:#{revision_of(CODE, OTHER)}"), "y", revision_of(CODE, OTHER))
     assert_equal [CODE, OTHER], lab.calls.select { |call| call.first == :unsubscribe }.map(&:last)
     assert_includes telegram.edits.last[:text], "Усі підписки видалено"
-    assert_includes links_of(telegram.edits.last[:text]), code_of(1), "the traders just unfollowed can be followed from their cards"
+    assert_includes data_of(telegram.edits.last[:reply_markup]), "wf"
   end
 
   def test_an_older_list_cannot_clear_subscriptions_added_after_it_was_drawn
@@ -1610,7 +1647,11 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "💼 Паперовий банк Trading Lab", telegram.screens.last[:text].lines.first.chomp
     bot.handle("callback_query" => callback("wl"))
     assert_equal "📋 Підписки: 0 з 20", list_title(telegram.screens.last[:text])
-    assert_equal [CODE], links_of(telegram.screens.last[:text]), "the best trader is offered as a link to its card"
+    bot.handle("callback_query" => callback("wf").tap { _1["message"]["message_id"] = 56 })
+    assert_equal [CODE], links_of(telegram.screens.last[:text])
+    assert_includes telegram.screens.last[:text], "90 дн —"
+    bot.handle("callback_query" => callback("wb").tap { _1["message"]["message_id"] = 56 })
+    assert_empty links_of(telegram.screens.last[:text])
     bot.handle("message" => message.merge("chat" => { "id" => -100, "type" => "group" }))
     assert_equal 2, telegram.sent.size
     bot.handle("message" => message.merge("from" => { "id" => 2 }, "chat" => { "id" => 2, "type" => "private" }))

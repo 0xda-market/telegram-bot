@@ -29,8 +29,8 @@ module ZeroXDA::Market::TelegramBot
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
-    ACTIONS = %w[s u z d r c y b n l positions traders settings screening details hide].freeze
-    LIST_ACTIONS = %w[d r c y b].freeze
+    ACTIONS = %w[s u z d r f c y b n l positions traders settings screening details hide].freeze
+    LIST_ACTIONS = %w[d r f c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
     # After an unfollow from a card the person may undo it for this long, then the card turns into the list.
@@ -155,9 +155,12 @@ module ZeroXDA::Market::TelegramBot
         watch_usage: "Вкажіть код трейдера з /watch_list, наприклад /watch FE701D3CB0AC0E8F, або відкрийте картку за посиланням у списку.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Натисніть на ім’я трейдера, щоб відкрити картку та керувати підпискою.",
-        list_empty: "Ви ще ні за ким не стежите. Оберіть когось із найкращих нижче.",
+        list_empty: "Ви ще ні за ким не стежите. Відкрийте пошук трейдерів.",
         list_full: "Досягнуто ліміту підписок. Відпишіться від когось, щоб додати нового.",
-        list_divider: "⭐ Найкращі, яких у вас ще немає",
+        discover: "🔎 Знайти трейдерів", list_back: "‹ До підписок",
+        list_divider: "Трейдери OKX · показники за даними OKX",
+        no_candidates: "Немає нових кандидатів. Спробуйте пізніше.",
+        retry_candidates: "Не вдалося оновити список. Спробуйте ще раз.",
         win_rate: "Вдалих угод: %<rate>s (%<wins>d з %<closed>d)",
         suggestion_wins: " · вдалих угод %<rate>s",
         last_bet: "Остання ставка: %<bet>s",
@@ -282,9 +285,12 @@ module ZeroXDA::Market::TelegramBot
         watch_usage: "Give a trader code from /watch_list, for example /watch FE701D3CB0AC0E8F, or open the card from a link in the list.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Tap a trader’s name to open their card and manage the subscription.",
-        list_empty: "You do not follow anyone yet. Pick one of the best below.",
+        list_empty: "You do not follow anyone yet. Open trader discovery.",
         list_full: "Subscription limit reached. Unfollow someone to add a new trader.",
-        list_divider: "⭐ Best traders you do not follow",
+        discover: "🔎 Find traders", list_back: "‹ Subscriptions",
+        list_divider: "OKX traders · metrics from OKX",
+        no_candidates: "No new candidates. Try again later.",
+        retry_candidates: "Could not refresh the list. Please try again.",
         win_rate: "Winning trades: %<rate>s (%<wins>d of %<closed>d)",
         suggestion_wins: " · %<rate>s winning trades",
         last_bet: "Latest bet: %<bet>s",
@@ -1129,7 +1135,7 @@ module ZeroXDA::Market::TelegramBot
           with_watch_panel(owner, chat_id) do |current|
             next current unless current && current[:message_id] == id && current[:undo_deadline] == deadline
 
-            body, markup = list_view(locale, subscriptions(owner), excluded: [code])
+            body, markup = list_view(locale, subscriptions(owner))
             fresh = show_list_message(chat_id, id, body, markup)
             previous = current[:previous_list_id]
             if previous && previous != fresh
@@ -1489,19 +1495,34 @@ module ZeroXDA::Market::TelegramBot
         @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
         edit(callback, *list_view(locale, subscriptions(owner), removed: [unique_code, label]))
         answer(callback, text(locale, :done_unsubscribed))
-      when "r"
-        label = label_for(owner, unique_code)
-        begin
-          @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: label)
-        rescue TradingLabAPI::JobError => error
-          raise unless error.code == "trader_unobservable"
-
-          remember_unavailable_trader(unique_code)
-          edit(callback, *list_view(locale, subscriptions(owner)))
-          return answer(callback, text(locale, :suggestion_unobservable))
+      when "f", "r"
+        current = subscriptions(owner)
+        notice = nil
+        if action == "r"
+          if current.assoc(unique_code)
+            notice = :done_subscribed
+          elsif current.size >= SUBSCRIPTION_LIMIT
+            notice = :list_full
+          else
+            begin
+              @lab.watch_subscribe(owner: owner, unique_code: unique_code, label: remembered_label(unique_code))
+              notice = :done_subscribed
+            rescue TradingLabAPI::JobError => error
+              case error.code
+              when "trader_unobservable"
+                remember_unavailable_trader(unique_code)
+                notice = :suggestion_unobservable
+              when "subscription_limit"
+                notice = :list_full
+              else
+                raise
+              end
+            end
+            current = subscriptions(owner)
+          end
         end
-        edit(callback, *list_view(locale, subscriptions(owner)))
-        answer(callback, text(locale, :done_subscribed))
+        edit(callback, *discovery_view(locale, current, notice))
+        answer(callback, notice && text(locale, notice))
       when "b"
         edit(callback, *list_view(locale, subscriptions(owner)))
         answer(callback, nil)
@@ -1551,20 +1572,50 @@ module ZeroXDA::Market::TelegramBot
     # the limit nearly reached only the free places are offered. Only the screens that act on the whole
     # list keep buttons: unfollow all, and the screener. Buttons of lists sent before the cards existed
     # (per-trader follow and unfollow) still work, see handle_list_action.
-    def list_view(locale, followed, removed: nil, notice: nil, excluded: [])
+    def discovery_view(locale, followed, notice)
+      full = followed.size >= SUBSCRIPTION_LIMIT
+      head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
+      head << text(locale, notice) if notice
+      picks = []
+      unless full
+        begin
+          picks = suggestions(followed)
+          head << text(locale, :no_candidates) if picks.empty?
+        rescue TradingLabAPI::Error
+          head << text(locale, :retry_candidates)
+        end
+      end
+      head << text(locale, :list_full) if full && notice != :list_full
+      rows = picks.map do |code, label, _|
+        [{ text: "#{text(locale, :subscribe)} · #{label[0, 24]}", callback_data: "wr:#{code}" }]
+      end
+      rows << [{ text: text(locale, :discover), callback_data: "wf" }] if picks.empty? && !full
+      rows << [{ text: text(locale, :list_back), callback_data: "wb" }]
+      activity = activities([], picks.map(&:first))
+      [list_body(locale, head, [], picks, activity), keyboard(rows)]
+    end
+
+    def list_view(locale, followed, removed: nil, notice: nil)
       free = SUBSCRIPTION_LIMIT - followed.size
-      picks = suggestions(followed, removed, free.positive? ? SUGGESTIONS : 0, excluded: excluded)
       head = [format(text(locale, :list_title), count: followed.size, limit: SUBSCRIPTION_LIMIT)]
       head << format(text(locale, :list_removed), label: removed.last) if removed
       head << text(locale, notice) if notice
       head << text(locale, free <= 0 ? :list_full : (followed.empty? ? :list_empty : :list_hint))
       head << (locale == "uk" ? "Рейтинг підписок: дохідність за 7 днів." : "Following ranked by 7-day return.") unless followed.empty?
-      activity = activities(followed.map(&:first), picks.map(&:first))
+      activity = activities(followed.map(&:first), [])
       # Best weekly return first; equal or unknown returns keep the subscription order.
       followed = followed.each_with_index.sort_by do |(code, _label), index|
         ratio = BigDecimal(activity.dig(code, "windows", "7d", "pnl_ratio").to_s, exception: false)
         ratio&.finite? ? [0, -ratio, index] : [1, 0, index]
       end.map(&:first)
+      rows = []
+      rows << [{ text: text(locale, :discover), callback_data: "wf" }] if free.positive?
+      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
+      rows << [{ text: text(locale, :bank_screening), callback_data: "bank:screening" }]
+      [list_body(locale, head, followed, [], activity), keyboard(rows)]
+    end
+
+    def list_body(locale, head, followed, picks, activity)
       body = nil
       [2, 1, 0].each do |detail|
         body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))
@@ -1576,10 +1627,7 @@ module ZeroXDA::Market::TelegramBot
         end
         break if CGI.unescapeHTML(body.gsub(/<[^>]*>/, "")).length <= TEXT_LIMIT
       end
-      rows = []
-      rows << [{ text: text(locale, :unsubscribe_all), callback_data: "wc:#{revision(followed)}" }] if followed.size > 1
-      rows << [{ text: text(locale, :bank_screening), callback_data: "bank:screening" }]
-      [HtmlList.new(body), keyboard(rows)]
+      HtmlList.new(body)
     end
 
     # One block per trader, numbered like his button. `detail` 2 shows everything, 1 drops the 7/30/90
@@ -1700,19 +1748,16 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    def suggestions(followed, removed, slots, excluded: [])
-      return [] unless slots.positive?
-
+    def suggestions(followed)
       unavailable = @unavailable_traders_lock.synchronize do
         now = @clock.call
         @unavailable_traders.delete_if { |_code, until_time| until_time <= now }
         @unavailable_traders.keys
       end
-      skip = followed.map(&:first) + unavailable + excluded
-      picks = removed && !skip.include?(removed.first) ? [[removed.first, removed.last, nil]] : []
-      skip += picks.map(&:first)
+      skip = followed.map(&:first) + unavailable
+      picks = []
       (1..LEADER_PAGES).each do |page|
-        break if picks.size >= slots
+        break if picks.size >= SUGGESTIONS
 
         @lab.leaders(options: { limit: LEADER_PAGE, page: page }).fetch("traders").each do |trader|
           code = trader["unique_code"]
@@ -1723,12 +1768,14 @@ module ZeroXDA::Market::TelegramBot
           remember(code, label)
           picks << [code, label, trader["pnl_ratio_90d"]]
           skip << code
-          break if picks.size >= slots
+          break if picks.size >= SUGGESTIONS
         end
       end
-      picks.first(slots)
+      picks
     rescue TradingLabAPI::Error
-      picks || []
+      raise if picks.empty?
+
+      picks
     end
 
     # Names the list a bulk action was drawn from, so an older message cannot act on a newer list.

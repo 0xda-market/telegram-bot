@@ -40,6 +40,8 @@ module ZeroXDA::Market::TelegramBot
           offer_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         when COPY_CLOSED_CALLBACK
           copy_closed_action(callback, Regexp.last_match(1))
+        when "wf"
+          lead_watch_action(callback, "f", nil)
         when LEAD_WATCH_BACK_CALLBACK
           lead_watch_action(callback, "b", nil)
         when LEAD_WATCH_NOOP_CALLBACK
