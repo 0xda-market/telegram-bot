@@ -53,7 +53,9 @@ limit.
 The subscription overview does not query the leaderboard. **Find traders** opens a separate
 view in the same message. It shows up to three OKX candidates in leaderboard order, excluding
 followed traders and recent observability refusals. The candidate name button opens the trader card by callback,
-without sending a chat command or subscribing. The separate follow button refreshes the count and candidates.
+without sending a chat command or subscribing. The follow button refreshes the count and candidates. The Hide button
+updates the same message and skips that trader for this broker for seven days without changing any subscription.
+It survives a bot restart and does not change the shared leaderboard.
 With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
 button remains on the discovery screen. Missing metrics appear as a dash.
 

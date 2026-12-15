@@ -981,7 +981,7 @@ class LeadWatchAlertsTest < Minitest::Test
     markup = telegram.edits.last[:reply_markup]
     assert_includes telegram.edits.last[:text], "OKX"
     assert_equal [code_of(3), code_of(4), code_of(5)], discovery_codes(telegram.edits.last)
-    assert_equal [3, 4, 5].flat_map { |id| ["wv:#{code_of(id)}", "wr:#{code_of(id)}"] } + ["wb"], data_of(markup)
+    assert_equal [3, 4, 5].flat_map { |id| ["wv:#{code_of(id)}", "wr:#{code_of(id)}", "wm:#{code_of(id)}"] } + ["wb"], data_of(markup)
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
   end
 
@@ -1002,6 +1002,38 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes data_of(telegram.screens.last.fetch(:reply_markup)), "ws:#{code}"
     assert_empty lab.followed
     refute_includes lab.calls.map(&:first), :subscribe
+  end
+
+  def test_hiding_a_candidate_replaces_it_only_for_this_broker_until_expiry
+    Dir.mktmpdir do |dir|
+      now = Time.utc(2026, 12, 15, 10)
+      hidden_at = now
+      lab = tracking_lab
+      start = -> { alerts(lab, [user(1), user(2)], list_state_dir: dir, clock: -> { now }) }
+      service, telegram = start.call
+      bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+      service.show_watch_list(list_message)
+      bot.handle("callback_query" => callback("wf"))
+      first = code_of(1)
+      assert_includes data_of(telegram.screens.last[:reply_markup]), "wm:#{first}"
+      bot.handle("callback_query" => callback("wm:#{first}"))
+      assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
+      assert_includes telegram.screens.last[:text], "Сховано на 7 днів"
+      assert_equal 1, telegram.sent.size, "hiding only edits the discovery message"
+      assert_empty lab.followed
+
+      now = hidden_at + Bot::LeadWatchAlerts::HIDDEN_CANDIDATE_TTL_SECONDS - 1
+      service, telegram = start.call
+      service.handle_action(callback("wf"), "f", nil)
+      assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
+
+      service.handle_action(callback("wf", from: 2), "f", nil)
+      assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
+
+      now += 1
+      service.handle_action(callback("wf"), "f", nil)
+      assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
+    end
   end
 
   def test_duplicate_discovery_taps_write_once
