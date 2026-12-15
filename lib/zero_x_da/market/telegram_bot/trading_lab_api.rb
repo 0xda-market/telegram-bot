@@ -189,7 +189,7 @@ module ZeroXDA::Market::TelegramBot
       request = watch_request(Net::HTTP::Put, uri, owner)
       request["content-type"] = "application/json"
       request.body = JSON.generate(label: label.to_s.gsub(/[^[:print:]]/, "")[0, 64])
-      perform(uri, request, "hide recommendation")
+      perform(uri, request, "hide recommendation", named_errors: %w[recommendation_hide_limit])
     end
 
     def restore_recommendation(owner:, unique_code:)

@@ -230,6 +230,12 @@ class TradingLabAPITest < Minitest::Test
       assert_equal "PUT /v1/watch/recommendation-hides/#{code} HTTP/1.1", seen.first
       assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
     end
+    with_lab(409, JSON.generate(status: "error", error: "recommendation_hide_limit")) do |client, _|
+      error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) do
+        client.hide_recommendation(owner: owner, unique_code: code, label: "Candidate")
+      end
+      assert_equal [409, "recommendation_hide_limit"], [error.status, error.code]
+    end
   end
 
   def test_restoring_a_recommendation_deletes_the_owner_hide

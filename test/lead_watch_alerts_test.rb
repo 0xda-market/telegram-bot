@@ -72,7 +72,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
 
-    attr_accessor :recommendation_hides_failure
+    attr_accessor :recommendation_hides_failure, :hide_failure
 
     def recommendation_hides(owner:)
       raise @recommendation_hides_failure if @recommendation_hides_failure
@@ -81,6 +81,8 @@ class LeadWatchAlertsTest < Minitest::Test
     end
 
     def hide_recommendation(owner:, unique_code:, label:)
+      raise @hide_failure if @hide_failure
+
       @recommendation_hides ||= {}
       (@recommendation_hides[owner] ||= {})[unique_code] = { "unique_code" => unique_code, "label" => label, "hidden_until" => "2026-12-22T10:00:00Z" }
       { "hidden" => true }
@@ -1065,6 +1067,49 @@ class LeadWatchAlertsTest < Minitest::Test
     bot.handle("callback_query" => callback("wf"))
     assert_equal [1, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
     assert_equal 1, telegram.sent.size
+  end
+
+  def test_restoring_keeps_the_page_that_held_the_trader
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    (1..17).to_a.reverse_each { |id| lab.hide_recommendation(owner: owner(1), unique_code: code_of(id), label: "Hidden #{id}") }
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wg:1"))
+    assert_includes telegram.screens.last[:text], "2/3"
+    assert_includes data_of(telegram.screens.last[:reply_markup]), "wj:#{code_of(9)}"
+    bot.handle("callback_query" => callback("wj:#{code_of(9)}"))
+    screen = telegram.screens.last
+    assert_includes screen[:text], "2/2"
+    refute_includes screen[:text], "Hidden 9 ·"
+    assert_equal (10..17).map { |id| "wj:#{code_of(id)}" }, data_of(screen[:reply_markup]).grep(/\Awj:/)
+  end
+
+  def test_a_restore_whose_list_cannot_be_reread_still_says_it_restored
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    lab.hide_recommendation(owner: owner(1), unique_code: code_of(1), label: "First")
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wg"))
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    bot.handle("callback_query" => callback("wj:#{code_of(1)}"))
+    screen = telegram.screens.last
+    refute_includes screen[:text], "First"
+    assert_includes screen[:text], "Знову може з’явитися в рекомендаціях."
+    assert_equal %w[wg wb], data_of(screen[:reply_markup])
+    assert_equal "Знову може з’явитися в рекомендаціях.", telegram.answers.last
+  end
+
+  def test_hiding_past_the_lab_limit_explains_it
+    lab = tracking_lab
+    lab.hide_failure = Bot::TradingLabAPI::JobError.new(409, "recommendation_hide_limit")
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wf"))
+    bot.handle("callback_query" => callback("wm:#{code_of(1)}"))
+    assert_equal "Приховано вже 200 трейдерів. Поверніть когось, щоб сховати іншого.", telegram.answers.last
   end
 
   def test_discovery_does_not_offer_unfiltered_candidates_when_shared_hides_are_unavailable

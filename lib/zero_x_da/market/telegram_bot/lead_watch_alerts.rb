@@ -189,6 +189,7 @@ module ZeroXDA::Market::TelegramBot
         brokers_only: "Стеження за трейдерами доступне брокерам.",
         subscription_limit: "Досягнуто ліміту підписок (20).",
         watch_capacity: "У Trading Lab досягнуто ліміту підписаних трейдерів (50).",
+        recommendation_hide_limit: "Приховано вже 200 трейдерів. Поверніть когось, щоб сховати іншого.",
         trader_unobservable: "OKX не віддає позиції цього трейдера.",
         suggestion_unobservable: "OKX не дає стежити за цим трейдером. Список оновлено.",
         unavailable: "Trading Lab тимчасово недоступний. Спробуйте за хвилину."
@@ -323,6 +324,7 @@ module ZeroXDA::Market::TelegramBot
         brokers_only: "Following traders is available to brokers.",
         subscription_limit: "Subscription limit reached (20).",
         watch_capacity: "Trading Lab reached the subscribed-trader limit (50).",
+        recommendation_hide_limit: "200 traders are already hidden. Restore one to hide another.",
         trader_unobservable: "OKX does not serve this trader's positions.",
         suggestion_unobservable: "OKX does not serve this trader’s positions. The list has been refreshed.",
         unavailable: "Trading Lab is unavailable right now. Try again in a minute."
@@ -1050,7 +1052,7 @@ module ZeroXDA::Market::TelegramBot
         else
           @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
         end
-        next panel unless panel && panel[:list]
+        next panel unless panel && panel[:list] && !panel[:hidden_view]
 
         message_id = refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale)
         panel.merge(message_id: message_id)
@@ -1101,7 +1103,7 @@ module ZeroXDA::Market::TelegramBot
 
         answer_subscription(callback, notice || text(locale, :done_subscribed))
         render_subscription_result(chat_id, id, locale, owner, code, subscribed, label, notice)
-        next panel unless panel && panel[:list] && (subscribed || notice)
+        next panel unless panel && panel[:list] && !panel[:hidden_view] && (subscribed || notice)
 
         panel.merge(message_id: refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale))
       end
@@ -1549,7 +1551,14 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, nil)
       when "j"
         @lab.restore_recommendation(owner: owner, unique_code: unique_code)
-        edit(callback, *hidden_candidates_view(locale, owner))
+        begin
+          edit(callback, *hidden_candidates_view(locale, owner, after: unique_code))
+        rescue TradingLabAPI::Error
+          # The restore is done; only the list could not be read again, so say both and offer a reread.
+          body = [text(locale, :hidden_candidates), text(locale, :candidate_restored), text(locale, :retry_candidates)].join("\n")
+          edit(callback, watch_list_body(locale, body),
+               keyboard([[{ text: text(locale, :hidden_candidates), callback_data: "wg" }], [{ text: text(locale, :list_back), callback_data: "wb" }]]))
+        end
         answer(callback, text(locale, :candidate_restored))
       when "b"
         edit(callback, *list_view(locale, subscriptions(owner)))
@@ -1621,9 +1630,12 @@ module ZeroXDA::Market::TelegramBot
       [list_body(locale, head, [], picks, activity), keyboard(rows)]
     end
 
-    def hidden_candidates_view(locale, owner, page: 0)
-      hidden = @lab.recommendation_hides(owner: owner)
+    # Sorted here so pages do not depend on the Lab's collation. After a restore (`after`), the page that
+    # held the restored trader stays open: it now starts with, or contains, the next code.
+    def hidden_candidates_view(locale, owner, page: 0, after: nil)
+      hidden = @lab.recommendation_hides(owner: owner).sort_by { |entry| entry.fetch("unique_code") }
       pages = [(hidden.length.to_f / HIDDEN_CANDIDATES_PER_PAGE).ceil, 1].max
+      page = (hidden.index { |entry| entry.fetch("unique_code") > after } || hidden.length - 1) / HIDDEN_CANDIDATES_PER_PAGE if after
       page = page.clamp(0, pages - 1)
       shown = hidden.slice(page * HIDDEN_CANDIDATES_PER_PAGE, HIDDEN_CANDIDATES_PER_PAGE) || []
       head = [text(locale, :hidden_candidates), text(locale, hidden.empty? ? :hidden_empty : :hidden_help)]
