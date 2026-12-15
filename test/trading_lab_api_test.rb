@@ -226,8 +226,18 @@ class TradingLabAPITest < Minitest::Test
       assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
     end
     with_lab(200, JSON.generate(status: "ok", data: { hidden: true })) do |client, seen|
-      assert client.hide_recommendation(owner: owner, unique_code: code).fetch("hidden")
+      assert client.hide_recommendation(owner: owner, unique_code: code, label: "Candidate").fetch("hidden")
       assert_equal "PUT /v1/watch/recommendation-hides/#{code} HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+  end
+
+  def test_restoring_a_recommendation_deletes_the_owner_hide
+    owner = "a" * 64
+    code = "FE701D3CB0AC0E8F"
+    with_lab(200, JSON.generate(status: "ok", data: { hidden: false })) do |client, seen|
+      refute client.restore_recommendation(owner: owner, unique_code: code).fetch("hidden")
+      assert_equal "DELETE /v1/watch/recommendation-hides/#{code} HTTP/1.1", seen.first
       assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
     end
   end

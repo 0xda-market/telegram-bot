@@ -58,6 +58,8 @@ updates the same message and skips that trader for this broker for seven days wi
 Trading Lab stores the preference under the shared Market account, not the Telegram chat. Clients use the same
 private Lab hide API. The OKX leaderboard and subscriptions are unchanged. Roll out the Lab API before the bot;
 if the saved preferences cannot be read, discovery shows a retry rather than unfiltered recommendations.
+**Hidden traders** in the subscription overview lists active hides and expiry times. **Restore** removes only
+that trader’s account-wide hide without creating a subscription.
 With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
 button remains on the discovery screen. Missing metrics appear as a dash.
 
