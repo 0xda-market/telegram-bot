@@ -29,7 +29,7 @@ module ZeroXDA::Market::TelegramBot
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
-    ACTIONS = %w[s u z d r f c y b n l positions traders settings screening details hide].freeze
+    ACTIONS = %w[s u z d r v f c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r f c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
@@ -916,6 +916,10 @@ module ZeroXDA::Market::TelegramBot
       return @telegram.send_message(chat_id: chat_id, text: text(locale, :watch_usage)) unless TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
+      send_trader_card(chat_id, locale, owner, code)
+    end
+
+    def send_trader_card(chat_id, locale, owner, code)
       id = @telegram.send_tracked_message(chat_id: chat_id, text: trader_header(locale, code) + text(locale, :card_loading)).fetch("message_id")
       render_trader_card(chat_id, id, locale, owner, code)
     end
@@ -994,6 +998,11 @@ module ZeroXDA::Market::TelegramBot
 
       owner = @lab.watch_owner_reference(user.fetch("id"))
       chat_id = chat.fetch("id")
+      if action == "v"
+        answer(callback, nil)
+        return send_trader_card(chat_id, locale, owner, unique_code)
+      end
+
       if %w[details hide].include?(action)
         @close_digest&.press(chat_id, callback.dig("message", "message_id"), action, unique_code)
         return answer(callback, nil)
@@ -1583,7 +1592,7 @@ module ZeroXDA::Market::TelegramBot
       end
       head << text(locale, :list_full) if full && notice != :list_full
       rows = picks.map do |code, label, _|
-        [{ text: "#{text(locale, :subscribe)} · #{label[0, 24]}", callback_data: "wr:#{code}" }]
+        [button(label[0, 24], "wv", code), button(text(locale, :subscribe), "wr", code)]
       end
       rows << [{ text: text(locale, :discover), callback_data: "wf" }] if picks.empty? && !full
       rows << [{ text: text(locale, :list_back), callback_data: "wb" }]
@@ -1616,7 +1625,7 @@ module ZeroXDA::Market::TelegramBot
       [2, 1, 0].each do |detail|
         body = watch_list_body(locale, list_text(locale, head, followed, picks, activity, detail))
         body = CGI.escapeHTML(body)
-        (followed + picks).each_with_index do |(code, label), index|
+        followed.each_with_index do |(code, label), index|
           prefix = "#{index + 1}. "
           escaped = CGI.escapeHTML(label)
           body = body.sub(/^#{Regexp.escape(prefix + escaped)}/) { "#{prefix}#{trader_link(code, escaped)}" }

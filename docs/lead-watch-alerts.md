@@ -35,7 +35,7 @@ Buttons on the active list edit it in place. The bot also removes the user's `/b
 messages after handling them in the private chat. Every command answers at once with a loading message that is
 then edited into the list, or into the Trading Lab error.
 
-Each trader in `/watch_list` is a numbered block of text whose name is a link (a button cannot hold the details).
+Each followed trader in `/watch_list` is a numbered block of text whose name is a link (a button cannot hold the details).
 The link opens this bot with `/start watch_<code>`, built from the bot's own configured username
 (`TELEGRAM_BOT_USERNAME`), and shows that trader's card; names are HTML-escaped, link previews are off, and the
 length limit counts the text without its tags. List actions include discovery, bulk unfollow
@@ -52,7 +52,8 @@ limit.
 
 The subscription overview does not query the leaderboard. **Find traders** opens a separate
 view in the same message. It shows up to three OKX candidates in leaderboard order, excluding
-followed traders and recent observability refusals. A follow refreshes the count and candidates.
+followed traders and recent observability refusals. The candidate name button opens the trader card by callback,
+without sending a chat command or subscribing. The separate follow button refreshes the count and candidates.
 With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
 button remains on the discovery screen. Missing metrics appear as a dash.
 

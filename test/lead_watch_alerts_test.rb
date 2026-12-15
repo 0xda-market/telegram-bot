@@ -788,6 +788,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def data_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:callback_data] }
   def texts_of(markup) = markup[:inline_keyboard].flatten.map { |button| button[:text] }
+  def discovery_codes(screen) = data_of(screen.fetch(:reply_markup)).grep(/\Awv:/).map { |data| data.delete_prefix("wv:") }
 
   def test_overview_keeps_candidates_separate
     service, telegram = alerts(tracking_lab(CODE, code_of(1), code_of(2)), [user(1)])
@@ -820,7 +821,7 @@ class LeadWatchAlertsTest < Minitest::Test
       code = code_of(id)
       service.handle_action(callback("wr:#{code}"), "r", code)
       expected = ((id + 1)..(id + 3)).map { |next_id| code_of(next_id) }
-      assert_equal expected, links_of(telegram.edits.last[:text])
+      assert_equal expected, discovery_codes(telegram.edits.last)
     end
     assert_empty lab.followed
 
@@ -829,7 +830,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [code], lab.followed
     now += Bot::LeadWatchAlerts::UNAVAILABLE_TRADER_TTL_SECONDS
     service.handle_action(callback("wf"), "f", nil)
-    assert_equal (1..3).map { |id| code_of(id) }, links_of(telegram.edits.last[:text])
+    assert_equal (1..3).map { |id| code_of(id) }, discovery_codes(telegram.edits.last)
   end
 
   def test_watch_list_names_each_followed_trader_with_the_verdict_and_reads_each_record_once_a_minute
@@ -979,9 +980,28 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal :subscribe, lab.calls.last.first
     markup = telegram.edits.last[:reply_markup]
     assert_includes telegram.edits.last[:text], "OKX"
-    assert_equal [code_of(3), code_of(4), code_of(5)], links_of(telegram.edits.last[:text])
-    assert_equal [3, 4, 5].map { |id| "wr:#{code_of(id)}" } + ["wb"], data_of(markup)
+    assert_equal [code_of(3), code_of(4), code_of(5)], discovery_codes(telegram.edits.last)
+    assert_equal [3, 4, 5].flat_map { |id| ["wv:#{code_of(id)}", "wr:#{code_of(id)}"] } + ["wb"], data_of(markup)
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
+  end
+
+  def test_candidate_card_opens_via_bot_callback_without_a_start_link_or_subscription
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wf"))
+
+    discovery = telegram.screens.last
+    refute_includes discovery[:text], "?start="
+    code = discovery_codes(discovery).first
+    assert code
+    bot.handle("callback_query" => callback("wv:#{code}"))
+
+    assert_includes telegram.screens.last[:text], "/watch #{code}"
+    assert_includes data_of(telegram.screens.last.fetch(:reply_markup)), "ws:#{code}"
+    assert_empty lab.followed
+    refute_includes lab.calls.map(&:first), :subscribe
   end
 
   def test_duplicate_discovery_taps_write_once
@@ -1027,12 +1047,12 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(tracking_lab(*nineteen), [user(1)])
     service.show_watch_list(list_message)
     service.handle_action(callback("wf"), "f", nil)
-    offered = links_of(telegram.screens.last[:text])
+    offered = discovery_codes(telegram.screens.last)
     assert_equal [code_of(20), code_of(21), code_of(22)], offered, "one place left, still three to choose from"
 
     # Following any one fills the last place, so the other two disappear.
     service.handle_action(callback("wr:#{offered[1]}"), "r", offered[1])
-    after = links_of(telegram.edits.last[:text])
+    after = discovery_codes(telegram.edits.last)
     assert_empty after
     refute_includes telegram.edits.last[:text], "⭐"
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок"
@@ -1655,7 +1675,7 @@ class LeadWatchAlertsTest < Minitest::Test
     bot.handle("callback_query" => callback("wl"))
     assert_equal "📋 Підписки: 0 з 20", list_title(telegram.screens.last[:text])
     bot.handle("callback_query" => callback("wf").tap { _1["message"]["message_id"] = 56 })
-    assert_equal [CODE], links_of(telegram.screens.last[:text])
+    assert_equal [CODE], discovery_codes(telegram.screens.last)
     assert_includes telegram.screens.last[:text], "90 дн —"
     bot.handle("callback_query" => callback("wb").tap { _1["message"]["message_id"] = 56 })
     assert_empty links_of(telegram.screens.last[:text])
