@@ -240,6 +240,50 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.edits.last[:text], "Симуляцію завершено"
   end
 
+  def test_trader_card_starts_replay_for_that_trader_and_draws_two_curves
+    lab = FakeLab.new
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      { "subscriptions" => [{ "label" => "Alice", "unique_code" => CODE, "replay_days" => 14 }] }
+    end
+    lab.define_singleton_method(:subscription_replay) do |**args|
+      calls << args
+      { "frames" => [{ "at" => "2026-12-01T00:00:00Z", "cash" => "98", "allocated" => {},
+                       "closed" => 1, "skipped" => 0, "leader_balance" => "104",
+                       "leader_closed" => 1, "leader_skipped" => 0 }],
+        "curve" => [{ "at" => "2026-11-17T00:00:00Z", "leader_balance" => "100", "follower_balance" => "100" },
+                      { "at" => "2026-12-01T00:00:00Z", "leader_balance" => "104", "follower_balance" => "98" }] }
+    end
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([user(1)]), telegram_api: telegram, lead_watch: service)
+    bot.handle("callback_query" => callback("rp:pick:#{CODE}"))
+    prompt = telegram.sent.last
+    assert prompt.dig(:reply_markup, :force_reply)
+    assert_includes prompt[:text], "/watch #{CODE}"
+    reply = callback("").fetch("message").merge("from" => callback("").fetch("from"), "text" => "100",
+              "reply_to_message" => { "from" => { "is_bot" => true }, "text" => prompt[:text] })
+    bot.handle("message" => reply)
+    assert_equal "rp:run:#{CODE}:100:14", telegram.sent.last.dig(:reply_markup, :inline_keyboard).flatten.last[:callback_data]
+    service.replay_callback(callback("rp:run:#{CODE}:100:14")).value
+    result = telegram.edits.last[:text]
+    assert_includes result, "Банк підписника 98.00 USDT"
+    assert_includes result, "За цінами трейдера · 104.00 USDT"
+    assert_includes result, "Трейдер  ▃█"
+    assert_includes result, "Підписник  ▃▁"
+    assert_includes result, "98.00–104.00 USDT"
+    assert_equal({ owner: owner(1), unique_code: CODE, budget: "100", days: 14 }, lab.calls.last)
+  end
+
+  def test_trader_card_replay_requires_current_subscription_history
+    lab = FakeLab.new
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      { "subscriptions" => [{ "label" => "Alice", "unique_code" => CODE, "replay_days" => 0 }] }
+    end
+    service, telegram = alerts(lab, [user(1)])
+    service.replay_callback(callback("rp:pick:#{CODE}"))
+    assert_includes telegram.sent.last[:text], "від 1 повної доби"
+    assert_nil telegram.sent.last[:reply_markup]
+  end
+
   def test_a_replay_failure_before_the_language_was_read_is_still_reported_in_it
     lab = FakeLab.new
     lab.define_singleton_method(:watch_owner_reference) { |_user_id| raise KeyError, "no owner" }
@@ -1388,7 +1432,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [55, 55, 55], telegram.edits.map { |edit| edit[:message_id] }
     assert_equal card_head(code) + "Підписуємось…", telegram.edits[-2][:text]
     assert_includes telegram.edits.last[:text], "✅ Ви підписані"
-    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["wu:#{code}", "rp:pick:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
     assert_includes lab.followed, code
   end
 
@@ -1421,7 +1465,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes lab.followed, code
     assert_includes telegram.edits.last[:text], "✅ Ви підписані"
     assert_includes telegram.edits.last[:text], "Trading Lab тимчасово недоступний"
-    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["wu:#{code}", "rp:pick:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
     assert_equal ["Підписано"], telegram.answers
   end
 
@@ -1460,7 +1504,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 1, lab.calls.count { |call| call.first == :subscribe }
     assert_equal 1, telegram.sent.size
     assert_includes telegram.edits.last[:text], "✅ Ви підписані"
-    assert_equal ["wu:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["wu:#{code}", "rp:pick:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
     assert_equal ["Підписано"], telegram.answers
   end
 
@@ -1470,7 +1514,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     edit = telegram.edits.last
     assert_includes edit[:text], "Kelcrypto (mine)"
-    assert_equal ["wu:#{CODE}"], data_of(edit[:reply_markup]).compact
+    assert_equal ["wu:#{CODE}", "rp:pick:#{CODE}"], data_of(edit[:reply_markup]).compact
     assert_equal [10], telegram.deleted.map { |item| item[:message_id] }, "a typed command is cleared like the other watch commands"
   end
 
@@ -1671,7 +1715,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.handle_action(callback("wz:#{CODE}"), "z", CODE)
 
     assert_equal [[:unsubscribe, owner(1), CODE], [:subscribe, owner(1), CODE, "Kelcrypto (mine)"]], lab.calls.map { |call| call.take(4).compact }
-    assert_equal ["wu:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card is back, followed"
+    assert_equal ["wu:#{CODE}", "rp:pick:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card is back, followed"
     assert_equal [CODE], lab.followed
   end
 
@@ -1709,7 +1753,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.await_transitions
 
     assert_equal [card_head(CODE) + "Відписуємось…"], telegram.edits.first(1).map { |edit| edit[:text] }
-    assert_equal ["wu:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "still followed, the card is back"
+    assert_equal ["wu:#{CODE}", "rp:pick:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "still followed, the card is back"
     assert_equal 2, telegram.edits.size, "no undo and no list: nothing changed"
   end
 

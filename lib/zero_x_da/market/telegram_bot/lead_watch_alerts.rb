@@ -2046,7 +2046,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def following_keyboard(locale, code)
-      rows = [[button(text(locale, :unsubscribe), "wu", code)]]
+      rows = [[button(text(locale, :unsubscribe), "wu", code)],
+              [button(locale == "uk" ? "⏱ Симулювати" : "⏱ Simulate", "rp:pick", code)]]
       rows << [{ text: text(locale, :open_app), web_app: { url: @web_app_url } }] if @web_app_url
       keyboard(rows)
     end
