@@ -1123,6 +1123,42 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.screens.last[:text], "Спробуйте ще раз"
   end
 
+  def test_a_trader_card_offers_follow_and_hide_and_restores_in_place
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    code = code_of(1)
+    bot.handle("callback_query" => callback("wv:#{code}"))
+    card = telegram.screens.last
+    assert_equal [["ws:#{code}", "wx:#{code}"]], card.fetch(:reply_markup)[:inline_keyboard].map { |row| row.map { |item| item[:callback_data] } },
+                 "Follow and Hide share one row"
+    assert_equal %w[Підписатися Сховати], texts_of(card[:reply_markup])
+
+    bot.handle("callback_query" => callback("wx:#{code}"))
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    assert_includes telegram.screens.last[:text], "Сховано на 7 днів."
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens.last[:reply_markup])
+    assert_equal "Сховано на 7 днів.", telegram.answers.last
+    assert_empty lab.followed, "hiding never subscribes"
+
+    bot.handle("callback_query" => callback("wv:#{code}"))
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens.last[:reply_markup]), "a reopened card knows it is hidden"
+
+    bot.handle("callback_query" => callback("wo:#{code}"))
+    assert_empty lab.recommendation_hides(owner: owner(1))
+    assert_includes telegram.edits.last[:text], "Знову може з’явитися в рекомендаціях."
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup])
+    assert_empty lab.followed
+  end
+
+  def test_a_card_still_offers_hide_when_hides_cannot_be_read
+    lab = tracking_lab
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wv:#{code_of(1)}"), "v", code_of(1))
+    assert_equal ["ws:#{code_of(1)}", "wx:#{code_of(1)}"], data_of(telegram.screens.last[:reply_markup])
+  end
+
   def test_duplicate_discovery_taps_write_once
     lab = tracking_lab
     service, telegram = alerts(lab, [user(1)])
@@ -1371,7 +1407,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert edit[:text].start_with?(card_head(code_of(3))), "the card keeps its command header"
     assert_includes edit[:text], code_of(3)
-    assert_equal ["ws:#{code_of(3)}"], data_of(edit[:reply_markup]).compact, "a trader not followed offers Follow"
+    assert_equal ["ws:#{code_of(3)}", "wx:#{code_of(3)}"], data_of(edit[:reply_markup]).compact, "a trader not followed offers Follow and Hide"
     assert_equal [[code_of(3), true]], lab.activity_calls
   end
 
@@ -1405,7 +1441,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 1, telegram.sent.size
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
     assert_includes telegram.edits.last[:text], "Ви не підписані"
-    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
   end
 
   def test_successful_subscription_keeps_unfollow_when_activity_is_unavailable
@@ -1438,7 +1474,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_includes telegram.edits.last[:text], "Ви не підписані"
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
-    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
   end
 
   def test_subscription_result_retries_a_failed_telegram_edit_without_repeating_the_write
@@ -1685,7 +1721,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal [nil, "Скасувати вже не можна."], telegram.answers
     assert_empty lab.calls.select { |call| call.first == :subscribe }
-    assert_equal ["ws:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card shows the real state: not followed"
+    assert_equal ["ws:#{CODE}", "wx:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card shows the real state: not followed"
 
     restarted, telegram = alerts(lab, [user(1)])
     restarted.handle_action(callback("wz:#{CODE}"), "z", CODE)

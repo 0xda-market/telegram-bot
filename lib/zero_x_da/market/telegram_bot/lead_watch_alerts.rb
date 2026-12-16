@@ -29,7 +29,7 @@ module ZeroXDA::Market::TelegramBot
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
-    ACTIONS = %w[s u z d r v m g j f c y b n l positions traders settings screening details hide].freeze
+    ACTIONS = %w[s u z d r v m g j x o f c y b n l positions traders settings screening details hide].freeze
     LIST_ACTIONS = %w[d r f m g j c y b].freeze
     # Trading Lab refuses more than this many subscriptions per broker (and 50 traders in all).
     SUBSCRIPTION_LIMIT = 20
@@ -939,7 +939,7 @@ module ZeroXDA::Market::TelegramBot
       "/watch #{code} — #{text(locale, :card_title)}\n\n#{text(locale, :card_instructions)}\n\n"
     end
 
-    def render_trader_card(chat_id, id, locale, owner, code, notice: nil, known_subscription: nil, known_label: nil)
+    def render_trader_card(chat_id, id, locale, owner, code, notice: nil, known_subscription: nil, known_label: nil, known_hidden: nil)
       subscribed = known_subscription
       label = known_label || remembered_label(code)
       if subscribed.nil?
@@ -947,11 +947,12 @@ module ZeroXDA::Market::TelegramBot
         subscribed = followed.any? { |entry| entry.first == code }
         label = followed.to_h[code] || label
       end
+      hidden = known_hidden.nil? && !subscribed ? hidden_recommendation?(owner, code) : known_hidden
       data = @lab.trader_activity(code)
       lines = [label, subscribed ? text(locale, :card_subscribed) : text(locale, :card_not_subscribed),
                notice, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
       lines << windows_line(locale, data) if data["windows"]&.any?
-      markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+      markup = subscribed ? following_keyboard(locale, code) : card_follow_keyboard(locale, code, hidden)
       edit_message(chat_id, id, trader_header(locale, code) + lines.compact.join("\n"), markup)
     rescue TradingLabAPI::Error
       if known_subscription.nil? && notice.nil?
@@ -959,9 +960,31 @@ module ZeroXDA::Market::TelegramBot
       else
         state = subscribed.nil? ? nil : text(locale, subscribed ? :card_subscribed : :card_not_subscribed)
         lines = [label, state, notice, text(locale, :unavailable)].compact.uniq
-        markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+        markup = subscribed ? following_keyboard(locale, code) : card_follow_keyboard(locale, code, hidden)
         edit_message(chat_id, id, trader_header(locale, code) + lines.join("\n"), markup)
       end
+    end
+
+    # Whether the trader is hidden from this owner's recommendations. Unknown counts as not hidden:
+    # the card then offers Hide, which is idempotent in Trading Lab.
+    def hidden_recommendation?(owner, code)
+      @lab.recommendation_hides(owner: owner).any? { |entry| entry["unique_code"] == code }
+    rescue TradingLabAPI::Error
+      false
+    end
+
+    # Hide or restore from a trader card: the same account-wide preference as the discovery screen.
+    # The card stays a card and shows the result; no subscription is written.
+    def hide_from_card(callback, owner, chat_id, locale, code, hide:)
+      id = callback.fetch("message").fetch("message_id")
+      if hide
+        @lab.hide_recommendation(owner: owner, unique_code: code, label: remembered_label(code))
+      else
+        @lab.restore_recommendation(owner: owner, unique_code: code)
+      end
+      notice = text(locale, hide ? :candidate_hidden : :candidate_restored)
+      answer(callback, notice)
+      render_trader_card(chat_id, id, locale, owner, code, notice: notice, known_hidden: hide)
     end
 
     def show_watch_list(message)
@@ -1025,6 +1048,8 @@ module ZeroXDA::Market::TelegramBot
         @telegram.send_message(chat_id: chat_id, text: screen_lines(locale).join("\n"))
         return answer(callback, nil)
       end
+
+      return hide_from_card(callback, owner, chat_id, locale, unique_code, hide: action == "x") if %w[x o].include?(action)
 
       if LIST_ACTIONS.include?(action)
         return with_watch_panel(owner, chat_id) do |panel|
@@ -1123,7 +1148,7 @@ module ZeroXDA::Market::TelegramBot
       # Do not send a duplicate message or repeat the subscription write.
       lines = [label, subscribed.nil? ? nil : text(locale, subscribed ? :card_subscribed : :card_not_subscribed),
                notice, text(locale, :unavailable)].compact.uniq
-      markup = subscribed ? following_keyboard(locale, code) : follow_keyboard(locale, code)
+      markup = subscribed ? following_keyboard(locale, code) : card_follow_keyboard(locale, code, nil)
       begin
         edit_message(chat_id, id, trader_header(locale, code) + lines.join("\n"), markup)
       rescue TelegramAPI::Error
@@ -2053,6 +2078,13 @@ module ZeroXDA::Market::TelegramBot
 
     def follow_keyboard(locale, code)
       keyboard([[button(text(locale, :subscribe), "ws", code)]])
+    end
+
+    # A trader card for someone not followed offers both choices: follow, or hide from recommendations
+    # (Restore once hidden).
+    def card_follow_keyboard(locale, code, hidden)
+      second = hidden ? button(text(locale, :restore_candidate), "wo", code) : button(text(locale, :hide_candidate), "wx", code)
+      keyboard([[button(text(locale, :subscribe), "ws", code), second]])
     end
 
     def keyboard(rows)
