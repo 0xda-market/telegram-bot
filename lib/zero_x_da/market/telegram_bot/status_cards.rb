@@ -10,8 +10,9 @@ module ZeroXDA::Market::TelegramBot
       ACCOUNT_CALLBACK = "s:a"
       SERVERS_CALLBACK = "s:s"
       # Lead trader alert buttons (see BotLeadWatch): ws follow, wu unfollow, wk keep, wh hide.
-      # wd / wr unfollow / follow again from /watch_list; wc clears every subscription; wv opens a candidate card.
-      LEAD_WATCH_CALLBACK = /\Aw([suzdrv]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
+      # wd / wr unfollow / follow again from /watch_list; wc clears every subscription; wv opens a candidate card and wm hides a candidate.
+      # wg[:page] lists hidden candidates (routed below), and wj restores one to the recommendations.
+      LEAD_WATCH_CALLBACK = /\Aw([suzdrvmj]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
       # wc asks to unfollow everyone, wy confirms it; both carry the revision of the list they were drawn from.
       LEAD_WATCH_BULK_CALLBACK = /\Aw([cy]):([0-9a-f]{16})\z/
       # o:<offer>:<ref> takes an offer a delivered message carried (see PrismDeliveryEndpoint).
@@ -40,6 +41,8 @@ module ZeroXDA::Market::TelegramBot
           offer_action(callback, Regexp.last_match(1), Regexp.last_match(2))
         when COPY_CLOSED_CALLBACK
           copy_closed_action(callback, Regexp.last_match(1))
+        when /\Awg(?::(\d{1,4}))?\z/
+          lead_watch_action(callback, "g", Regexp.last_match(1))
         when "wf"
           lead_watch_action(callback, "f", nil)
         when LEAD_WATCH_BACK_CALLBACK

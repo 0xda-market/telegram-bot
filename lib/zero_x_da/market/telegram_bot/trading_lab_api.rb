@@ -179,6 +179,24 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")
     end
 
+    def recommendation_hides(owner:)
+      uri = endpoint("/v1/watch/recommendation-hides")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "recommendation hides").fetch("hidden_traders")
+    end
+
+    def hide_recommendation(owner:, unique_code:, label:)
+      uri = endpoint("/v1/watch/recommendation-hides/#{watch_code!(unique_code)}")
+      request = watch_request(Net::HTTP::Put, uri, owner)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(label: label.to_s.gsub(/[^[:print:]]/, "")[0, 64])
+      perform(uri, request, "hide recommendation", named_errors: %w[recommendation_hide_limit])
+    end
+
+    def restore_recommendation(owner:, unique_code:)
+      uri = endpoint("/v1/watch/recommendation-hides/#{watch_code!(unique_code)}")
+      perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "restore recommendation")
+    end
+
     # Reads the trader once from OKX on Trading Lab's side, hence the longer read.
     def watch_subscribe(owner:, unique_code:, label:)
       code = watch_code!(unique_code)

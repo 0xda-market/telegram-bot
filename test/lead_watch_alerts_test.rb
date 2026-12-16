@@ -72,6 +72,27 @@ class LeadWatchAlertsTest < Minitest::Test
 
     def watch_owner_reference(user_id) = Digest::SHA256.hexdigest("owner:#{user_id}")
 
+    attr_accessor :recommendation_hides_failure, :hide_failure
+
+    def recommendation_hides(owner:)
+      raise @recommendation_hides_failure if @recommendation_hides_failure
+
+      (@recommendation_hides || {}).fetch(owner, {}).values
+    end
+
+    def hide_recommendation(owner:, unique_code:, label:)
+      raise @hide_failure if @hide_failure
+
+      @recommendation_hides ||= {}
+      (@recommendation_hides[owner] ||= {})[unique_code] = { "unique_code" => unique_code, "label" => label, "hidden_until" => "2026-12-22T10:00:00Z" }
+      { "hidden" => true }
+    end
+
+    def restore_recommendation(owner:, unique_code:)
+      @recommendation_hides&.fetch(owner, {})&.delete(unique_code)
+      { "hidden" => false }
+    end
+
     def watch_subscribe(owner:, unique_code:, label:)
       raise @failure if @failure
       @calls << [:subscribe, owner, unique_code, label]
@@ -799,7 +820,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [CODE, code_of(1), code_of(2)], followed_links_of(sent[:text])
     refute_includes sent[:text], "Top3"
     assert_includes sent[:text], %(2. <a href="https://t.me/#{BOT}?start=watch_#{code_of(1)}">Kelcrypto (mine)</a>)
-    assert_equal ["wf", "wc:#{revision_of(CODE, code_of(1), code_of(2))}", "bank:screening"], data_of(sent[:reply_markup])
+    assert_equal ["wf", "wc:#{revision_of(CODE, code_of(1), code_of(2))}", "wg", "bank:screening"], data_of(sent[:reply_markup])
     assert_equal "HTML", sent[:parse_mode]
     assert_equal({ is_disabled: true }, sent[:link_preview_options], "a list of links grows no preview card")
   end
@@ -981,7 +1002,7 @@ class LeadWatchAlertsTest < Minitest::Test
     markup = telegram.edits.last[:reply_markup]
     assert_includes telegram.edits.last[:text], "OKX"
     assert_equal [code_of(3), code_of(4), code_of(5)], discovery_codes(telegram.edits.last)
-    assert_equal [3, 4, 5].flat_map { |id| ["wv:#{code_of(id)}", "wr:#{code_of(id)}"] } + ["wb"], data_of(markup)
+    assert_equal [3, 4, 5].flat_map { |id| ["wv:#{code_of(id)}", "wr:#{code_of(id)}", "wm:#{code_of(id)}"] } + ["wb"], data_of(markup)
     assert_includes telegram.edits.last[:text], "Підписки: 2 з 20"
   end
 
@@ -1002,6 +1023,104 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes data_of(telegram.screens.last.fetch(:reply_markup)), "ws:#{code}"
     assert_empty lab.followed
     refute_includes lab.calls.map(&:first), :subscribe
+  end
+
+  def test_hiding_a_candidate_replaces_it_using_shared_account_preferences
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1), user(2)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wf"))
+    first = code_of(1)
+    assert_includes data_of(telegram.screens.last[:reply_markup]), "wm:#{first}"
+    bot.handle("callback_query" => callback("wm:#{first}"))
+    assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
+    assert_includes telegram.screens.last[:text], "Сховано на 7 днів"
+    assert_equal 1, telegram.sent.size, "hiding only edits the discovery message"
+    assert_empty lab.followed
+
+    fresh, fresh_telegram = alerts(lab, [user(1), user(2)])
+    fresh.handle_action(callback("wf"), "f", nil)
+    assert_equal [2, 3, 4].map { |id| code_of(id) }, discovery_codes(fresh_telegram.edits.last)
+    fresh.handle_action(callback("wf", from: 2), "f", nil)
+    assert_equal [1, 2, 3].map { |id| code_of(id) }, discovery_codes(fresh_telegram.edits.last)
+  end
+
+  def test_hidden_list_restores_an_individual_trader_without_subscribing
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    first = code_of(1)
+    second = code_of(2)
+    lab.hide_recommendation(owner: owner(1), unique_code: first, label: "First")
+    lab.hide_recommendation(owner: owner(1), unique_code: second, label: "Second")
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wg"))
+    assert_includes telegram.screens.last[:text], "First · приховано до 2026-12-22 10:00 UTC"
+    assert_includes data_of(telegram.screens.last[:reply_markup]), "wj:#{first}"
+    bot.handle("callback_query" => callback("wj:#{first}"))
+    refute_includes telegram.screens.last[:text], "First"
+    assert_includes telegram.screens.last[:text], "Second"
+    assert_empty lab.followed
+
+    bot.handle("callback_query" => callback("wb"))
+    bot.handle("callback_query" => callback("wf"))
+    assert_equal [1, 3, 4].map { |id| code_of(id) }, discovery_codes(telegram.screens.last)
+    assert_equal 1, telegram.sent.size
+  end
+
+  def test_restoring_keeps_the_page_that_held_the_trader
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    (1..17).to_a.reverse_each { |id| lab.hide_recommendation(owner: owner(1), unique_code: code_of(id), label: "Hidden #{id}") }
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wg:1"))
+    assert_includes telegram.screens.last[:text], "2/3"
+    assert_includes data_of(telegram.screens.last[:reply_markup]), "wj:#{code_of(9)}"
+    bot.handle("callback_query" => callback("wj:#{code_of(9)}"))
+    screen = telegram.screens.last
+    assert_includes screen[:text], "2/2"
+    refute_includes screen[:text], "Hidden 9 ·"
+    assert_equal (10..17).map { |id| "wj:#{code_of(id)}" }, data_of(screen[:reply_markup]).grep(/\Awj:/)
+  end
+
+  def test_a_restore_whose_list_cannot_be_reread_still_says_it_restored
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    lab.hide_recommendation(owner: owner(1), unique_code: code_of(1), label: "First")
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wg"))
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    bot.handle("callback_query" => callback("wj:#{code_of(1)}"))
+    screen = telegram.screens.last
+    refute_includes screen[:text], "First"
+    assert_includes screen[:text], "Знову може з’явитися в рекомендаціях."
+    assert_equal %w[wg wb], data_of(screen[:reply_markup])
+    assert_equal "Знову може з’явитися в рекомендаціях.", telegram.answers.last
+  end
+
+  def test_hiding_past_the_lab_limit_explains_it
+    lab = tracking_lab
+    lab.hide_failure = Bot::TradingLabAPI::JobError.new(409, "recommendation_hide_limit")
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    service.show_watch_list(list_message)
+    bot.handle("callback_query" => callback("wf"))
+    bot.handle("callback_query" => callback("wm:#{code_of(1)}"))
+    assert_equal "Приховано вже 200 трейдерів. Поверніть когось, щоб сховати іншого.", telegram.answers.last
+  end
+
+  def test_discovery_does_not_offer_unfiltered_candidates_when_shared_hides_are_unavailable
+    lab = tracking_lab
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    service.handle_action(callback("wf"), "f", nil)
+
+    assert_empty discovery_codes(telegram.screens.last)
+    assert_includes telegram.screens.last[:text], "Спробуйте ще раз"
   end
 
   def test_duplicate_discovery_taps_write_once
@@ -1069,7 +1188,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
     assert_includes telegram.screens.last[:text], "Ви ще ні за ким не стежите"
     assert_empty links_of(telegram.screens.last[:text])
-    assert_equal %w[wf bank:screening], data_of(telegram.screens.last[:reply_markup]), "no one to unfollow all"
+    assert_equal %w[wf wg bank:screening], data_of(telegram.screens.last[:reply_markup]), "no one to unfollow all"
     service.show_watch_list(list_message(from: 2))
     assert_equal "Стеження за трейдерами доступне брокерам.", telegram.screens.last[:text]
   end
@@ -1226,7 +1345,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert_includes edit[:text], "🔕 Ви відписалися від Kelcrypto (mine)."
     assert_equal [code_of(1)], followed_links_of(edit[:text])
-    assert_equal ["wf", "bank:screening"], data_of(edit[:reply_markup])
+    assert_equal ["wf", "wg", "bank:screening"], data_of(edit[:reply_markup])
   end
 
   # --- Trader cards, links and the list under them ---
@@ -1428,7 +1547,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service, telegram = alerts(lab, [user(1)])
     service.show_watch_list(list_message)
     assert_equal [CODE], links_of(telegram.screens.last[:text])
-    assert_equal ["wf", "bank:screening"], data_of(telegram.screens.last[:reply_markup])
+    assert_equal ["wf", "wg", "bank:screening"], data_of(telegram.screens.last[:reply_markup])
   end
 
   def revision_of(*codes) = Digest::SHA256.hexdigest(codes.sort.join(","))[0, 16]

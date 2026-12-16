@@ -53,7 +53,13 @@ limit.
 The subscription overview does not query the leaderboard. **Find traders** opens a separate
 view in the same message. It shows up to three OKX candidates in leaderboard order, excluding
 followed traders and recent observability refusals. The candidate name button opens the trader card by callback,
-without sending a chat command or subscribing. The separate follow button refreshes the count and candidates.
+without sending a chat command or subscribing. The follow button refreshes the count and candidates. The Hide button
+updates the same message and skips that trader for this broker for seven days without changing any subscription.
+Trading Lab stores the preference under the shared Market account, not the Telegram chat. Clients use the same
+private Lab hide API. The OKX leaderboard and subscriptions are unchanged. Roll out the Lab API before the bot;
+if the saved preferences cannot be read, discovery shows a retry rather than unfiltered recommendations.
+**Hidden traders** in the subscription overview lists active hides and expiry times. **Restore** removes only
+that trader’s account-wide hide without creating a subscription.
 With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
 button remains on the discovery screen. Missing metrics appear as a dash.
 
