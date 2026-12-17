@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A watched or followed position card is a living timeline. On top: the contract's public OKX ticker price, its move
+  from the trader's entry and from the price at the signal, and when OKX last updated it. Below: what happened to the
+  position, newest first, always starting from "position opened". Every new status (size change, reveal,
+  disappearance, close) also arrives once as a reply to the card. After the close a final block with the result and
+  how long the trade lasted sits on top. Needs Trading Lab's `quote` and `timeline` in the opening status; without
+  them the card falls back to the trader's mark as before.
 - Sign in with aiaiaiai from the chat: `/login` (or `/start login`, which `market.nilx.one/bot?provider=telegram`
   opens) connects the person's aiaiaiai account to their market user through core's link endpoint. The link needs
   AIS's `telegram_binding` or this bot's Mini App `initData` for the same Telegram account; core never merges two

@@ -102,6 +102,17 @@ module ZeroXDA::Market::TelegramBot
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
+        card_live: "Ціна %<price>s · %<move>s від входу %<entry>s",
+        card_live_signal: " · %<move>s від сигналу %<signal>s",
+        card_live_at: "оновлено %<at>s UTC",
+        card_lasted: "Тривала %<duration>s",
+        card_timeline: "Хронологія (UTC):",
+        event_opened: "ставка відкрита · вхід %<entry>s",
+        event_opened_signal: " · на сигналі %<signal>s",
+        event_updated: "розмір %<before>s → %<after>s",
+        event_revealed: "трейдер показав позицію",
+        event_disappeared: "позиція зникла · чекаємо підтвердження закриття",
+        event_closed: "ставка закрита · вихід %<exit>s",
         offer_closed: "Ця пропозиція вже неактуальна.",
         offer_unavailable: "Prism тимчасово недоступний. Спробуйте за хвилину.",
         watch_menu: "Оберіть трейдера OKX, за яким хочете стежити.",
@@ -237,6 +248,17 @@ module ZeroXDA::Market::TelegramBot
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
+        card_live: "Price %<price>s · %<move>s from entry %<entry>s",
+        card_live_signal: " · %<move>s from signal %<signal>s",
+        card_live_at: "updated %<at>s UTC",
+        card_lasted: "Lasted %<duration>s",
+        card_timeline: "Timeline (UTC):",
+        event_opened: "position opened · entry %<entry>s",
+        event_opened_signal: " · at the signal %<signal>s",
+        event_updated: "size %<before>s → %<after>s",
+        event_revealed: "the trader revealed the position",
+        event_disappeared: "position gone · waiting for the close to be confirmed",
+        event_closed: "position closed · exit %<exit>s",
         offer_closed: "This offer is no longer open.",
         offer_unavailable: "Prism is unavailable right now. Try again in a minute.",
         watch_menu: "Choose an OKX trader to follow.",
@@ -434,6 +456,7 @@ module ZeroXDA::Market::TelegramBot
                                 observing: true, copying: false, pin_pending: true)
           remove_decision_prompt(chat_id, ref, card[:decision_message_id]) if card[:decision_message_id]
           render_following_card(chat_id, ref, card, following_text(locale, status.fetch("instrument"), nil, status))
+          announce_timeline(chat_id, ref, card, status)
         elsif (action == "hide" && card[:state] == "offered") ||
               (action == "unwatch" && card[:state] == "following" && card[:observing] && card[:owner] == owner)
           stopping = @cards.advance(chat_id, ref, from: card[:state], to: "stopping", locale: locale)
@@ -620,6 +643,7 @@ module ZeroXDA::Market::TelegramBot
           status = @lab.opening_status(owner: owner, id: ref) || {}
           body = following_text(locale, result.fetch("instrument"), plan, status)
           render_following_card(chat_id, ref, card, body)
+          announce_timeline(chat_id, ref, card, status)
         when "following"
           return unless card[:owner] == owner && (!card[:digest] || card[:pin_pending])
 
@@ -2071,7 +2095,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def following_keyboard(locale, code)
-      rows = [[button(text(locale, :unsubscribe), "wu", code)]]
+      rows = [[button(text(locale, :unsubscribe), "wu", code)],
+              [button(locale == "uk" ? "⏱ Симулювати" : "⏱ Simulate", "rp:pick", code)]]
       rows << [{ text: text(locale, :open_app), web_app: { url: @web_app_url } }] if @web_app_url
       keyboard(rows)
     end
@@ -2122,6 +2147,7 @@ module ZeroXDA::Market::TelegramBot
                  following_text(locale, status.fetch("instrument"), current[:observing] ? nil : status["plan"], status)
                end
         render_following_card(chat_id, ref, current, body)
+        announce_timeline(chat_id, ref, @cards.find(chat_id: chat_id, ref: ref) || current, status)
       rescue TelegramAPI::Error => error
         raise unless mark_card_unavailable(chat_id, ref, error)
       end
@@ -2165,17 +2191,21 @@ module ZeroXDA::Market::TelegramBot
     def show_close(chat_id, ref, card, status, locale)
       words = card_words(status)
       message_id = card.fetch(:message_id)
+      lasted = lasted_line(locale, status)
+      history = timeline_text(locale, status)
       if card[:copying]
-        body = [format(text(locale, :card_closed), **words), result_line(locale, status)].compact.join("\n")
+        body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
         unpin_observation(chat_id, message_id) if card[:observing]
-        edit_message(chat_id, message_id, format(text(locale, :card_observed), **words), nil)
+        body = [[format(text(locale, :card_observed), **words), lasted].compact.join("\n"), history].compact.join("\n\n")
+        edit_message(chat_id, message_id, body, nil)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
+      announce_timeline(chat_id, ref, card, status)
       true
     end
 
@@ -2193,13 +2223,103 @@ module ZeroXDA::Market::TelegramBot
               else
                 [format(text(locale, :card_watching), side: side, asset: asset), *plan_lines(locale, plan, instrument)]
               end
-      mark = status["mark_price"]
-      entry = status["open_price"]
-      if mark && entry
-        at = status["last_seen_at"] ? Time.parse(status["last_seen_at"]).utc.strftime("%H:%M") : "—"
-        lines << format(text(locale, :card_trader), mark: plain(mark), entry: plain(entry), move: percent(signed_move(status, mark)), at: at)
+      live = live_lines(locale, status)
+      if live
+        lines.concat(live)
+      else
+        mark = status["mark_price"]
+        entry = status["open_price"]
+        if mark && entry
+          at = status["last_seen_at"] ? Time.parse(status["last_seen_at"]).utc.strftime("%H:%M") : "—"
+          lines << format(text(locale, :card_trader), mark: plain(mark), entry: plain(entry), move: percent(signed_move(status, mark)), at: at)
+        end
       end
-      lines.join("\n")
+      [lines.join("\n"), timeline_text(locale, status)].compact.join("\n\n")
+    end
+
+    # The newest part of a living card: the contract's public ticker now, its move from the trader's entry and
+    # from the price at the signal, and when OKX last updated it. Nil when the lab gave no usable ticker.
+    def live_lines(locale, status)
+      quote = status["quote"]
+      price = quote.is_a?(Hash) && quote["status"] == "fresh" ? quote["last"] : nil
+      entry = status["open_price"]
+      return unless price && entry
+
+      line = format(text(locale, :card_live), price: plain(price), move: percent(signed_move(status, price)), entry: plain(entry))
+      signal = signal_price(status)
+      line += format(text(locale, :card_live_signal), move: percent(signed_move(status, price, from: signal)), signal: plain(signal)) if signal
+      stamp = quote["exchange_updated_at"] || quote["fetched_at"]
+      [line, format(text(locale, :card_live_at), at: stamp ? Time.parse(stamp).utc.strftime("%H:%M:%S") : "—")]
+    end
+
+    def signal_price(status)
+      Array(status["timeline"]).find { |entry| entry["kind"] == "opened" }&.fetch("signal_price", nil)
+    end
+
+    # What happened to the position, newest first. Nil when the lab gave no timeline.
+    def timeline_text(locale, status)
+      timeline = Array(status["timeline"])
+      return if timeline.empty?
+
+      [text(locale, :card_timeline), *timeline.reverse.map { |entry| timeline_line(locale, status, entry) }].join("\n")
+    end
+
+    def timeline_line(locale, status, entry)
+      "#{Time.parse(entry.fetch('at')).utc.strftime('%H:%M')} · #{event_text(locale, status, entry)}"
+    end
+
+    def event_text(locale, status, entry)
+      case entry.fetch("kind")
+      when "opened"
+        words = format(text(locale, :event_opened), entry: plain(status["open_price"]))
+        entry["signal_price"] ? words + format(text(locale, :event_opened_signal), signal: plain(entry["signal_price"])) : words
+      when "updated" then format(text(locale, :event_updated), before: plain(entry["previous_size"]), after: plain(entry["size"]))
+      when "revealed" then text(locale, :event_revealed)
+      when "disappeared" then text(locale, :event_disappeared)
+      when "closed" then format(text(locale, :event_closed), exit: plain(entry["close_price"] || status["close_price"]))
+      else entry.fetch("kind")
+      end
+    end
+
+    # Each status the card has not told yet goes out once as a reply to the card. A card that never counted its
+    # timeline (one followed before this existed, or just followed) counts it now and repeats nothing old.
+    def announce_timeline(chat_id, ref, card, status)
+      timeline = Array(status["timeline"])
+      return if timeline.empty?
+
+      seen = card[:timeline_seen]
+      return @cards.annotate(chat_id, ref, timeline_seen: timeline.size) if seen.nil?
+
+      locale = card.fetch(:locale, "uk")
+      head = "#{status.fetch('side').upcase} #{status.fetch('instrument').delete_suffix('-USDT-SWAP')}"
+      timeline.drop(seen).each.with_index(seen + 1) do |entry, count|
+        @telegram.send_reply(chat_id: chat_id, text: "#{head} · #{timeline_line(locale, status, entry)}", reply_to_message_id: card.fetch(:message_id))
+        @cards.annotate(chat_id, ref, timeline_seen: count)
+      end
+    rescue TelegramAPI::Error => error
+      warn "Position status reply failed (#{error.class})"
+    end
+
+    # How long the trader held the position, from the exchange's opening and closing times.
+    def lasted_line(locale, status)
+      timeline = Array(status["timeline"])
+      opened = timeline.find { |entry| entry["kind"] == "opened" }
+      closed = timeline.reverse.find { |entry| entry["kind"] == "closed" }
+      return unless opened && closed
+
+      seconds = (Time.parse(closed.fetch("at")) - Time.parse(opened.fetch("at"))).to_i
+      return if seconds.negative?
+
+      format(text(locale, :card_lasted), duration: duration_words(locale, seconds))
+    end
+
+    def duration_words(locale, seconds)
+      hours, rest = seconds.divmod(3600)
+      minutes = rest / 60
+      units = locale == "en" ? %w[h min] : ["год", "хв"]
+      return "#{minutes} #{units[1]}" if hours.zero?
+
+      "#{hours} #{units[0]} #{minutes} #{units[1]}"
     end
 
     def card_words(status)
@@ -2221,8 +2341,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # The price's move from the trader's entry, in the trader's direction.
-    def signed_move(status, price)
-      move = BigDecimal(price.to_s) / BigDecimal(status.fetch("open_price").to_s) - 1
+    def signed_move(status, price, from: status.fetch("open_price"))
+      move = BigDecimal(price.to_s) / BigDecimal(from.to_s) - 1
       (status.fetch("side") == "short" ? -move : move).to_s("F")
     end
 

@@ -28,7 +28,7 @@ module ZeroXDA::Market::TelegramBot
 
       def handle_callback(callback)
         case callback.fetch("data").to_s
-        when BankReplay::ACTION
+        when BankReplay::ACTION, BankReplay::PICK
           lead_watch_action(callback, "replay", nil)
         when ACCOUNT_CALLBACK
           refresh_account_status(callback)
