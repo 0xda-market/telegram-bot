@@ -2114,6 +2114,54 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal before, [reads, telegram.edits.size]
   end
 
+  def test_a_watched_position_shows_the_live_ticker_on_top_its_timeline_newest_first_and_replies_with_each_new_status
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    opened = { "kind" => "opened", "at" => "2026-12-03T12:30:00.000Z", "observed_at" => "2026-12-03T12:30:20.000Z", "signal_price" => "100.5" }
+    quote = { "source" => "okx.market.tickers", "status" => "fresh", "last" => "102.0", "exchange_updated_at" => "2026-12-03T12:31:07.250Z" }
+    status = card_status(plan: nil, mark_price: "999.0", quote: quote, timeline: [opened])
+    lab = card_lab(-> { status })
+    service, telegram = card_service(lab, cards)
+
+    service.take_offer(callback("o:watch:42"), "watch", "42")
+    card = telegram.edits.last.fetch(:text)
+    assert_equal <<~TEXT.chomp, card
+      📌 Стежу · LONG ETH
+      Ціна 102 · +2% від входу 100 · +1.49% від сигналу 100.5
+      оновлено 12:31:07 UTC
+
+      Хронологія (UTC):
+      12:30 · ставка відкрита · вхід 100 · на сигналі 100.5
+    TEXT
+    refute_includes card, "999", "the price is the public ticker, not the trader's mark"
+    assert_empty telegram.sent, "what the card already shows is not repeated as a reply"
+
+    resized = { "kind" => "updated", "at" => "2026-12-03T12:40:00.000Z", "observed_at" => "2026-12-03T12:40:00.000Z", "size" => "2.5", "previous_size" => "1" }
+    status = status.merge("quote" => quote.merge("last" => "103.0"), "timeline" => [opened, resized])
+    service.refresh_cards
+    service.refresh_cards
+    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · ставка відкрита · вхід 100 · на сигналі 100.5"],
+                 telegram.edits.last.fetch(:text).split("\n\n").last.lines(chomp: true)
+    assert_equal [{ chat_id: 1, text: "LONG ETH · 12:40 · розмір 1 → 2.5", reply_to: 55, reply_markup: nil }], telegram.sent,
+                 "a new status is told once, as a reply to the card"
+
+    closed = { "kind" => "closed", "at" => "2026-12-03T13:42:00.000Z", "observed_at" => "2026-12-03T13:42:30.000Z", "close_price" => "103" }
+    status = status.merge("status" => "closed", "close_price" => "103", "quote" => nil, "timeline" => [opened, resized, closed])
+    assert service.close_living_card(1, "42")
+    assert_equal <<~TEXT.chomp, telegram.edits.last.fetch(:text)
+      ⏹ Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%)
+      Тривала 1 год 12 хв
+
+      Хронологія (UTC):
+      13:42 · ставка закрита · вихід 103
+      12:40 · розмір 1 → 2.5
+      12:30 · ставка відкрита · вхід 100 · на сигналі 100.5
+    TEXT
+    assert_equal "LONG ETH · 13:42 · ставка закрита · вихід 103", telegram.sent.last[:text]
+    assert_equal 2, telegram.sent.size
+    assert_equal [:unpin, 1, 55], telegram.pins.last
+  end
+
   def test_watching_reports_the_position_error_from_trading_lab
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
