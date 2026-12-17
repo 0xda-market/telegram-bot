@@ -17,6 +17,7 @@ require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
 require_relative "position_cards"
+require_relative "position_close_notice"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "bot_identity"
@@ -97,6 +98,7 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Стежу · %<side>s %<asset>s",
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
+        card_close_notice: "⏹ %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)",
         card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
@@ -243,6 +245,7 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Watching · %<side>s %<asset>s",
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
+        card_close_notice: "⏹ %<side>s %<asset>s · trader closed (%<move>s unleveraged)",
         card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
@@ -2155,7 +2158,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Edit the existing message before advancing. If the edit fails, the next attempt
-    # retries that same message and never sends a separate close notification.
+    # retries that same message. Only a successful edit can trigger the short reply.
     def show_close(chat_id, ref, card, status, locale)
       words = card_words(status)
       message_id = card.fetch(:message_id)
@@ -2165,16 +2168,28 @@ module ZeroXDA::Market::TelegramBot
         body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
+        notify_card_close(chat_id, ref, card, status, locale, words)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
         unpin_observation(chat_id, message_id) if card[:observing]
         body = [[format(text(locale, :card_observed), **words), lasted].compact.join("\n"), history].compact.join("\n\n")
         edit_message(chat_id, message_id, body, nil)
+        notify_card_close(chat_id, ref, card, status, locale, words)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
-      announce_timeline(chat_id, ref, card, status)
       true
+    end
+
+    def notify_card_close(chat_id, ref, card, status, locale, words)
+      announce_timeline(chat_id, ref, card, status)
+      closed = Array(status["timeline"]).reverse.find { |entry| entry["kind"] == "closed" }
+      notice = if closed
+                 "#{words[:side]} #{words[:asset]} · #{timeline_line(locale, status, closed)}"
+               else
+                 format(text(locale, :card_close_notice), **words)
+               end
+      PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref, text: notice)
     end
 
     def actionable_plan?(plan)
@@ -2261,6 +2276,10 @@ module ZeroXDA::Market::TelegramBot
       locale = card.fetch(:locale, "uk")
       head = "#{status.fetch('side').upcase} #{status.fetch('instrument').delete_suffix('-USDT-SWAP')}"
       timeline.drop(seen).each.with_index(seen + 1) do |entry, count|
+        # The mandatory close reply has its own durable receipt, even if
+        # the timeline was absent or was first seen on the closing snapshot.
+        next if entry["kind"] == "closed"
+
         @telegram.send_reply(chat_id: chat_id, text: "#{head} · #{timeline_line(locale, status, entry)}", reply_to_message_id: card.fetch(:message_id))
         @cards.annotate(chat_id, ref, timeline_seen: count)
       end

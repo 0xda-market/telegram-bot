@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require "tmpdir"
 require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require "zero_x_da/market/telegram_bot/position_cards"
 
@@ -11,7 +12,7 @@ class PrismDeliveryEndpointTest < Minitest::Test
 
   class FakeTelegram
     attr_reader :sent
-    attr_accessor :failure
+    attr_accessor :failure, :edit_failure
 
     def initialize
       @sent = []
@@ -24,6 +25,8 @@ class PrismDeliveryEndpointTest < Minitest::Test
     attr_reader :previews
 
     def edit_message_text(chat_id:, message_id:, text:, reply_markup: nil, link_preview_options: nil)
+      raise @edit_failure if @edit_failure
+
       (@previews ||= []) << link_preview_options
       (@edits ||= []) << [chat_id, message_id, text, reply_markup]
       true
@@ -31,7 +34,11 @@ class PrismDeliveryEndpointTest < Minitest::Test
 
     attr_reader :reply_to
 
+    attr_accessor :reply_failure
+
     def send_reply(chat_id:, text:, reply_to_message_id:, reply_markup: nil)
+      raise @reply_failure if @reply_failure
+
       @reply_to = reply_to_message_id
       send_message(chat_id: chat_id, text: text, reply_markup: reply_markup)
     end
@@ -191,6 +198,66 @@ class PrismDeliveryEndpointTest < Minitest::Test
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
     assert_equal %w[Follow Hide], @telegram.markups.first.fetch(:inline_keyboard).first.map { |button| button.fetch(:text) }
+  end
+
+  def test_claimed_close_edits_then_sends_one_reply_even_after_restart
+    Dir.mktmpdir do |dir|
+      cards = Bot::PositionCards.new(state_dir: dir)
+      cards.remember(chat_id: 42, ref: "77", message_id: 701)
+      cards.advance(42, "77", from: "offered", to: "closing", replacing: true)
+      assert_equal 200, post(card_client(cards), "edit_message_id" => 701).status
+      assert_equal 701, @telegram.reply_to
+      assert_equal [[42, "⏹ LONG BTC · трейдер закрив"]], @telegram.sent
+      assert_equal :sent, cards.find(chat_id: 42, ref: "77")[:close_notice]
+
+      restarted = Bot::PositionCards.new(state_dir: dir)
+      assert_equal 200, post(card_client(restarted), "edit_message_id" => 701).status
+      restarted.advance(42, "77", from: "closing", to: "done")
+      assert_equal 200, post(card_client(restarted), "edit_message_id" => 701).status
+      assert_equal 1, @telegram.edits.size
+      assert_equal 1, @telegram.sent.size
+    end
+  end
+
+  def test_missing_claimed_card_is_marked_for_standalone_close_without_a_short_reply
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    cards.advance(42, "77", from: "offered", to: "closing", replacing: true)
+    @telegram.edit_failure = Bot::TelegramAPI::Error.new("message to edit not found", status: 400)
+
+    assert_equal 502, post(card_client(cards), "edit_message_id" => 701).status
+    card = cards.find(chat_id: 42, ref: "77")
+    assert_equal "unavailable", card[:state]
+    assert_equal :missing, card[:delivery]
+    assert_empty @telegram.sent
+  end
+
+  def test_rate_limited_close_reply_retries_without_reediting
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    cards.advance(42, "77", from: "offered", to: "closing", replacing: true)
+    @telegram.reply_failure = Bot::TelegramAPI::Error.new("retry after 1", status: 429)
+    assert_equal 429, post(card_client(cards), "edit_message_id" => 701).status
+    assert_empty @telegram.sent
+
+    @telegram.reply_failure = nil
+    assert_equal 200, post(card_client(cards), "edit_message_id" => 701).status
+    assert_equal 1, @telegram.edits.size
+    assert_equal 1, @telegram.sent.size
+  end
+
+  def test_ambiguous_close_reply_is_not_sent_again
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    cards.advance(42, "77", from: "offered", to: "closing", replacing: true)
+    @telegram.reply_failure = Bot::TelegramAPI::Error.new("timeout")
+    assert_equal 200, post(card_client(cards), "edit_message_id" => 701).status
+    assert_equal :unconfirmed, cards.find(chat_id: 42, ref: "77")[:close_notice]
+
+    @telegram.reply_failure = nil
+    assert_equal 200, post(card_client(cards), "edit_message_id" => 701).status
+    assert_empty @telegram.sent
+    assert_equal 1, @telegram.edits.size
   end
 
   def test_an_edit_of_a_message_that_is_not_a_card_of_this_chat_is_refused
