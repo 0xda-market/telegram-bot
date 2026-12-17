@@ -7,6 +7,7 @@ require "json"
 require "rack"
 require_relative "telegram_api"
 require_relative "position_card_labels"
+require_relative "position_close_notice"
 require_relative "close_digest"
 
 module ZeroXDA::Market::TelegramBot
@@ -146,6 +147,12 @@ module ZeroXDA::Market::TelegramBot
         end
       end
 
+      # For a claimed close of an unaccepted opening, keep the edit and short
+      # notice on the card's durable record rather than the in-memory delivery cache.
+      if edit && (ref = @cards&.replacement_ref(chat_id: chat_id, message_id: edit))
+        return deliver_replacement(chat_id, ref, edit, text, offers, preview)
+      end
+
       @lock.synchronize do
         known = @sent[key]
         return known if known
@@ -163,6 +170,37 @@ module ZeroXDA::Market::TelegramBot
         offers.each { |offer| @cards&.remember(chat_id: chat_id, ref: offer.fetch("ref"), message_id: message_id) } unless edit
         @sent.shift while @sent.size >= MAX_REMEMBERED
         @sent[key] = message_id
+      end
+    end
+
+    def deliver_replacement(chat_id, ref, message_id, text, offers, preview)
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        return message_id if card[:state] == "done"
+        raise Rejected unless card[:state] == "closing" && card[:replacing]
+
+        unless card[:close_rendered]
+          begin
+            @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: text,
+                                        reply_markup: keyboard(offers) || { inline_keyboard: [] }, **preview_option(preview))
+          rescue TelegramAPI::Error => error
+            # Only a definitive missing card allows the relay to fall back to a
+            # full standalone close. An uncertain edit must retry the same card.
+            delivery = if error.chat_unavailable?
+                         :undeliverable
+                       elsif error.message.include?("message to edit not found")
+                         :missing
+                       end
+            @cards.advance(chat_id, ref, from: "closing", to: "unavailable", delivery: delivery) if delivery
+            raise
+          end
+          @cards.annotate(chat_id, ref, close_rendered: true)
+        end
+
+        # Porter already supplies a compact instrument/side/status headline.
+        PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref,
+                                   text: text.strip.lines.first.strip[0, 250])
+        message_id
       end
     end
 
