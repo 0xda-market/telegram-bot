@@ -892,7 +892,7 @@ module ZeroXDA::Market::TelegramBot
             locale = panel[:locale] || locale_of(attributes["language_code"])
             body, markup = list_view(locale, subscriptions(owner))
             edit_message(chat_id, panel.fetch(:message_id), body, markup)
-            panel.merge(locale: locale, digest_day: day)
+            panel.merge(locale: locale, digest_day: day, mode: "list", page: nil, after: nil)
           end
         rescue TradingLabAPI::Error, TelegramAPI::Error => error
           warn "Daily watch list refresh failed (#{error.class})"
@@ -1007,8 +1007,39 @@ module ZeroXDA::Market::TelegramBot
         @lab.restore_recommendation(owner: owner, unique_code: code)
       end
       notice = text(locale, hide ? :candidate_hidden : :candidate_restored)
-      answer(callback, notice)
+      # The preference changed already: a lost toast must not leave the card or the panel showing the old state.
+      answer_subscription(callback, notice)
       render_trader_card(chat_id, id, locale, owner, code, notice: notice, known_hidden: hide)
+      refresh_candidate_panel(owner, chat_id, locale, except: id)
+    end
+
+    # The watch panel open on discovery or on the hidden traders reads the account preference again, on the
+    # same screen and page, so it stops offering a trader just hidden (or keeps listing one just restored).
+    def refresh_candidate_panel(owner, chat_id, locale, except:)
+      with_watch_panel(owner, chat_id) do |panel|
+        next panel unless panel && panel[:list] && panel[:message_id] != except && %w[discover hidden].include?(panel[:mode])
+
+        view_locale = panel[:locale] || locale
+        view = if panel[:mode] == "discover"
+                 discovery_view(view_locale, subscriptions(owner), nil, owner)
+               else
+                 hidden_candidates_view(view_locale, owner, page: panel[:page] || 0, after: panel[:after])
+               end
+        panel.merge(message_id: show_list_message(chat_id, panel.fetch(:message_id), *view))
+      rescue TradingLabAPI::Error, TelegramAPI::Error => error
+        warn "Watch panel refresh after a card hide failed (#{error.class})"
+        panel
+      end
+    end
+
+    # Which screen of the panel a list action leaves open, so another flow can redraw that same screen.
+    def panel_screen(action, unique_code)
+      case action
+      when "f", "r", "m" then { mode: "discover", page: nil, after: nil }
+      when "g" then { mode: "hidden", page: unique_code.to_i, after: nil }
+      when "j" then { mode: "hidden", page: nil, after: unique_code }
+      else { mode: "list", page: nil, after: nil }
+      end
     end
 
     def show_watch_list(message)
@@ -1084,6 +1115,7 @@ module ZeroXDA::Market::TelegramBot
           else
             handle_list_action(callback, action, unique_code, locale, owner)
             { message_id: message_id, list: true, hidden_view: %w[g j].include?(action), locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
+              .merge(panel_screen(action, unique_code))
           end
         end
       end

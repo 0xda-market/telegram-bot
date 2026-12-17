@@ -1195,6 +1195,50 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_empty lab.followed
   end
 
+  def test_a_card_hide_survives_a_lost_acknowledgement
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    code = code_of(1)
+    service.handle_action(callback("wv:#{code}"), "v", code)
+    telegram.define_singleton_method(:answer_callback_query) do |callback_query_id:, text: nil|
+      raise Bot::TelegramAPI::Error, "Bad Request: query is too old and response timeout expired"
+    end
+
+    service.handle_action(callback("wx:#{code}"), "x", code)
+
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.edits.last[:reply_markup]), "the card shows the hide that was stored"
+    assert_includes telegram.edits.last[:text], "Сховано на 7 днів."
+  end
+
+  def test_hiding_from_a_candidate_card_redraws_the_open_discovery_and_hidden_screens
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    panel = telegram.sent.size + 54
+    on = ->(data, message_id) { callback(data).tap { |value| value["message"]["message_id"] = message_id } }
+    service.handle_action(on.call("wf", panel), "f", nil)
+    code = discovery_codes(telegram.screens[panel - 55]).first
+    refute_nil code
+
+    service.handle_action(on.call("wv:#{code}", panel), "v", code)
+    card = telegram.sent.size + 54
+    refute_equal panel, card, "the candidate card is its own message"
+    service.handle_action(on.call("wx:#{code}", card), "x", code)
+
+    shown = telegram.screens[panel - 55]
+    refute_includes discovery_codes(shown), code, "the open discovery stops offering the hidden trader"
+    assert_equal 3, discovery_codes(shown).size, "the next candidate takes its place"
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens[card - 55][:reply_markup])
+    assert_empty lab.followed
+
+    service.handle_action(on.call("wg", panel), "g", "0")
+    assert_equal ["wj:#{code}", "wb"], data_of(telegram.screens[panel - 55][:reply_markup])
+    service.handle_action(on.call("wo:#{code}", card), "o", code)
+    assert_equal ["wb"], data_of(telegram.screens[panel - 55][:reply_markup]), "the open hidden list drops the restored trader"
+    assert_empty lab.followed
+  end
+
   def test_a_card_still_offers_hide_when_hides_cannot_be_read
     lab = tracking_lab
     lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
