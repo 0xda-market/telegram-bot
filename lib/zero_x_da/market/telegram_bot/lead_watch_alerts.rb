@@ -17,6 +17,7 @@ require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
 require_relative "position_cards"
+require_relative "position_close_notice"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "bot_identity"
@@ -97,6 +98,7 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Стежу · %<side>s %<asset>s",
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
+        card_close_notice: "⏹ %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)",
         card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
@@ -243,6 +245,7 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Watching · %<side>s %<asset>s",
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
+        card_close_notice: "⏹ %<side>s %<asset>s · trader closed (%<move>s unleveraged)",
         card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
@@ -965,13 +968,14 @@ module ZeroXDA::Market::TelegramBot
 
     def render_trader_card(chat_id, id, locale, owner, code, notice: nil, known_subscription: nil, known_label: nil, known_hidden: nil)
       subscribed = known_subscription
+      hidden = known_hidden
       label = known_label || remembered_label(code)
       if subscribed.nil?
         followed = subscriptions(owner)
         subscribed = followed.any? { |entry| entry.first == code }
         label = followed.to_h[code] || label
       end
-      hidden = known_hidden.nil? && !subscribed ? hidden_recommendation?(owner, code) : known_hidden
+      hidden = hidden_recommendation?(owner, code) if hidden.nil? && !subscribed
       data = @lab.trader_activity(code)
       lines = [label, subscribed ? text(locale, :card_subscribed) : text(locale, :card_not_subscribed),
                notice, record_text(locale, code), bet_line(locale, data), win_rate_line(locale, data)]
@@ -1001,35 +1005,41 @@ module ZeroXDA::Market::TelegramBot
     # The card stays a card and shows the result; no subscription is written.
     def hide_from_card(callback, owner, chat_id, locale, code, hide:)
       id = callback.fetch("message").fetch("message_id")
-      if hide
-        @lab.hide_recommendation(owner: owner, unique_code: code, label: remembered_label(code))
-      else
-        @lab.restore_recommendation(owner: owner, unique_code: code)
+      # Serialize the preference write, card edit and panel reconciliation with
+      # the other watch actions; a slower Hide must not redraw after Restore.
+      with_watch_panel(owner, chat_id) do |panel|
+        if hide
+          @lab.hide_recommendation(owner: owner, unique_code: code, label: remembered_label(code))
+        else
+          @lab.restore_recommendation(owner: owner, unique_code: code)
+        end
+        notice = text(locale, hide ? :candidate_hidden : :candidate_restored)
+        answer_subscription(callback, notice)
+        begin
+          render_trader_card(chat_id, id, locale, owner, code, notice: notice, known_hidden: hide)
+        rescue TelegramAPI::Error => error
+          # This mutation already succeeded. A missing card must not prevent
+          # refreshing a different, still-editable panel.
+          warn "Trader hide or restore result edit failed (#{error.class})"
+        end
+        refresh_candidate_panel(panel, owner, chat_id, locale, except: id)
       end
-      notice = text(locale, hide ? :candidate_hidden : :candidate_restored)
-      # The preference changed already: a lost toast must not leave the card or the panel showing the old state.
-      answer_subscription(callback, notice)
-      render_trader_card(chat_id, id, locale, owner, code, notice: notice, known_hidden: hide)
-      refresh_candidate_panel(owner, chat_id, locale, except: id)
     end
 
-    # The watch panel open on discovery or on the hidden traders reads the account preference again, on the
-    # same screen and page, so it stops offering a trader just hidden (or keeps listing one just restored).
-    def refresh_candidate_panel(owner, chat_id, locale, except:)
-      with_watch_panel(owner, chat_id) do |panel|
-        next panel unless panel && panel[:list] && panel[:message_id] != except && %w[discover hidden].include?(panel[:mode])
+    # Called under the watch panel lock. Keep the active screen and page.
+    def refresh_candidate_panel(panel, owner, chat_id, locale, except:)
+      return panel unless panel && panel[:list] && panel[:message_id] != except && %w[discover hidden].include?(panel[:mode])
 
-        view_locale = panel[:locale] || locale
-        view = if panel[:mode] == "discover"
-                 discovery_view(view_locale, subscriptions(owner), nil, owner)
-               else
-                 hidden_candidates_view(view_locale, owner, page: panel[:page] || 0, after: panel[:after])
-               end
-        panel.merge(message_id: show_list_message(chat_id, panel.fetch(:message_id), *view))
-      rescue TradingLabAPI::Error, TelegramAPI::Error => error
-        warn "Watch panel refresh after a card hide failed (#{error.class})"
-        panel
-      end
+      view_locale = panel[:locale] || locale
+      view = if panel[:mode] == "discover"
+               discovery_view(view_locale, subscriptions(owner), nil, owner)
+             else
+               hidden_candidates_view(view_locale, owner, page: panel[:page] || 0, after: panel[:after])
+             end
+      panel.merge(message_id: show_list_message(chat_id, panel.fetch(:message_id), *view))
+    rescue TradingLabAPI::Error, TelegramAPI::Error => error
+      warn "Watch panel refresh after a card hide failed (#{error.class})"
+      panel
     end
 
     # Which screen of the panel a list action leaves open, so another flow can redraw that same screen.
@@ -1135,8 +1145,7 @@ module ZeroXDA::Market::TelegramBot
         end
         next panel unless panel && panel[:list] && !panel[:hidden_view]
 
-        message_id = refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale)
-        panel.merge(message_id: message_id)
+        refresh_list_panel(owner, chat_id, panel, locale)
       end
 
       if action == "s"
@@ -1186,7 +1195,7 @@ module ZeroXDA::Market::TelegramBot
         render_subscription_result(chat_id, id, locale, owner, code, subscribed, label, notice)
         next panel unless panel && panel[:list] && !panel[:hidden_view] && (subscribed || notice)
 
-        panel.merge(message_id: refresh_list_message(owner, chat_id, panel.fetch(:message_id), locale))
+        refresh_list_panel(owner, chat_id, panel, locale)
       end
     end
 
@@ -1267,7 +1276,10 @@ module ZeroXDA::Market::TelegramBot
         answer(callback, nil)
         render_trader_card(chat_id, id, locale, owner, code)
         previous = panel[:previous_list_id]
-        previous ? { message_id: refresh_list_message(owner, chat_id, previous, locale), list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") } : nil
+        next nil unless previous
+
+        previous_panel = { message_id: previous, list: true, locale: locale, digest_day: @clock.call.utc.strftime("%Y-%m-%d") }
+        refresh_list_panel(owner, chat_id, previous_panel, locale)
       end
     end
 
@@ -1559,13 +1571,14 @@ module ZeroXDA::Market::TelegramBot
       lines
     end
 
-    def refresh_list_message(owner, chat_id, message_id, locale)
+    def refresh_list_panel(owner, chat_id, panel, locale)
       body, markup = list_view(locale, subscriptions(owner))
-      show_list_message(chat_id, message_id, body, markup)
+      message_id = show_list_message(chat_id, panel.fetch(:message_id), body, markup)
+      panel.merge(message_id: message_id, mode: "list", page: nil, after: nil, hidden_view: false, locale: locale)
     rescue TradingLabAPI::Error, TelegramAPI::Error => error
-      # The subscription already changed. Keep the binding so /watch_list can retry the refresh.
+      # Preserve the last visible screen and binding if the redraw fails.
       warn "Watch list message refresh failed (#{error.class})"
-      message_id
+      panel
     end
 
     def show_list_message(chat_id, message_id, body, markup)
@@ -1595,7 +1608,7 @@ module ZeroXDA::Market::TelegramBot
         label = label_for(owner, unique_code)
         @lab.watch_unsubscribe(owner: owner, unique_code: unique_code)
         edit(callback, *list_view(locale, subscriptions(owner), removed: [unique_code, label]))
-        answer(callback, text(locale, :done_unsubscribed))
+        answer_subscription(callback, text(locale, :done_unsubscribed))
       when "f", "r", "m"
         current = subscriptions(owner)
         notice = nil
@@ -1626,10 +1639,10 @@ module ZeroXDA::Market::TelegramBot
           end
         end
         edit(callback, *discovery_view(locale, current, notice, owner))
-        answer(callback, notice && text(locale, notice))
+        answer_subscription(callback, notice && text(locale, notice))
       when "g"
         edit(callback, *hidden_candidates_view(locale, owner, page: unique_code.to_i))
-        answer(callback, nil)
+        answer_subscription(callback, nil)
       when "j"
         @lab.restore_recommendation(owner: owner, unique_code: unique_code)
         begin
@@ -1640,10 +1653,10 @@ module ZeroXDA::Market::TelegramBot
           edit(callback, watch_list_body(locale, body),
                keyboard([[{ text: text(locale, :hidden_candidates), callback_data: "wg" }], [{ text: text(locale, :list_back), callback_data: "wb" }]]))
         end
-        answer(callback, text(locale, :candidate_restored))
+        answer_subscription(callback, text(locale, :candidate_restored))
       when "b"
         edit(callback, *list_view(locale, subscriptions(owner)))
-        answer(callback, nil)
+        answer_subscription(callback, nil)
       when "c"
         current = subscriptions(owner)
         if current.empty? || revision(current) != unique_code
@@ -1651,7 +1664,7 @@ module ZeroXDA::Market::TelegramBot
         else
           edit(callback, *confirm_view(locale, current))
         end
-        answer(callback, nil)
+        answer_subscription(callback, nil)
       when "y"
         clear_all(callback, locale, owner, unique_code)
       end
@@ -2219,7 +2232,7 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # Edit the existing message before advancing. If the edit fails, the next attempt
-    # retries that same message and never sends a separate close notification.
+    # retries that same message. Only a successful edit can trigger the short reply.
     def show_close(chat_id, ref, card, status, locale)
       words = card_words(status)
       message_id = card.fetch(:message_id)
@@ -2229,16 +2242,28 @@ module ZeroXDA::Market::TelegramBot
         body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
+        notify_card_close(chat_id, ref, card, status, locale, words)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
         unpin_observation(chat_id, message_id) if card[:observing]
         body = [[format(text(locale, :card_observed), **words), lasted].compact.join("\n"), history].compact.join("\n\n")
         edit_message(chat_id, message_id, body, nil)
+        notify_card_close(chat_id, ref, card, status, locale, words)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
-      announce_timeline(chat_id, ref, card, status)
       true
+    end
+
+    def notify_card_close(chat_id, ref, card, status, locale, words)
+      announce_timeline(chat_id, ref, card, status)
+      closed = Array(status["timeline"]).reverse.find { |entry| entry["kind"] == "closed" }
+      notice = if closed
+                 "#{words[:side]} #{words[:asset]} · #{timeline_line(locale, status, closed)}"
+               else
+                 format(text(locale, :card_close_notice), **words)
+               end
+      PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref, text: notice)
     end
 
     def actionable_plan?(plan)
@@ -2325,6 +2350,10 @@ module ZeroXDA::Market::TelegramBot
       locale = card.fetch(:locale, "uk")
       head = "#{status.fetch('side').upcase} #{status.fetch('instrument').delete_suffix('-USDT-SWAP')}"
       timeline.drop(seen).each.with_index(seen + 1) do |entry, count|
+        # The mandatory close reply has its own durable receipt, even if
+        # the timeline was absent or was first seen on the closing snapshot.
+        next if entry["kind"] == "closed"
+
         @telegram.send_reply(chat_id: chat_id, text: "#{head} · #{timeline_line(locale, status, entry)}", reply_to_message_id: card.fetch(:message_id))
         @cards.annotate(chat_id, ref, timeline_seen: count)
       end

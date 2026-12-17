@@ -59,6 +59,13 @@ module ZeroXDA::Market::TelegramBot
       transaction(chat_id) { |cards| cards.each_value.any? { |card| card[:message_id] == message_id } }
     end
 
+    # Find the stable opening reference for a Hub edit of a claimed close.
+    def replacement_ref(chat_id:, message_id:)
+      transaction(chat_id) do |cards|
+        cards.find { |_, card| card[:message_id] == message_id && card[:replacing] && (card[:state] == "closing" || (card[:state] == "done" && card[:close_rendered])) }&.first
+      end
+    end
+
     # The language of the newest card in the chat that has one, or nil.
     def locale_of(chat_id)
       transaction(chat_id) { |cards| cards.each_value.filter_map { |card| card[:locale] }.last }
