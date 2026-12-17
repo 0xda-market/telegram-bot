@@ -1167,6 +1167,248 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.screens.last[:text], "Спробуйте ще раз"
   end
 
+  def test_a_trader_card_offers_follow_and_hide_and_restores_in_place
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service)
+    code = code_of(1)
+    bot.handle("callback_query" => callback("wv:#{code}"))
+    card = telegram.screens.last
+    assert_equal [["ws:#{code}", "wx:#{code}"]], card.fetch(:reply_markup)[:inline_keyboard].map { |row| row.map { |item| item[:callback_data] } },
+                 "Follow and Hide share one row"
+    assert_equal %w[Підписатися Сховати], texts_of(card[:reply_markup])
+
+    bot.handle("callback_query" => callback("wx:#{code}"))
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    assert_includes telegram.screens.last[:text], "Сховано на 7 днів."
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens.last[:reply_markup])
+    assert_equal "Сховано на 7 днів.", telegram.answers.last
+    assert_empty lab.followed, "hiding never subscribes"
+
+    bot.handle("callback_query" => callback("wv:#{code}"))
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens.last[:reply_markup]), "a reopened card knows it is hidden"
+
+    bot.handle("callback_query" => callback("wo:#{code}"))
+    assert_empty lab.recommendation_hides(owner: owner(1))
+    assert_includes telegram.edits.last[:text], "Знову може з’явитися в рекомендаціях."
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup])
+    assert_empty lab.followed
+  end
+
+  def test_a_card_hide_survives_a_lost_acknowledgement
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    code = code_of(1)
+    service.handle_action(callback("wv:#{code}"), "v", code)
+    telegram.define_singleton_method(:answer_callback_query) do |callback_query_id:, text: nil|
+      raise Bot::TelegramAPI::Error, "Bad Request: query is too old and response timeout expired"
+    end
+
+    service.handle_action(callback("wx:#{code}"), "x", code)
+
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.edits.last[:reply_markup]), "the card shows the hide that was stored"
+    assert_includes telegram.edits.last[:text], "Сховано на 7 днів."
+  end
+
+  def test_hiding_from_a_candidate_card_redraws_the_open_discovery_and_hidden_screens
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    panel = telegram.sent.size + 54
+    on = ->(data, message_id) { callback(data).tap { |value| value["message"]["message_id"] = message_id } }
+    service.handle_action(on.call("wf", panel), "f", nil)
+    code = discovery_codes(telegram.screens[panel - 55]).first
+    refute_nil code
+
+    service.handle_action(on.call("wv:#{code}", panel), "v", code)
+    card = telegram.sent.size + 54
+    refute_equal panel, card, "the candidate card is its own message"
+    service.handle_action(on.call("wx:#{code}", card), "x", code)
+
+    shown = telegram.screens[panel - 55]
+    refute_includes discovery_codes(shown), code, "the open discovery stops offering the hidden trader"
+    assert_equal 3, discovery_codes(shown).size, "the next candidate takes its place"
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.screens[card - 55][:reply_markup])
+    assert_empty lab.followed
+
+    service.handle_action(on.call("wg", panel), "g", "0")
+    assert_equal ["wj:#{code}", "wb"], data_of(telegram.screens[panel - 55][:reply_markup])
+    service.handle_action(on.call("wo:#{code}", card), "o", code)
+    assert_equal ["wb"], data_of(telegram.screens[panel - 55][:reply_markup]), "the open hidden list drops the restored trader"
+    assert_empty lab.followed
+  end
+
+  def test_card_hide_and_restore_refresh_the_panel_even_if_the_card_cannot_be_edited
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    panel = telegram.sent.size + 54
+    on = ->(data, id) { callback(data).tap { |value| value["message"]["message_id"] = id } }
+    service.handle_action(on.call("wf", panel), "f", nil)
+    code = discovery_codes(telegram.screens[panel - 55]).first
+    service.handle_action(on.call("wv:#{code}", panel), "v", code)
+    card = telegram.sent.size + 54
+    telegram.define_singleton_method(:edit_message_text) do |**options|
+      raise Bot::TelegramAPI::Error, "message to edit not found" if options[:message_id] == card
+
+      super(**options)
+    end
+
+    service.handle_action(on.call("wx:#{code}", card), "x", code)
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    refute_includes discovery_codes(telegram.screens[panel - 55]), code
+    assert_equal 3, discovery_codes(telegram.screens[panel - 55]).size
+
+    service.handle_action(on.call("wg", panel), "g", "0")
+    service.handle_action(on.call("wo:#{code}", card), "o", code)
+    assert_empty lab.recommendation_hides(owner: owner(1))
+    assert_equal ["wb"], data_of(telegram.screens[panel - 55][:reply_markup])
+    assert_empty lab.followed
+  end
+
+  def test_confirmed_card_hide_and_restore_survive_a_failed_subscription_read
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    code = code_of(1)
+    service.handle_action(callback("wv:#{code}"), "v", code)
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      raise Bot::TradingLabAPI::Error, "subscriptions unavailable"
+    end
+
+    service.handle_action(callback("wx:#{code}"), "x", code)
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    assert_includes telegram.edits.last[:text], "Сховано на 7 днів."
+    assert_equal ["ws:#{code}", "wo:#{code}"], data_of(telegram.edits.last[:reply_markup])
+
+    service.handle_action(callback("wo:#{code}"), "o", code)
+    assert_empty lab.recommendation_hides(owner: owner(1))
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup])
+  end
+
+  def test_card_hide_does_not_reopen_discovery_after_subscription_refresh
+    [true, false].each do |from_card|
+      lab = tracking_lab
+      service, telegram = alerts(lab, [user(1)])
+      service.show_watch_list(list_message)
+      panel = telegram.sent.size + 54
+      on = ->(data, id) { callback(data).tap { |value| value["message"]["message_id"] = id } }
+      service.handle_action(on.call("wf", panel), "f", nil)
+      first, second = discovery_codes(telegram.screens[panel - 55])
+      service.handle_action(on.call("wv:#{first}", panel), "v", first)
+      first_card = telegram.sent.size + 54
+      service.handle_action(on.call("wv:#{second}", panel), "v", second)
+      second_card = telegram.sent.size + 54
+
+      follow = on.call("ws:#{first}", first_card)
+      follow["message"]["text"] = telegram.screens[first_card - 55][:text] if from_card
+      service.handle_action(follow, "s", first)
+      before = telegram.screens[panel - 55]
+      assert_includes data_of(before[:reply_markup]), "wg"
+      assert_empty discovery_codes(before)
+      service.handle_action(on.call("wx:#{second}", second_card), "x", second)
+
+      assert_equal before, telegram.screens[panel - 55], "the visible subscription screen stays open"
+      assert_equal [first], lab.followed
+      assert_equal [second], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    end
+  end
+
+  def test_a_failed_subscription_panel_redraw_keeps_discovery_metadata
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    panel = telegram.sent.size + 54
+    on = ->(data, id) { callback(data).tap { |value| value["message"]["message_id"] = id } }
+    service.handle_action(on.call("wf", panel), "f", nil)
+    first, second = discovery_codes(telegram.screens[panel - 55])
+    service.handle_action(on.call("wv:#{first}", panel), "v", first)
+    first_card = telegram.sent.size + 54
+    service.handle_action(on.call("wv:#{second}", panel), "v", second)
+    second_card = telegram.sent.size + 54
+    fail_panel = true
+    telegram.define_singleton_method(:edit_message_text) do |**options|
+      raise Bot::TelegramAPI::Error, "timeout" if fail_panel && options[:message_id] == panel
+
+      super(**options)
+    end
+    follow = on.call("ws:#{first}", first_card)
+    follow["message"]["text"] = telegram.screens[first_card - 55][:text]
+    service.handle_action(follow, "s", first)
+    assert_includes discovery_codes(telegram.screens[panel - 55]), first
+
+    fail_panel = false
+    service.handle_action(on.call("wx:#{second}", second_card), "x", second)
+    shown = discovery_codes(telegram.screens[panel - 55])
+    assert_equal 3, shown.size
+    refute_includes shown, first
+    refute_includes shown, second
+  end
+
+  def test_card_hide_write_and_render_are_serialized_with_restore
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    code = code_of(1)
+    service.handle_action(callback("wv:#{code}"), "v", code)
+    rendering = Queue.new
+    release = Queue.new
+    telegram.define_singleton_method(:edit_message_text) do |**options|
+      if options[:text].include?("Сховано на 7 днів.")
+        rendering << true
+        raise "hide render was not released" unless release.pop(timeout: 5)
+      end
+      super(**options)
+    end
+    hide = Thread.new { service.handle_action(callback("wx:#{code}"), "x", code) }
+    assert rendering.pop(timeout: 5), "hide has written the preference and reached its edit"
+    restore = Thread.new { service.handle_action(callback("wo:#{code}"), "o", code) }
+    # Restore must be blocked on the same lock until the first card edit completes.
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    until restore.status == "sleep" || !restore.alive? || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      Thread.pass
+    end
+    assert_equal "sleep", restore.status
+    assert_equal [code], lab.recommendation_hides(owner: owner(1)).map { |row| row["unique_code"] }
+    release << true
+    hide.value
+    restore.value
+    assert_empty lab.recommendation_hides(owner: owner(1))
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup])
+  ensure
+    release << true if release && hide&.alive?
+    hide&.join
+    restore&.join
+  end
+
+  def test_a_lost_discovery_acknowledgement_does_not_lose_the_screen_binding
+    lab = tracking_lab
+    service, telegram = alerts(lab, [user(1)])
+    service.show_watch_list(list_message)
+    panel = telegram.sent.size + 54
+    on = ->(data, id) { callback(data).tap { |value| value["message"]["message_id"] = id } }
+    telegram.define_singleton_method(:answer_callback_query) do |callback_query_id:, text: nil|
+      raise Bot::TelegramAPI::Error, "expired" if callback_query_id == "cb-wf"
+
+      super(callback_query_id: callback_query_id, text: text)
+    end
+    service.handle_action(on.call("wf", panel), "f", nil)
+    code = discovery_codes(telegram.screens[panel - 55]).first
+    service.handle_action(on.call("wv:#{code}", panel), "v", code)
+    card = telegram.sent.size + 54
+    service.handle_action(on.call("wx:#{code}", card), "x", code)
+
+    refute_includes discovery_codes(telegram.screens[panel - 55]), code
+    assert_equal 3, discovery_codes(telegram.screens[panel - 55]).size
+  end
+
+  def test_a_card_still_offers_hide_when_hides_cannot_be_read
+    lab = tracking_lab
+    lab.recommendation_hides_failure = Bot::TradingLabAPI::Error.new("down")
+    service, telegram = alerts(lab, [user(1)])
+    service.handle_action(callback("wv:#{code_of(1)}"), "v", code_of(1))
+    assert_equal ["ws:#{code_of(1)}", "wx:#{code_of(1)}"], data_of(telegram.screens.last[:reply_markup])
+  end
+
   def test_duplicate_discovery_taps_write_once
     lab = tracking_lab
     service, telegram = alerts(lab, [user(1)])
@@ -1415,7 +1657,7 @@ class LeadWatchAlertsTest < Minitest::Test
     edit = telegram.edits.last
     assert edit[:text].start_with?(card_head(code_of(3))), "the card keeps its command header"
     assert_includes edit[:text], code_of(3)
-    assert_equal ["ws:#{code_of(3)}"], data_of(edit[:reply_markup]).compact, "a trader not followed offers Follow"
+    assert_equal ["ws:#{code_of(3)}", "wx:#{code_of(3)}"], data_of(edit[:reply_markup]).compact, "a trader not followed offers Follow and Hide"
     assert_equal [[code_of(3), true]], lab.activity_calls
   end
 
@@ -1449,7 +1691,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal 1, telegram.sent.size
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
     assert_includes telegram.edits.last[:text], "Ви не підписані"
-    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
   end
 
   def test_successful_subscription_keeps_unfollow_when_activity_is_unavailable
@@ -1482,7 +1724,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_includes telegram.edits.last[:text], "Ви не підписані"
     assert_includes telegram.edits.last[:text], "Досягнуто ліміту підписок (20)."
-    assert_equal ["ws:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
+    assert_equal ["ws:#{code}", "wx:#{code}"], data_of(telegram.edits.last[:reply_markup]).compact
   end
 
   def test_subscription_result_retries_a_failed_telegram_edit_without_repeating_the_write
@@ -1729,7 +1971,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_equal [nil, "Скасувати вже не можна."], telegram.answers
     assert_empty lab.calls.select { |call| call.first == :subscribe }
-    assert_equal ["ws:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card shows the real state: not followed"
+    assert_equal ["ws:#{CODE}", "wx:#{CODE}"], data_of(telegram.edits.last[:reply_markup]).compact, "the card shows the real state: not followed"
 
     restarted, telegram = alerts(lab, [user(1)])
     restarted.handle_action(callback("wz:#{CODE}"), "z", CODE)

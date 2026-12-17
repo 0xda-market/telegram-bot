@@ -12,7 +12,8 @@ module ZeroXDA::Market::TelegramBot
       # Lead trader alert buttons (see BotLeadWatch): ws follow, wu unfollow, wk keep, wh hide.
       # wd / wr unfollow / follow again from /watch_list; wc clears every subscription; wv opens a candidate card and wm hides a candidate.
       # wg[:page] lists hidden candidates (routed below), and wj restores one to the recommendations.
-      LEAD_WATCH_CALLBACK = /\Aw([suzdrvmj]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
+      # wx / wo hide or restore the trader from its card.
+      LEAD_WATCH_CALLBACK = /\Aw([suzdrvmjxo]):((?:[0-9A-Za-z]{16}|[0-9]{18}))\z/
       # wc asks to unfollow everyone, wy confirms it; both carry the revision of the list they were drawn from.
       LEAD_WATCH_BULK_CALLBACK = /\Aw([cy]):([0-9a-f]{16})\z/
       # o:<offer>:<ref> takes an offer a delivered message carried (see PrismDeliveryEndpoint).

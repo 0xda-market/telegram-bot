@@ -59,7 +59,8 @@ Trading Lab stores the preference under the shared Market account, not the Teleg
 private Lab hide API. The OKX leaderboard and subscriptions are unchanged. Roll out the Lab API before the bot;
 if the saved preferences cannot be read, discovery shows a retry rather than unfiltered recommendations.
 **Hidden traders** in the subscription overview lists active hides and expiry times. **Restore** removes only
-that trader’s account-wide hide without creating a subscription.
+that trader’s account-wide hide without creating a subscription. A trader card for someone not followed offers
+**Follow** and **Hide** side by side (**Restore** once hidden); both edit the card in place.
 With 19 of 20 subscriptions the broker can still choose from three. At capacity only the back
 button remains on the discovery screen. Missing metrics appear as a dash.
 
