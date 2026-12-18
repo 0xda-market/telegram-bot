@@ -197,7 +197,8 @@ class PrismDeliveryEndpointTest < Minitest::Test
     document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
-    assert_equal %w[Follow Hide], @telegram.markups.first.fetch(:inline_keyboard).first.map { |button| button.fetch(:text) }
+    rows = @telegram.markups.first.fetch(:inline_keyboard)
+    assert_equal [["📌 Enter"], %w[Follow Hide]], rows.map { |row| row.map { |button| button.fetch(:text) } }
   end
 
   def test_claimed_close_edits_then_sends_one_reply_even_after_restart
@@ -276,19 +277,17 @@ class PrismDeliveryEndpointTest < Minitest::Test
     document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
-    assert_equal({ message_id: 701, state: "offered", decision_message_id: 702 }, cards.find(chat_id: 42, ref: "77"))
-    actions = @telegram.markups.first.fetch(:inline_keyboard).first
+    assert_equal({ message_id: 701, state: "offered" }, cards.find(chat_id: 42, ref: "77"))
+    entry, actions = @telegram.markups.first.fetch(:inline_keyboard)
+    assert_equal [{ text: "📌 Зайти", callback_data: "o:paper_entry:77" }], entry
     assert_equal %w[Підписатися Сховати], actions.map { |button| button.fetch(:text) }
     assert_equal %w[o:watch:77 o:hide:77], actions.map { |button| button.fetch(:callback_data) }
-    assert_equal 701, @telegram.reply_to
-    buttons = @telegram.markups.last.fetch(:inline_keyboard).first
-    assert_equal %w[o:paper_accept:77 o:paper_skip:77], buttons.map { |button| button.fetch(:callback_data) }
 
     retry_document = document.merge("idempotency_key" => "b" * 64)
     restarted = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil, cards: cards))
     response = restarted.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json",
                               "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(retry_document))
     assert_equal 701, json(response).dig("delivery", "provider_message_id")
-    assert_equal 2, @telegram.sent.size
+    assert_equal 1, @telegram.sent.size
   end
 end

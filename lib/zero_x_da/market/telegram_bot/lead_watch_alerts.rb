@@ -68,6 +68,7 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "За останню годину в зібраних каналах сигналів для цього контракту немає.",
         position_watch_limit: "Досягнуто ліміту підписок на позиції.",
         position_unavailable: "Ця позиція вже недоступна для підписки.",
+        paper_entry_unavailable: "Для цієї позиції зараз немає доступного паперового плану. Можна підписатися на її оновлення.",
         plan_header: "🧭 План на ваш бюджет %<budget>s USDT",
         plan_go: "%<side>s %<instrument>s · плече %<leverage>s×\nМаржа %<margin>s USDT · обсяг %<notional>s USDT (≈ %<quantity>s)\nВхід: зараз %<price>s · у трейдера %<entry>s (%<drift>s)\nСтоп: %<stop>s · найгірший збиток %<loss>s USDT разом з комісіями\nВихід: коли OKX підтвердить закриття трейдера або на стопі.",
         plan_reduced: "Маржу зменшено: %<why>s.",
@@ -99,6 +100,8 @@ module ZeroXDA::Market::TelegramBot
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
         card_close_notice: "⏹ %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)",
+        card_exit_reminder: "🔔 %<side>s %<asset>s · час закрити паперову копію. OKX підтвердила закриття трейдера.",
+        card_exit_price: "Ціна виходу трейдера: %<exit>s.",
         card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
@@ -215,6 +218,7 @@ module ZeroXDA::Market::TelegramBot
         focus_quiet: "No matching signal was collected from monitored channels in the last hour.",
         position_watch_limit: "Position subscription limit reached.",
         position_unavailable: "This position is no longer available to follow.",
+        paper_entry_unavailable: "A paper plan is unavailable for this position. You can follow its updates.",
         plan_header: "🧭 Plan for your budget of %<budget>s USDT",
         plan_go: "%<side>s %<instrument>s · leverage %<leverage>s×\nMargin %<margin>s USDT · size %<notional>s USDT (≈ %<quantity>s)\nEntry: now %<price>s · trader's %<entry>s (%<drift>s)\nStop: %<stop>s · worst loss %<loss>s USDT with costs\nExit: when OKX confirms the trader's close, or at the stop.",
         plan_reduced: "Margin reduced: %<why>s.",
@@ -246,6 +250,8 @@ module ZeroXDA::Market::TelegramBot
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
         card_close_notice: "⏹ %<side>s %<asset>s · trader closed (%<move>s unleveraged)",
+        card_exit_reminder: "🔔 %<side>s %<asset>s · time to close the paper copy. OKX confirmed the trader's close.",
+        card_exit_price: "Trader's exit price: %<exit>s.",
         card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
@@ -395,7 +401,7 @@ module ZeroXDA::Market::TelegramBot
     def take_offer(callback, offer, ref)
       return position_action(callback, offer, ref) if %w[watch hide unwatch].include?(offer)
       return cancel_paper_opening(callback, ref) if offer == "paper_cancel"
-      return decide_paper_opening(callback, offer, ref) if %w[paper_accept paper_skip].include?(offer)
+      return decide_paper_opening(callback, offer, ref) if %w[paper_entry paper_accept paper_skip].include?(offer)
 
       chat = callback.dig("message", "chat")
       return answer(callback, nil) unless @hub && offer == PositionOffer::FOLLOW && chat && chat["type"] == "private" && chat["id"] == callback.dig("from", "id")
@@ -516,14 +522,18 @@ module ZeroXDA::Market::TelegramBot
       return answer(callback, text(locale, :brokers_only)) unless broker?(user)
 
       chat_id = chat.fetch("id")
-      prompt_id = callback.dig("message", "message_id")
+      message_id = callback.dig("message", "message_id")
       owner = @lab.watch_owner_reference(user.fetch("id"))
       @cards.with_card_lock(chat_id, ref) do
         card = @cards.find(chat_id: chat_id, ref: ref)
-        return answer(callback, nil) unless card && prompt_id && card[:decision_message_id] == prompt_id
+        return answer(callback, nil) unless card && message_id
+
+        prompt_id = card[:decision_message_id]
+        expected_message_id = offer == "paper_entry" ? card[:message_id] : prompt_id
+        return answer(callback, nil) unless message_id == expected_message_id
 
         if card[:decision]
-          remove_decision_prompt(chat_id, ref, prompt_id)
+          remove_decision_prompt(chat_id, ref, prompt_id) if prompt_id
           return answer(callback, nil)
         end
         return answer(callback, text(locale, :offer_closed)) unless card[:state] == "offered"
@@ -533,7 +543,9 @@ module ZeroXDA::Market::TelegramBot
         else
           accepted = @lab.accept_opening(owner: owner, id: ref)
           plan = accepted["plan"]
-          return answer(callback, text(locale, :offer_unavailable)) unless accepted["accepted"] == true && actionable_plan?(plan)
+          unless accepted["accepted"] == true && actionable_plan?(plan)
+            return answer(callback, text(locale, :paper_entry_unavailable))
+          end
 
           # Persist acceptance before touching Telegram. A delivery failure cannot free a reserved
           # budget or let the same decision reserve it twice. Scheduled refresh repairs the card.
@@ -549,7 +561,7 @@ module ZeroXDA::Market::TelegramBot
             warn "Accepted paper card refresh failed (#{error.class})"
           end
         end
-        remove_decision_prompt(chat_id, ref, prompt_id)
+        remove_decision_prompt(chat_id, ref, prompt_id) if prompt_id
         answer(callback, nil)
       end
     rescue TradingLabAPI::JobError
@@ -2165,8 +2177,8 @@ module ZeroXDA::Market::TelegramBot
       { text: label, callback_data: "#{prefix}:#{code}" }
     end
 
-    # A close the relay could not show within its delivery window is shown here, so no card stays open for a
-    # position that has ended. Before that, the relay's confirmed delivery owns the close.
+    # A tracked position can close as soon as the Lab snapshot confirms it.
+    # The relay gets first chance for legacy cards without a watch or accepted plan.
     RELAY_GRACE_SECONDS = 20 * 60
 
     def refresh_card(chat_id, ref, card)
@@ -2176,7 +2188,8 @@ module ZeroXDA::Market::TelegramBot
       locale = card.fetch(:locale, "uk")
       if status["status"] == "closed"
         closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
-        return close_living_card(chat_id, ref) if card[:observing] || card[:state] == "closing" || (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
+        return close_living_card(chat_id, ref) if card[:copying] || card[:observing] || card[:state] == "closing" ||
+                                                  (closed_at && @clock.call - closed_at > RELAY_GRACE_SECONDS)
 
         return
       end
@@ -2209,12 +2222,23 @@ module ZeroXDA::Market::TelegramBot
         edit_message(chat_id, message_id, body, markup)
         @cards.annotate(chat_id, ref, digest: digest)
       end
-      return unless card[:pin_pending]
-
-      @telegram.pin_chat_message(chat_id: chat_id, message_id: message_id)
-      @cards.annotate(chat_id, ref, pin_pending: false)
+      pin_position_card(chat_id, ref, card)
     rescue TelegramAPI::Error => error
       raise unless mark_card_unavailable(chat_id, ref, error)
+    end
+
+    def pin_position_card(chat_id, ref, card)
+      return unless card[:pin_pending]
+
+      @telegram.pin_chat_message(chat_id: chat_id, message_id: card.fetch(:message_id))
+      @cards.annotate(chat_id, ref, pin_pending: false)
+    end
+
+    # The close is already on the card; a pin Telegram refuses must not hold back the exit reminder.
+    def pin_closed_card(chat_id, ref, card)
+      pin_position_card(chat_id, ref, card)
+    rescue TelegramAPI::Error => error
+      warn "Closed position card pin failed (#{error.class})"
     end
 
     # Call while holding the card lock. An absent message can be replaced by a
@@ -2242,6 +2266,7 @@ module ZeroXDA::Market::TelegramBot
         body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
+        pin_closed_card(chat_id, ref, card)
         notify_card_close(chat_id, ref, card, status, locale, words)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
@@ -2258,7 +2283,11 @@ module ZeroXDA::Market::TelegramBot
     def notify_card_close(chat_id, ref, card, status, locale, words)
       announce_timeline(chat_id, ref, card, status)
       closed = Array(status["timeline"]).reverse.find { |entry| entry["kind"] == "closed" }
-      notice = if closed
+      notice = if card[:copying]
+                 reminder = format(text(locale, :card_exit_reminder), **words)
+                 reminder += " #{format(text(locale, :card_exit_price), **words)}" if words[:exit] != "—"
+                 reminder
+               elsif closed
                  "#{words[:side]} #{words[:asset]} · #{timeline_line(locale, status, closed)}"
                else
                  format(text(locale, :card_close_notice), **words)
@@ -2384,9 +2413,11 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def card_words(status)
-      exit_price = status["close_price"] || status["mark_price"]
+      exit_price = status["close_price"] || Array(status["timeline"]).reverse.find { |event| event["kind"] == "closed" }&.fetch("close_price", nil)
+      entry = status["open_price"]
+      move = signed_move(status, exit_price) if entry && exit_price
       { side: status.fetch("side").upcase, asset: status.fetch("instrument").delete_suffix("-USDT-SWAP"),
-        entry: plain(status.fetch("open_price")), exit: plain(exit_price), move: percent(signed_move(status, exit_price)) }
+        entry: plain(entry), exit: plain(exit_price), move: percent(move) }
     end
 
     # What the person's own plan came to at the trader's exit, from the price they could enter at; costs are
