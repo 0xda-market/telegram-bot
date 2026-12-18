@@ -690,6 +690,26 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_includes telegram.edits.last[:text], "1015"
   end
 
+  def test_legend_sends_one_localized_guide_in_a_private_chat
+    service, telegram = alerts(FakeLab.new, [])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service, status_message_ttl: 0)
+    message = bank_message.merge("message_id" => 10, "text" => "/legend")
+
+    bot.handle("message" => message)
+    bot.handle("message" => message.merge("message_id" => 11, "text" => "/legend@market_bot",
+                                         "from" => message.fetch("from").merge("language_code" => "en")))
+    bot.handle("message" => message.merge("message_id" => 12, "chat" => { "id" => -1, "type" => "group" }))
+
+    uk, en = telegram.sent.map { |item| item.fetch(:text) }
+    assert_equal 2, telegram.sent.size
+    assert_includes uk, "🔴 SHORT"
+    assert_includes uk, "🔴 «Не копіюється»"
+    assert_includes en, "Margin is collateral."
+    assert_includes en, "⏬ Adverse move of 1% or more"
+    assert [uk, en].all? { |body| body.length < 4096 }
+    assert_equal [10, 11], telegram.deleted.map { |item| item.fetch(:message_id) }
+  end
+
   def test_private_trading_lab_commands_are_deleted_after_handling
     service, telegram = alerts(tracking_lab(CODE), [user(1)])
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service, status_message_ttl: 0)

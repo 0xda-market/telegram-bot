@@ -2,6 +2,9 @@
 
 # Trader Watch subscriptions
 
+`/legend` opens a guide to the symbols, arrows and trading terms used on Trading Lab cards.
+The guide follows the chat language (Ukrainian or English) and appears in the Trading Lab command menu.
+
 Active brokers and admins can use `/watch` in a private Market bot chat to follow or
 unfollow OKX lead traders. The bot shows the trader's 90-day summary after each action.
 Trading Lab stores the subscription under an opaque owner reference derived separately

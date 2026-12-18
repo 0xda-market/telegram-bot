@@ -4,6 +4,7 @@
 require_relative "namespace"
 require_relative "bot"
 require_relative "lead_watch_alerts"
+require_relative "trading_legend"
 
 module ZeroXDA::Market::TelegramBot
   # Buttons on lead trader alerts. StatusCards owns callback dispatch and routes
@@ -38,7 +39,7 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_trader(message, trader[1])
         return @lead_watch.clear_command(message)
       end
-      return super unless %w[/watch /watch_list /bank /budget].include?(command) && @lead_watch
+      return super unless %w[/watch /watch_list /bank /budget /legend].include?(command) && @lead_watch
 
       case command
       when "/watch"
@@ -51,6 +52,11 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_watch_list(message)
       when "/budget"
         acknowledge_reopened_bank(message, @lead_watch.show_budget(message, argument))
+      when "/legend"
+        chat = message.fetch("chat")
+        return unless chat["type"] == "private"
+
+        send_message(chat.fetch("id"), TradingLegend.text(locale_for(message)))
       when "/bank"
         @lead_watch.show_bank(message, replace: true)
       else
