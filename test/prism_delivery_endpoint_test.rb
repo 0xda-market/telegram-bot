@@ -197,7 +197,8 @@ class PrismDeliveryEndpointTest < Minitest::Test
     document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
-    assert_equal %w[Follow Hide], @telegram.markups.first.fetch(:inline_keyboard).first.map { |button| button.fetch(:text) }
+    rows = @telegram.markups.first.fetch(:inline_keyboard)
+    assert_equal [["📌 Paper entry and pin"], %w[Follow Hide]], rows.map { |row| row.map { |button| button.fetch(:text) } }
   end
 
   def test_claimed_close_edits_then_sends_one_reply_even_after_restart
