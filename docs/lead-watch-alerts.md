@@ -150,6 +150,12 @@ For an opening, as before:
    nothing is acknowledged and the opening stays pending until Trading Lab's 15-minute window closes. After
    a failure the poller backs off up to 5 minutes. A credential Hub does not accept leaves everything pending.
 
+The opening card offers **Paper entry and pin**, **Follow**, and **Hide**. Paper entry accepts the
+Trading Lab plan, reserves its paper margin, and pins the same card. Follow pins an observation.
+When Trading Lab confirms the trader's close, the accepted card shows the exit and the bot sends a
+short reply asking the user to close the paper copy. The reply includes the trader's exit price when
+reported by OKX. **I closed it** acknowledges the reminder and unpins the card.
+
 Delivery is at least once. Nothing here places or copies an order. Each item is rebuilt from a fixed list of
 public fields per kind (nested stake, quote and record included) before it reaches Hub, and one that does not
 fit its kind is acknowledged `undeliverable` without being sent. `suggestion` notifications use the other feed

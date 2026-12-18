@@ -2412,7 +2412,8 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert service.close_living_card(1, "42")
     assert service.close_living_card(1, "42")
-    assert_equal ["LONG ETH · 13:42 · ставка закрита · вихід 103"], telegram.sent.map { |message| message[:text] }
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103."],
+                 telegram.sent.map { |message| message[:text] }
     assert_equal :sent, cards.find(chat_id: 1, ref: "42")[:close_notice]
   end
 
@@ -2514,6 +2515,30 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_empty telegram.sent, "no new position card or result message"
   end
 
+  def test_paper_entry_on_the_original_card_accepts_and_pins_once
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    calls = []
+    lab = card_lab(-> { card_status })
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      calls << [owner, id]
+      { "accepted" => true, "instrument" => "ETH-USDT-SWAP", "plan" => CARD_PLAN }
+    end
+    service, telegram = card_service(lab, cards)
+    entry = callback("o:paper_entry:42")
+    entry.fetch("message")["message_id"] = 56
+    service.take_offer(entry, "paper_entry", "42")
+    assert_empty calls
+
+    entry.fetch("message")["message_id"] = 55
+    2.times { service.take_offer(entry, "paper_entry", "42") }
+
+    assert_equal [[owner(1), "42"]], calls
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+    assert_equal [[:pin, 1, 55]], telegram.pins
+    assert_empty telegram.sent
+  end
+
   def test_skip_removes_only_the_prompt_and_makes_stale_accept_inert
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
@@ -2573,9 +2598,6 @@ class LeadWatchAlertsTest < Minitest::Test
 
     status = card_status(status: "closed", close_price: "103.0", exchange_closed_at: Time.now.utc.iso8601)
     service.refresh_cards
-    refute_includes telegram.edits.last[:text], "закрийте копію", "a fresh close belongs to the relay's confirmed delivery"
-
-    assert service.close_living_card(1, "42")
     closed = telegram.edits.last
     assert_equal <<~TEXT.chomp, closed[:text]
       🔴 Трейдер закрив · закрийте копію
@@ -2589,7 +2611,21 @@ class LeadWatchAlertsTest < Minitest::Test
     service.refresh_cards
     assert_equal 1, telegram.sent.size
     assert_equal 55, telegram.sent.first[:reply_to]
-    assert_equal "⏹ LONG ETH · трейдер закрив (+3% без плеча)", telegram.sent.first[:text]
+    assert_equal "🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103.",
+                 telegram.sent.first[:text]
+  end
+
+  def test_a_close_without_exit_price_does_not_use_the_last_mark_as_exit
+    status = card_status
+    service, telegram, = followed(-> { status })
+    status = card_status(status: "closed", close_price: nil, mark_price: "107")
+
+    service.refresh_cards
+
+    assert_includes telegram.edits.last[:text], "вихід —"
+    refute_includes telegram.edits.last[:text], "107"
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера."],
+                 telegram.sent.map { |message| message[:text] }
   end
 
   def test_a_stale_open_snapshot_never_overwrites_a_confirmed_close
