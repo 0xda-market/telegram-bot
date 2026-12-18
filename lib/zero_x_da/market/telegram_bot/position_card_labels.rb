@@ -9,10 +9,10 @@ module ZeroXDA::Market::TelegramBot
   module PositionCardLabels
     DEFAULT = "uk"
     TEXT = {
-      "uk" => { entry: "📌 Паперовий вхід і закріплення",
+      "uk" => { entry: "📌 Зайти",
                 watch: "Підписатися", hide: "Сховати", unwatched: "Ви відписалися від позиції.",
                 hidden: "Позицію приховано." },
-      "en" => { entry: "📌 Paper entry and pin",
+      "en" => { entry: "📌 Enter",
                 watch: "Follow", hide: "Hide", unwatched: "Position unfollowed.", hidden: "Position hidden." }
     }.freeze
 

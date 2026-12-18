@@ -2234,6 +2234,13 @@ module ZeroXDA::Market::TelegramBot
       @cards.annotate(chat_id, ref, pin_pending: false)
     end
 
+    # The close is already on the card; a pin Telegram refuses must not hold back the exit reminder.
+    def pin_closed_card(chat_id, ref, card)
+      pin_position_card(chat_id, ref, card)
+    rescue TelegramAPI::Error => error
+      warn "Closed position card pin failed (#{error.class})"
+    end
+
     # Call while holding the card lock. An absent message can be replaced by a
     # confirmed close; a blocked/missing chat must never fall back to a send.
     def mark_card_unavailable(chat_id, ref, error)
@@ -2259,7 +2266,7 @@ module ZeroXDA::Market::TelegramBot
         body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
-        pin_position_card(chat_id, ref, card)
+        pin_closed_card(chat_id, ref, card)
         notify_card_close(chat_id, ref, card, status, locale, words)
         summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)

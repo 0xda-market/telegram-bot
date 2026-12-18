@@ -198,7 +198,7 @@ class PrismDeliveryEndpointTest < Minitest::Test
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
     rows = @telegram.markups.first.fetch(:inline_keyboard)
-    assert_equal [["📌 Paper entry and pin"], %w[Follow Hide]], rows.map { |row| row.map { |button| button.fetch(:text) } }
+    assert_equal [["📌 Enter"], %w[Follow Hide]], rows.map { |row| row.map { |button| button.fetch(:text) } }
   end
 
   def test_claimed_close_edits_then_sends_one_reply_even_after_restart
@@ -279,7 +279,7 @@ class PrismDeliveryEndpointTest < Minitest::Test
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
     assert_equal({ message_id: 701, state: "offered" }, cards.find(chat_id: 42, ref: "77"))
     entry, actions = @telegram.markups.first.fetch(:inline_keyboard)
-    assert_equal [{ text: "📌 Паперовий вхід і закріплення", callback_data: "o:paper_entry:77" }], entry
+    assert_equal [{ text: "📌 Зайти", callback_data: "o:paper_entry:77" }], entry
     assert_equal %w[Підписатися Сховати], actions.map { |button| button.fetch(:text) }
     assert_equal %w[o:watch:77 o:hide:77], actions.map { |button| button.fetch(:callback_data) }
 

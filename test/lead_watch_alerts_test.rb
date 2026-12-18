@@ -2615,6 +2615,28 @@ class LeadWatchAlertsTest < Minitest::Test
                  telegram.sent.first[:text]
   end
 
+  def test_a_refused_pin_at_close_still_sends_the_exit_reminder_once
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    status = card_status
+    lab = card_lab(-> { status })
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      { "accepted" => true, "instrument" => "ETH-USDT-SWAP", "plan" => CARD_PLAN }
+    end
+    service, telegram = card_service(lab, cards)
+    status = card_status(status: "closed", close_price: "103.0", exchange_closed_at: Time.now.utc.iso8601)
+    service.take_offer(callback("o:paper_entry:42"), "paper_entry", "42")
+    assert cards.find(chat_id: 1, ref: "42")[:pin_pending], "a position that closed before the click was not pinned yet"
+
+    telegram.instance_variable_set(:@pin_failure, Bot::TelegramAPI::Error.new("Bad Request: not enough rights to pin a message"))
+    2.times { service.refresh_cards }
+
+    assert_includes telegram.edits.last[:text], "🔴 Трейдер закрив · закрийте копію"
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103."],
+                 telegram.sent.map { |message| message[:text] }
+    assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
+  end
+
   def test_a_close_without_exit_price_does_not_use_the_last_mark_as_exit
     status = card_status
     service, telegram, = followed(-> { status })
