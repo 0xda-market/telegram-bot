@@ -224,7 +224,8 @@ if hub_client
     ZeroXDA::Market::TelegramBot::PrismOpeningRelay.new(
       trading_lab_api: trading_lab_api, market_api: market_api,
       hub: hub_client, close_digest: close_digest, cards: position_cards,
-      close_card: lead_watch && ->(chat_id, ref) { lead_watch.close_living_card(chat_id, ref) }
+      close_card: lead_watch && ->(chat_id, ref) { lead_watch.close_living_card(chat_id, ref) },
+      close_reply: lead_watch && ->(chat_id, ref, who) { lead_watch.reply_replaced_close(chat_id, ref, who) }
     ).start
   end
 end

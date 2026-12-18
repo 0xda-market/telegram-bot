@@ -437,7 +437,7 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
   end
 
-  def test_an_opening_whose_record_hub_refuses_goes_out_without_the_follow_button_and_says_why
+  def test_an_opening_whose_record_hub_refuses_is_still_a_card_and_the_refusal_is_logged
     [[Hub::Rejected.new("invalid", code: "hub.records.request.invalid", status: 422), "http_422 rejected hub.records.request.invalid"],
      [Hub::Denied.new("records denied", status: 403), "http_403 denied"],
      [Hub::Unavailable.new("down", status: 503), "http_503 unavailable"],
@@ -446,7 +446,8 @@ class PrismOpeningRelayTest < Minitest::Test
       subject = relay(rows: [row(1), v2_row(7), streak_row(3)], hub: FakeHub.new.tap { |hub| hub.issue_failure = failure }, log: logs)
       assert_equal 3, subject.deliver_pending
       assert_equal [1, 7, 3].map { |id| { "id" => id, "outcome" => "sent" } }, @lab.acks
-      assert_equal [[], [], []], @hub.offered, "no follow button without its record"
+      assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }], []], @hub.offered,
+                   "the card's own buttons never use Hub's record, so an opening stays a card without it"
       assert_includes logs.string, "record failed #{logged}"
       refute_includes logs.string, "records denied"
     end
@@ -537,6 +538,50 @@ class PrismOpeningRelayTest < Minitest::Test
     subject.deliver_pending
 
     assert_equal [9, nil], @hub.edits, "the known card is changed; a close without one is sent anew"
+  end
+
+  def test_a_delivered_opening_card_learns_whose_opening_it_shows
+    cards = Bot::PositionCards.new
+    @lab = FakeLab.new([row(7)])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    @hub.on_deliver = ->(_workspace, _opening) { cards.remember(chat_id: 42, ref: "7", message_id: 70) }
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
+                               clock: -> { 0 }, now: -> { BEFORE_EXPIRY }).deliver_pending
+
+    assert_equal OWNER.call("u-1"), cards.find(chat_id: 42, ref: "7")[:owner]
+  end
+
+  def test_a_replaced_card_gets_one_short_reply_naming_the_trader
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    replies = []
+    labelled = close_row(2).merge("opening_notification_id" => "5")
+    labelled["artifact"]["payload"] = labelled["artifact"]["payload"].merge("owner_label" => "hay***@naver.com")
+    @lab = FakeLab.new([labelled, close_row(3).merge("opening_notification_id" => "6")])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { 0 },
+                               close_reply: ->(chat, ref, who) { replies << [chat, ref, who] }).deliver_pending
+
+    assert_equal [9, nil], @hub.edits
+    assert_equal [[42, "5", "hay***@naver.com (…0E8F)"]], replies, "only the replaced card is answered"
+  end
+
+  def test_a_failing_close_reply_does_not_hold_back_the_queue
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5")])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    logs = StringIO.new
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: logs, cards: cards, clock: -> { 0 },
+                                         close_reply: ->(*) { raise Bot::TelegramAPI::Error, "Too Many Requests" })
+
+    assert_equal 1, subject.deliver_pending
+    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
+    assert_includes logs.string, "close reply failed"
+    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
   end
 
   def test_a_hub_that_refuses_an_edit_does_not_send_a_duplicate

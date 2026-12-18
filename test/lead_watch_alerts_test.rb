@@ -2424,6 +2424,75 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [:unpin, 1, 55], telegram.pins.last
   end
 
+  def offered_card(cards, **extra)
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    cards.annotate(1, "42", owner: owner(1), opening_text: "🟢 LONG ETH · 20×\nВхід 100", **extra)
+  end
+
+  def test_an_unaccepted_opening_card_shows_price_and_timeline_above_the_original_text_and_keeps_its_buttons
+    cards = Bot::PositionCards.new
+    preview = { url: "https://example.com/eth", prefer_small_media: true }
+    offered_card(cards, opening_preview: preview)
+    opened = { "kind" => "opened", "at" => "2026-12-03T12:30:00.000Z", "observed_at" => "2026-12-03T12:30:20.000Z", "signal_price" => "100.5" }
+    resized = { "kind" => "updated", "at" => "2026-12-03T12:40:00.000Z", "size" => "2.5", "previous_size" => "1" }
+    quote = { "source" => "okx.market.tickers", "status" => "fresh", "last" => "102.0", "exchange_updated_at" => "2026-12-03T12:41:07.250Z" }
+    status = card_status(plan: nil, quote: quote, timeline: [opened, resized])
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    service.refresh_cards
+    edit = telegram.edits.last
+    parts = edit.fetch(:text).split("\n\n")
+    assert_includes parts.first, "Ціна 102"
+    assert_includes parts.first, "оновлено 12:41:07 UTC"
+    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · ставка відкрита · вхід 100 · на сигналі 100.5"],
+                 parts[1].lines(chomp: true)
+    assert_equal "🟢 LONG ETH · 20×\nВхід 100", parts.last
+    assert_equal Bot::PositionCardLabels.opening_keyboard("uk", "42"), edit.fetch(:reply_markup)
+    assert_equal preview, edit.fetch(:link_preview_options)
+    assert_empty telegram.sent, "a card nobody follows is refreshed quietly"
+    assert_equal "offered", cards.find(chat_id: 1, ref: "42")[:state]
+
+    service.refresh_cards
+    assert_equal 1, telegram.edits.size, "an unchanged card is not edited again"
+  end
+
+  def test_an_opening_card_without_its_owner_is_left_as_sent
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    cards.annotate(1, "42", opening_text: "🟢 LONG ETH")
+    reads = 0
+    service, telegram = card_service(card_lab(-> { reads += 1; card_status }), cards)
+    service.refresh_cards
+    assert_equal [0, []], [reads, telegram.edits]
+  end
+
+  def test_a_closed_opening_card_is_left_for_the_close_and_forgotten_after_the_grace
+    cards = Bot::PositionCards.new
+    offered_card(cards)
+    closed_at = (Time.now.utc - 30).iso8601
+    status = card_status(status: "closed", close_price: "103", exchange_closed_at: closed_at)
+    reads = 0
+    service, telegram = card_service(card_lab(-> { reads += 1; status }), cards)
+    service.refresh_cards
+    assert_empty telegram.edits
+    refute_equal false, cards.find(chat_id: 1, ref: "42")[:live], "the relay may still replace it with the close"
+
+    status = status.merge("exchange_closed_at" => (Time.now.utc - (21 * 60)).iso8601)
+    service.refresh_cards
+    assert_equal false, cards.find(chat_id: 1, ref: "42")[:live]
+    service.refresh_cards
+    assert_equal [2, []], [reads, telegram.edits]
+  end
+
+  def test_a_replaced_card_gets_one_short_close_reply_naming_the_trader
+    cards = Bot::PositionCards.new
+    offered_card(cards)
+    service, telegram = card_service(card_lab(-> { card_status }), cards)
+    service.reply_replaced_close(1, "42", "hay***@naver.com (…1867)")
+    service.reply_replaced_close(1, "42", "hay***@naver.com (…1867)")
+    assert_equal [{ chat_id: 1, text: "⏹ Трейдер hay***@naver.com (…1867) закрив", reply_to: 55, reply_markup: nil }], telegram.sent
+  end
+
   def test_first_timeline_seen_on_close_still_announces_the_close
     status = card_status
     service, telegram, cards = followed(-> { status })

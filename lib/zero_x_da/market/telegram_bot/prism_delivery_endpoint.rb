@@ -210,13 +210,11 @@ module ZeroXDA::Market::TelegramBot
         unless card
           # The language is the one the person last used on a card in this chat; a first card has none yet.
           locale = @cards.locale_of(chat_id)
-          buttons = { inline_keyboard: [
-            [{ text: PositionCardLabels.text(locale, :entry), callback_data: "o:paper_entry:#{ref}" }],
-            [{ text: PositionCardLabels.text(locale, :watch), callback_data: "o:watch:#{ref}" },
-             { text: PositionCardLabels.text(locale, :hide), callback_data: "o:hide:#{ref}" }]
-          ] }
+          buttons = PositionCardLabels.opening_keyboard(locale, ref)
           message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons, **preview_option(preview))
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
+          # The card is refreshed later with updates above this text, so it keeps the opening as delivered.
+          card = @cards.annotate(chat_id, ref, opening_text: text, **(preview ? { opening_preview: preview } : {})) || card
         end
 
         card.fetch(:message_id)

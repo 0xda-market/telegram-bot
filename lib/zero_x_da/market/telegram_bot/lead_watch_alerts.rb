@@ -677,6 +677,15 @@ module ZeroXDA::Market::TelegramBot
     # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
     # it (now or already); false allows fallback only for an absent/missing card.
     # :undeliverable means Telegram says the chat cannot receive; uncertainty stays pending.
+    # The relay replaced an unaccepted card with its close; this short reply makes Telegram notify about it.
+    def reply_replaced_close(chat_id, ref, who)
+      return unless @cards && who
+
+      locale = @cards.find(chat_id: chat_id, ref: ref)&.fetch(:locale, nil) || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+      PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref,
+                                  text: format(PositionCardLabels.text(locale, :replaced_close), who: who))
+    end
+
     def close_living_card(chat_id, ref)
       return false unless @cards
 
@@ -718,10 +727,12 @@ module ZeroXDA::Market::TelegramBot
     def refresh_cards
       return unless @cards
 
-      @cards.each_in("following", "closing", "stopping").each do |chat_id, ref, card|
+      @cards.each_in("offered", "following", "closing", "stopping").each do |chat_id, ref, card|
         next if card[:replacing] # The relay owns the close of an unaccepted offer.
 
-        if card[:state] == "stopping"
+        if card[:state] == "offered"
+          refresh_offered_card(chat_id, ref, card)
+        elsif card[:state] == "stopping"
           @cards.with_card_lock(chat_id, ref) do
             current = @cards.find(chat_id: chat_id, ref: ref)
             finish_stopping(chat_id, ref, current) if current[:state] == "stopping"
@@ -2209,6 +2220,48 @@ module ZeroXDA::Market::TelegramBot
       rescue TelegramAPI::Error => error
         raise unless mark_card_unavailable(chat_id, ref, error)
       end
+    end
+
+    # An opening nobody acted on yet stays the same message: the newest state on top, the timeline newest
+    # first, the opening as delivered below, its buttons unchanged. Its close belongs to the relay, which
+    # replaces the whole card; a close the relay never brings stops the refreshing after its grace.
+    def refresh_offered_card(chat_id, ref, card)
+      return unless card[:owner] && card[:opening_text] && card[:live] != false
+
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return unless status
+
+      if status["status"] == "closed"
+        closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
+        @cards.annotate(chat_id, ref, live: false) if closed_at.nil? || @clock.call - closed_at > RELAY_GRACE_SECONDS
+        return
+      end
+      @cards.with_card_lock(chat_id, ref) do
+        current = @cards.find(chat_id: chat_id, ref: ref)
+        next unless current && current[:state] == "offered" && !current[:replacing]
+
+        locale = current[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+        body = offered_text(locale, status, current.fetch(:opening_text))
+        digest = Digest::SHA256.hexdigest(body)
+        next if digest == current[:digest]
+
+        preview = current[:opening_preview]
+        begin
+          @telegram.edit_message_text(chat_id: chat_id, message_id: current.fetch(:message_id), text: body,
+                                      reply_markup: PositionCardLabels.opening_keyboard(locale, ref),
+                                      **(preview ? { link_preview_options: preview } : {}))
+        rescue TelegramAPI::Error => error
+          raise unless error.message.match?(/message is not modified/i)
+        end
+        @cards.annotate(chat_id, ref, digest: digest)
+      rescue TelegramAPI::Error => error
+        raise unless mark_card_unavailable(chat_id, ref, error)
+      end
+    end
+
+    def offered_text(locale, status, opening)
+      live = live_lines(locale, status)
+      [live&.join("\n"), timeline_text(locale, status), opening].compact.join("\n\n")
     end
 
     def render_following_card(chat_id, ref, card, body)

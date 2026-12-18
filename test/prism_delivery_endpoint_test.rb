@@ -277,7 +277,7 @@ class PrismDeliveryEndpointTest < Minitest::Test
     document = { "chat_id" => 42, "message_thread_id" => nil, "text" => "🟢 LONG BTC", "idempotency_key" => KEY,
                  "offers" => [{ "id" => "follow", "ref" => "77" }] }
     client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json", "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => SECRET, input: JSON.generate(document))
-    assert_equal({ message_id: 701, state: "offered" }, cards.find(chat_id: 42, ref: "77"))
+    assert_equal({ message_id: 701, state: "offered", opening_text: "🟢 LONG BTC" }, cards.find(chat_id: 42, ref: "77"))
     entry, actions = @telegram.markups.first.fetch(:inline_keyboard)
     assert_equal [{ text: "📌 Зайти", callback_data: "o:paper_entry:77" }], entry
     assert_equal %w[Підписатися Сховати], actions.map { |button| button.fetch(:text) }

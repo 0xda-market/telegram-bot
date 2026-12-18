@@ -37,13 +37,14 @@ module ZeroXDA::Market::TelegramBot
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_digest: nil, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
-                   now: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_reply: nil, close_digest: nil,
+                   clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, now: -> { Time.now.utc })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
       @cards = cards
       @close_card = close_card
+      @close_reply = close_reply
       @close_digest = close_digest
       @logger = logger
       @clock = clock
@@ -145,7 +146,11 @@ module ZeroXDA::Market::TelegramBot
         else
           deliver(workspace, opening, offers, edit)
         end
-        finish_replacement(broker, opening_id) if edit
+        remember_owner(broker, row) unless offers.empty?
+        if edit
+          finish_replacement(broker, opening_id)
+          reply_to_replaced(broker, opening_id, opening.dig("artifact", "payload"))
+        end
         "sent"
       rescue PrismHubClient::Denied
         @workspaces.delete(broker.fetch(:user_id))
@@ -191,6 +196,36 @@ module ZeroXDA::Market::TelegramBot
         else [nil, nil] # definitely missing message; there is no original to duplicate
         end
       end
+    end
+
+    # The card refreshes itself only for the person it was delivered to, so it keeps whose opening it shows.
+    def remember_owner(broker, row)
+      return unless @cards
+
+      chat_id = broker.fetch(:telegram_user_id)
+      ref = row.fetch("notification_id").to_s
+      @cards.with_card_lock(chat_id, ref) do
+        card = @cards.find(chat_id: chat_id, ref: ref)
+        @cards.annotate(chat_id, ref, owner: row.fetch("owner_ref")) if card && card[:owner].nil?
+      end
+    end
+
+    # The replaced card holds the whole close; one short reply makes Telegram notify about it. The reply is
+    # best-effort: the close is already delivered, and a failure here must not hold back the queue.
+    def reply_to_replaced(broker, opening_id, payload)
+      @close_reply&.call(broker.fetch(:telegram_user_id), opening_id.to_s, trader_who(payload))
+    rescue StandardError => error
+      @logger&.puts("prism opening relay: close reply failed #{error.class.name.to_s[/\A[A-Za-z:]{1,60}\z/] || 'Error'}")
+    end
+
+    # The name the cards show: this owner's label, else the trader's public name, with the code's last four.
+    def trader_who(payload)
+      code = payload["trader_code"].to_s
+      tail = code.empty? ? nil : "…#{code[-4..] || code}"
+      name = [payload["owner_label"], payload.dig("trader", "name")].find { |value| value.is_a?(String) && !value.strip.empty? }
+      return tail unless name
+
+      tail ? "#{name.strip} (#{tail})" : name.strip
     end
 
     def finish_replacement(broker, opening_id, outcome: "sent")
@@ -251,20 +286,23 @@ module ZeroXDA::Market::TelegramBot
       [error.class.name.to_s[/\A[A-Za-z:]{1,60}\z/] || "Error", code].compact.join(" ")
     end
 
-    # State deduplicates repeated issues by kind and subject.
-    # An opening whose follow record Hub does not take is still news: it goes out without the follow
-    # button rather than waiting for a record that may never come. The refusal is logged with tokens the
-    # log summary counts (`record failed http_503 unavailable`), so it shows without reading a log line.
+    # State deduplicates repeated issues by kind and subject. An opening whose follow record Hub does not
+    # take is still news and still a card; the refusal is logged with tokens the log summary counts
+    # (`record failed http_503 unavailable`), so it shows without reading a log line.
     def offers_for(row, opening)
       return [] unless opening.dig("artifact", "artifact_kind") == OPENING_KIND
 
-      [{ "id" => PositionOffer::FOLLOW, "ref" => issue_offer_record(row, opening).to_s }]
-    rescue PrismHubClient::Unauthorized
-      raise
-    rescue PrismHubClient::Error => error
-      kind = error.class.name.to_s.split("::").last.to_s.downcase
-      @logger&.puts("prism opening relay: record failed http_#{error.status || 'none'} #{kind}#{" #{error.code}" if error.respond_to?(:code) && error.code}")
-      []
+      begin
+        issue_offer_record(row, opening)
+      rescue PrismHubClient::Unauthorized
+        raise
+      rescue PrismHubClient::Error => error
+        kind = error.class.name.to_s.split("::").last.to_s.downcase
+        @logger&.puts("prism opening relay: record failed http_#{error.status || 'none'} #{kind}#{" #{error.code}" if error.respond_to?(:code) && error.code}")
+      end
+      # The card's own buttons (Enter, Follow, Hide) never use Hub's record, so an opening is always a card:
+      # without it the opening would arrive with no buttons and its close as a second message.
+      [{ "id" => PositionOffer::FOLLOW, "ref" => Integer(row.fetch("notification_id").to_s, 10).to_s }]
     end
 
     # A person who has never been delivered to is onboarded and bound to their private chat now; the
