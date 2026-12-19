@@ -20,6 +20,11 @@ module ZeroXDA::Market::TelegramBot
       target = { chat_id: chat_id, message_id: message_id }
       post("editMessageWidgetData", target.merge(chat_data: data))
       post("editMessageCaption", target.merge(caption: caption))
+    rescue Error => error
+      # The data already changed; an identical caption is not a failure.
+      raise unless error.message.match?(/message is not modified/i)
+
+      true
     end
 
     def initialize(token:, pack: ENV.fetch("TRADING_LAB_EMOJI_PACK", "RestrictedEmoji"))
