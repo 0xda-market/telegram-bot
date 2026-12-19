@@ -2389,11 +2389,13 @@ class LeadWatchAlertsTest < Minitest::Test
     card = telegram.edits.last.fetch(:text)
     assert_equal <<~TEXT.chomp, card
       📌 Стежу · LONG ETH
-      Ціна 102 · +2% від входу 100 · +1.49% від сигналу 100.5
+      Ціна 102
+      Рух для позиції: +2% від входу трейдера · +1.49% від сигналу
       оновлено 12:31:07 UTC
 
       Хронологія (UTC):
-      12:30 · ставка відкрита · вхід 100 · на сигналі 100.5
+      12:30 · трейдер відкрив позицію · ціна 100
+      Сигнал через 20 с · ціна 100.5
     TEXT
     refute_includes card, "999", "the price is the public ticker, not the trader's mark"
     assert_empty telegram.sent, "what the card already shows is not repeated as a reply"
@@ -2402,7 +2404,7 @@ class LeadWatchAlertsTest < Minitest::Test
     status = status.merge("quote" => quote.merge("last" => "103.0"), "timeline" => [opened, resized])
     service.refresh_cards
     service.refresh_cards
-    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · ставка відкрита · вхід 100 · на сигналі 100.5"],
+    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · трейдер відкрив позицію · ціна 100", "Сигнал через 20 с · ціна 100.5"],
                  telegram.edits.last.fetch(:text).split("\n\n").last.lines(chomp: true)
     assert_equal [{ chat_id: 1, text: "LONG ETH · 12:40 · розмір 1 → 2.5", reply_to: 55, reply_markup: nil }], telegram.sent,
                  "a new status is told once, as a reply to the card"
@@ -2417,7 +2419,8 @@ class LeadWatchAlertsTest < Minitest::Test
       Хронологія (UTC):
       13:42 · ставка закрита · вихід 103
       12:40 · розмір 1 → 2.5
-      12:30 · ставка відкрита · вхід 100 · на сигналі 100.5
+      12:30 · трейдер відкрив позицію · ціна 100
+      Сигнал через 20 с · ціна 100.5
     TEXT
     assert_equal "LONG ETH · 13:42 · ставка закрита · вихід 103", telegram.sent.last[:text]
     assert_equal 2, telegram.sent.size
@@ -2444,7 +2447,7 @@ class LeadWatchAlertsTest < Minitest::Test
     parts = edit.fetch(:text).split("\n\n")
     assert_includes parts.first, "Ціна 102"
     assert_includes parts.first, "оновлено 12:41:07 UTC"
-    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · ставка відкрита · вхід 100 · на сигналі 100.5"],
+    assert_equal ["Хронологія (UTC):", "12:40 · розмір 1 → 2.5", "12:30 · трейдер відкрив позицію · ціна 100", "Сигнал через 20 с · ціна 100.5"],
                  parts[1].lines(chomp: true)
     assert_equal "🟢 LONG ETH · 20×\nВхід 100", parts.last
     assert_equal Bot::PositionCardLabels.opening_keyboard("uk", "42"), edit.fetch(:reply_markup)
@@ -2454,6 +2457,26 @@ class LeadWatchAlertsTest < Minitest::Test
 
     service.refresh_cards
     assert_equal 1, telegram.edits.size, "an unchanged card is not edited again"
+  end
+
+  def test_short_card_separates_price_from_position_move_and_signal_from_trader_entry
+    cards = Bot::PositionCards.new
+    offered_card(cards)
+    opened = { "kind" => "opened", "at" => "2026-12-03T08:53:00Z",
+               "observed_at" => "2026-12-03T08:58:09Z", "signal_price" => "47001" }
+    quote = { "status" => "fresh", "last" => "47124.2", "exchange_updated_at" => "2026-12-03T11:08:28Z" }
+    status = card_status(open_price: "47000", quote: quote, timeline: [opened]).merge("side" => "short")
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    service.refresh_cards
+    body = telegram.edits.last.fetch(:text)
+    assert_equal ["Ціна 47124.2", "Рух для позиції: −0.26% від входу трейдера · −0.26% від сигналу",
+                  "оновлено 11:08:28 UTC"], body.lines(chomp: true).first(3)
+    assert_includes body, "08:53 · трейдер відкрив позицію · ціна 47000\nСигнал через 5 хв 9 с · ціна 47001"
+
+    status = status.merge("timeline" => [opened.merge("observed_at" => nil)])
+    service.refresh_cards
+    assert_includes telegram.edits.last.fetch(:text), "08:53 · трейдер відкрив позицію · ціна 47000\nСигнал · ціна 47001"
   end
 
   def test_an_opening_card_without_its_owner_is_left_as_sent
@@ -2514,7 +2537,7 @@ class LeadWatchAlertsTest < Minitest::Test
     price, history, original = body.split("\n\n")
     assert_includes price, "Ціна 102"
     assert_equal ["12:40 · розмір 1249 → 1250", "12:40 · розмір 1248 → 1249"], history.lines(chomp: true).drop(1).first(2)
-    assert_equal ["…", "12:30 · ставка відкрита · вхід 100"], history.lines(chomp: true).last(2)
+    assert_equal ["…", "12:30 · трейдер відкрив позицію · ціна 100"], history.lines(chomp: true).last(2)
     assert_equal "🟢 LONG ETH · 20×\nВхід 100", original
   end
 
