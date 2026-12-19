@@ -80,4 +80,24 @@ class TradingTelegramAPITest < Minitest::Test
     assert_raises(Client::Error) { @api.send_message(chat_id: 1, text: "🟢") }
     assert_equal 2, @api.calls.size
   end
+
+  def test_a_widget_update_keeps_its_data_when_the_caption_is_unchanged
+    @api.update_btc_widget(1, 9, "{}", "BTC")
+    assert_equal %w[editMessageWidgetData editMessageCaption], @api.calls.map(&:first)
+
+    api = Class.new(Client) do
+      def post(method, payload, **)
+        super
+        raise Client::Error.new("Bad Request: message is not modified", status: 400) if method == "editMessageCaption"
+      end
+    end.new
+    assert api.update_btc_widget(1, 9, "{}", "BTC")
+    other = Class.new(Client) do
+      def post(method, payload, **)
+        super
+        raise Client::Error.new("Bad Request: message to edit not found", status: 400) if method == "editMessageCaption"
+      end
+    end.new
+    assert_raises(Client::Error) { other.update_btc_widget(1, 9, "{}", "BTC") }
+  end
 end

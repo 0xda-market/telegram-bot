@@ -55,6 +55,12 @@ module ZeroXDA::Market::TelegramBot
       transaction(chat_id) { |cards| cards[ref.to_s]&.dup }
     end
 
+    def btc_reply_ref(chat_id, message_id)
+      return unless message_id.is_a?(Integer) && message_id.positive?
+
+      transaction(chat_id) { |cards| cards.find { |_, card| card[:message_id] == message_id }&.first }
+    end
+
     def known_message?(chat_id:, message_id:)
       transaction(chat_id) { |cards| cards.each_value.any? { |card| card[:message_id] == message_id } }
     end

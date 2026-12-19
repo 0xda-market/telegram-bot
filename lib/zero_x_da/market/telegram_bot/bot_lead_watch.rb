@@ -40,7 +40,7 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_trader(message, trader[1])
         return @lead_watch.clear_command(message)
       end
-      return super unless %w[/watch /watch_list /bank /budget /legend /trades].include?(command) && @lead_watch
+      return super unless %w[/watch /watch_list /bank /budget /legend /trades /btc].include?(command) && @lead_watch
 
       case command
       when "/watch"
@@ -51,6 +51,8 @@ module ZeroXDA::Market::TelegramBot
         end
       when "/watch_list"
         @lead_watch.show_watch_list(message)
+      when "/btc"
+        @lead_watch.show_btc(message)
       when "/trades"
         @lead_watch.show_trades(message, argument.to_s.strip)
       when "/budget"
