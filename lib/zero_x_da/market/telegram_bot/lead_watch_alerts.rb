@@ -23,6 +23,7 @@ require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "bot_identity"
 require_relative "telegram_api"
 require_relative "trading_lab_api"
+require_relative "trader_trades"
 
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
@@ -171,6 +172,9 @@ module ZeroXDA::Market::TelegramBot
         undo: "Скасувати",
         undo_expired: "Скасувати вже не можна.",
         watch_usage: "Вкажіть код трейдера з /watch_list, наприклад /watch FE701D3CB0AC0E8F, або відкрийте картку за посиланням у списку.",
+        trades_usage: "Угоди трейдера, найновіші зверху: /trades <код> [MU] [long|short] [7d|30d|90d], наприклад /trades FE701D3CB0AC0E8F MU 30d.",
+        trades_unavailable: "Угоди трейдера зараз недоступні. Спробуйте трохи пізніше.",
+        trades_gone: "Ця сторінка вже не оновлюється. Надішліть /trades ще раз.",
         list_title: "📋 Підписки: %<count>d з %<limit>d",
         list_hint: "Натисніть на ім’я трейдера, щоб відкрити картку та керувати підпискою.",
         list_empty: "Ви ще ні за ким не стежите. Відкрийте пошук трейдерів.",
@@ -322,6 +326,9 @@ module ZeroXDA::Market::TelegramBot
         undo: "Undo",
         undo_expired: "It is too late to undo.",
         watch_usage: "Give a trader code from /watch_list, for example /watch FE701D3CB0AC0E8F, or open the card from a link in the list.",
+        trades_usage: "A trader's trades, newest first: /trades <code> [MU] [long|short] [7d|30d|90d], for example /trades FE701D3CB0AC0E8F MU 30d.",
+        trades_unavailable: "The trader's trades are unavailable right now. Try again a little later.",
+        trades_gone: "This page no longer updates. Send /trades again.",
         list_title: "📋 Subscriptions: %<count>d of %<limit>d",
         list_hint: "Tap a trader’s name to open their card and manage the subscription.",
         list_empty: "You do not follow anyone yet. Open trader discovery.",
@@ -364,7 +371,7 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, bot_username: nil, undo_seconds: UNDO_SECONDS, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, trader_trades: nil, bot_username: nil, undo_seconds: UNDO_SECONDS, clock: -> { Time.now.utc })
       @replay_lock = Mutex.new
       @replay_chats = {}
       @clock = clock
@@ -374,6 +381,7 @@ module ZeroXDA::Market::TelegramBot
       @hub = hub
       @cards = cards
       @close_digest = close_digest
+      @trader_trades = trader_trades
       @lab = trading_lab_api
       @market = market_api
       @telegram = telegram_api
@@ -401,6 +409,7 @@ module ZeroXDA::Market::TelegramBot
     # version only while the offer is open and only once per person), then the position is followed as
     # when its link is opened. Pressing again only shows the same result.
     def take_offer(callback, offer, ref)
+      return trades_offer(callback, offer, ref) if TraderTrades::OFFERS.include?(offer)
       return position_action(callback, offer, ref) if %w[watch hide unwatch].include?(offer)
       return cancel_paper_opening(callback, ref) if offer == "paper_cancel"
       return decide_paper_opening(callback, offer, ref) if %w[paper_entry paper_accept paper_skip].include?(offer)
@@ -956,6 +965,45 @@ module ZeroXDA::Market::TelegramBot
       rescue TelegramAPI::Error => error
         warn "Paper bank message edit failed (#{error.class})"
       end
+    end
+
+    # /trades <code> [instrument] [long|short] [7d|30d|90d]: a page of the trader's closed trades, newest
+    # first, for brokers in their private chat.
+    def show_trades(message, argument)
+      chat = message.fetch("chat")
+      from = message.fetch("from")
+      return unless chat["type"] == "private" && chat["id"] == from["id"]
+
+      locale = locale_of(from["language_code"])
+      chat_id = chat.fetch("id")
+      user = @market.authenticate_telegram(user: from, chat: chat)
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :brokers_only)) unless broker?(user)
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :trades_unavailable)) unless @trader_trades
+
+      query = TraderTrades.parse(argument)
+      return @telegram.send_message(chat_id: chat_id, text: text(locale, :trades_usage)) unless query
+
+      @trader_trades.show(chat_id, query, locale: locale)
+    rescue TradingLabAPI::Error, PrismHubClient::Error, TraderTrades::Gone, ArgumentError => error
+      warn "Trader trades failed (#{error.class})"
+      @telegram.send_message(chat_id: chat_id, text: text(locale, :trades_unavailable)) if chat_id
+    end
+
+    def trades_offer(callback, offer, ref)
+      chat = callback.dig("message", "chat")
+      from = callback.fetch("from")
+      return answer(callback, nil) unless @trader_trades && chat && chat["type"] == "private" && chat["id"] == from["id"]
+
+      locale = locale_of(from["language_code"])
+      return answer(callback, text(locale, :brokers_only)) unless broker?(@market.authenticate_telegram(user: from, chat: chat))
+
+      @trader_trades.press(chat.fetch("id"), callback.dig("message", "message_id"), offer, ref, locale: locale)
+      answer(callback, nil)
+    rescue TraderTrades::Gone
+      answer(callback, text(locale, :trades_gone))
+    rescue TradingLabAPI::Error, PrismHubClient::Error, ArgumentError => error
+      warn "Trader trades page failed (#{error.class})"
+      answer(callback, text(locale, :trades_unavailable))
     end
 
     def show_trader(message, code)

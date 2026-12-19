@@ -312,6 +312,17 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { client.trader_summary("../x") }
   end
 
+  def test_trader_trades_pass_only_the_filters_given
+    with_lab(200, JSON.generate(status: "ok", data: { "trades" => [] })) do |client, seen|
+      assert_equal [], client.trader_trades("FE701D3CB0AC0E8F", instrument: "MU", since: "30d", before: "1797600000000000-2")["trades"]
+      assert_equal "GET /v1/watch/traders/FE701D3CB0AC0E8F/trades?instrument=MU&since=30d&before=1797600000000000-2 HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    [{ instrument: "mu" }, { side: "up" }, { since: "1y" }, { before: "soon" }].each do |bad|
+      assert_raises(ArgumentError) { client.trader_trades("FE701D3CB0AC0E8F", **bad) }
+    end
+  end
+
   def test_trader_scorecard
     card = { verdict: "mixed", trades_measured: 25, follower: { hit_rate_lower_bound: "0.4" } }
     with_lab(200, JSON.generate(status: "ok", data: card)) do |client, seen|

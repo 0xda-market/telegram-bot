@@ -105,6 +105,28 @@ module ZeroXDA::Market::TelegramBot
       receipt
     end
 
+    # Where one of our own records stands (version, status, offers, body, keys), or nil when there is none.
+    def read_record(kind:, subject:)
+      receipt = call("/api/v1/records/read", { "kind" => kind, "subject" => subject })
+      unless receipt["kind"] == kind && receipt["subject"] == subject && receipt["version"].is_a?(Integer) && receipt["body"].is_a?(Hash)
+        raise Unavailable, "Hub record receipt mismatch"
+      end
+      receipt
+    rescue Rejected => error
+      raise unless error.code == "hub.records.not_found"
+
+      nil
+    end
+
+    # Gives one of our records a new body (`superseded`) on top of the version we saw. Raises Rejected
+    # (`hub.records.stale_version`) when it moved on meanwhile.
+    def supersede_record(kind:, subject:, expected:, body:)
+      receipt = call("/api/v1/records/revise", { "kind" => kind, "subject" => subject, "expected" => expected, "event" => "superseded", "body" => body })
+      raise Unavailable, "Hub record receipt mismatch" unless receipt["version"].is_a?(Integer) && receipt["version"] > expected
+
+      receipt
+    end
+
     # Reports that a person (an opaque reference of ours) took an offer a record of ours carries. Raises
     # Rejected with code `hub.records.already_acted`, `hub.records.offer_closed` or `hub.records.not_found`.
     def act_record(kind:, subject:, offer:, actor:)

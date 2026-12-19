@@ -9,6 +9,7 @@ require_relative "telegram_api"
 require_relative "position_card_labels"
 require_relative "position_close_notice"
 require_relative "close_digest"
+require_relative "trader_trades"
 
 module ZeroXDA::Market::TelegramBot
   # The Market bot's side of Prism Hub's bot delivery contract (HttpBotDeliveryGateway):
@@ -50,7 +51,7 @@ module ZeroXDA::Market::TelegramBot
 
     Rejected = Class.new(StandardError)
 
-    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil)
+    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil, trader_trades: nil)
       raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
 
       @app = app
@@ -59,6 +60,8 @@ module ZeroXDA::Market::TelegramBot
       @logger = logger
       @cards = cards
       @close_digest = close_digest
+      # Pages of /trades: their buttons and the page they replace belong to TraderTrades.
+      @trader_trades = trader_trades
       @sent = {}
       @lock = Mutex.new
     end
@@ -100,8 +103,9 @@ module ZeroXDA::Market::TelegramBot
 
       edit = document[EDIT_KEY]
       raise Rejected unless edit.nil? || (edit.is_a?(Integer) && edit.positive?)
-      # Only a message this bot keeps as a position card in this chat may be changed, never any other.
-      raise Rejected if edit && !@cards&.known_message?(chat_id: chat_id, message_id: edit)
+      # Only a message this bot keeps as a position card in this chat may be changed, or the /trades page
+      # it is replacing right now; never any other.
+      raise Rejected if edit && !@cards&.known_message?(chat_id: chat_id, message_id: edit) && !@trader_trades&.expects_edit?(chat_id, edit)
 
       preview = document[PREVIEW_KEY]
       raise Rejected unless preview.nil? || (preview.is_a?(String) && PREVIEW_URL.match?(preview))
@@ -118,6 +122,7 @@ module ZeroXDA::Market::TelegramBot
         offer.is_a?(Hash) && offer.keys.sort == %w[id ref] && OFFER_ID.match?(offer["id"].to_s) && OFFER_REF.match?(offer["ref"].to_s) &&
           (OFFER_LABELS.key?(offer["id"]) || (@close_digest && offer["id"] == "close_details" && list.size == 1))
       end
+      valid ||= @trader_trades&.draws?(list) && list.size <= MAX_OFFERS && list.all? { |offer| offer.keys.sort == %w[id ref] && OFFER_REF.match?(offer["ref"].to_s) }
       raise Rejected unless valid
 
       list
@@ -131,6 +136,8 @@ module ZeroXDA::Market::TelegramBot
 
     # One delivery at a time, so two retries of one key never both send.
     def deliver(chat_id, text, key, offers, edit, preview = nil)
+      return deliver_page(chat_id, text, offers, edit) if @trader_trades&.draws?(offers)
+
       if offers.first&.fetch("id") == "close_details"
         raise Rejected if edit
         return @close_digest.deliver(chat_id, offers.first.fetch("ref"), text)
@@ -171,6 +178,13 @@ module ZeroXDA::Market::TelegramBot
         @sent.shift while @sent.size >= MAX_REMEMBERED
         @sent[key] = message_id
       end
+    end
+
+    # A page Hub delivers when this bot did not ask for it (or no longer waits) is refused, never sent.
+    def deliver_page(chat_id, text, offers, edit)
+      @trader_trades.deliver(chat_id, text, offers, edit)
+    rescue TraderTrades::Unexpected
+      raise Rejected
     end
 
     def deliver_replacement(chat_id, ref, message_id, text, offers, preview)
