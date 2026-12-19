@@ -54,6 +54,8 @@ The Trading Lab tab is available to active client, broker and admin accounts whe
 
 The Mini App uses signed Telegram sessions for `GET /webapp/trading/paper-bank` and `GET /webapp/trading/paper-budget`. `PUT /webapp/trading/paper-budget` changes the same budget as `/budget` in the bot, using the verified Market account for ownership. The browser never supplies an owner or receives raw lab records. Telegram-only card actions, pinning and exit notifications stay in the bot in this slice. No exchange connection or order placement is added.
 
+See the [Trading Lab Mini App implementation handoff](docs/README-trading-lab-mini-app.md) for the current contract, remaining parity work and acceptance checks.
+
 ## Architecture boundary
 
 ```text
