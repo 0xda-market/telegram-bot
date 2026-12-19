@@ -204,6 +204,32 @@ class TraderTradesTest < Minitest::Test
     assert_equal "trader trades: record failed Unavailable\n", @log.string
   end
 
+  def test_overlapping_press_is_refused_before_reading_the_cursor
+    @trades.show(CHAT, @query, locale: "uk")
+    hub = @hub
+    original = hub.method(:supersede_record)
+    trades = @trades
+    ref = @ref
+    rejected = nil
+    hub.define_singleton_method(:supersede_record) do |**options|
+      begin
+        trades.press(CHAT, 101, "trades_refresh", ref, locale: "uk")
+      rescue Trades::Gone => error
+        rejected = error
+      end
+      original.call(**options)
+    end
+    @trades.press(CHAT, 101, "trades_more", @ref, locale: "uk")
+    assert_instance_of Trades::Gone, rejected
+    assert_equal 2, @lab.calls.size
+  end
+
+  def test_a_mismatched_page_is_never_delivered
+    @lab.pages = { nil => page([3], nil).merge("trader_code" => "AAAAAAAAAAAAAAAA") }
+    assert_raises(ArgumentError) { @trades.show(CHAT, @query, locale: "uk") }
+    assert_empty @hub.deliveries
+  end
+
   def test_a_page_that_does_not_fit_the_contract_never_reaches_hub
     @lab.pages = { nil => page([3], nil).merge("schema_version" => "trading-lab.trader-trades.v2") }
     assert_raises(ArgumentError) { @trades.show(CHAT, @query, locale: "uk") }

@@ -106,22 +106,24 @@ hub_token = ENV["PRISM_MARKET_HUB_TOKEN"].to_s
 hub_client = unless hub_base_url.empty? || hub_token.empty?
                ZeroXDA::Market::TelegramBot::PrismHubClient.new(base_url: hub_base_url, token: hub_token)
              end
+require_relative "lib/zero_x_da/market/telegram_bot/trading_telegram_api"
+trading_telegram = ZeroXDA::Market::TelegramBot::TradingTelegramAPI.new(token: bot_token)
 # Which message shows which opening, and how far the person has gone with it.
 position_cards = ZeroXDA::Market::TelegramBot::PositionCards.new(
   state_dir: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "cards")
 )
 require_relative "lib/zero_x_da/market/telegram_bot/close_digest"
 close_digest = ZeroXDA::Market::TelegramBot::CloseDigest.new(
-  telegram: telegram_api, directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "closes")
+  telegram: trading_telegram, directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "closes")
 )
-# /trades: pages of a trader's closed trades, rendered through Prism Hub; needs Trading Lab and Hub.
+# /trades: rendered through Prism Hub; needs Trading Lab and Hub.
 trader_trades = if trading_lab_api && hub_client
-                  ZeroXDA::Market::TelegramBot::TraderTrades.new(lab: trading_lab_api, hub: hub_client, telegram: telegram_api)
+                  ZeroXDA::Market::TelegramBot::TraderTrades.new(lab: trading_lab_api, hub: hub_client, telegram: trading_telegram)
                 end
 # Trader Watch subscription controls for the Market bot.
 lead_watch = if trading_lab_api
                ZeroXDA::Market::TelegramBot::LeadWatchAlerts.new(
-                 trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: telegram_api,
+                 trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: trading_telegram,
                  web_app_url: "#{public_url}/webapp/", list_state_dir: ENV["WATCH_LIST_STATE_DIR"], hub: hub_client,
                  close_digest: close_digest, trader_trades: trader_trades, cards: position_cards, bot_username: telegram_username
                )
@@ -147,7 +149,7 @@ aiaiaiai_login = if deploy_environment == "production"
                  end
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
   aiaiaiai_login: aiaiaiai_login,
-  lead_watch: lead_watch,
+  lead_watch: lead_watch, trading_telegram: trading_telegram,
   special_checkout: special_checkout,
   market_api: market_api,
   telegram_api: telegram_api,
@@ -217,7 +219,7 @@ end
 if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
-    app: bot_app, telegram_api: telegram_api, secret: delivery_secret, close_digest: close_digest, cards: position_cards,
+    app: bot_app, telegram_api: trading_telegram, secret: delivery_secret, close_digest: close_digest, cards: position_cards,
     trader_trades: trader_trades
   )
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(

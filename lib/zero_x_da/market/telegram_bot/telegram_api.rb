@@ -44,7 +44,7 @@ module ZeroXDA::Market::TelegramBot
       payload[:link_preview_options] = link_preview_options if link_preview_options
       payload[:reply_markup] = reply_markup if reply_markup
       payload[:parse_mode] = parse_mode if parse_mode
-      post("sendMessage", payload)
+      post_text("sendMessage", payload)
     end
 
     def send_tracked_message(**options) = send_message(**options)
@@ -54,7 +54,7 @@ module ZeroXDA::Market::TelegramBot
       payload[:link_preview_options] = link_preview_options if link_preview_options
       payload[:reply_markup] = reply_markup if reply_markup
       payload[:parse_mode] = parse_mode if parse_mode
-      post("editMessageText", payload)
+      post_text("editMessageText", payload)
     rescue Error => error
       return nil if error.message.include?("message is not modified")
 
@@ -65,7 +65,7 @@ module ZeroXDA::Market::TelegramBot
     def send_reply(chat_id:, text:, reply_to_message_id:, reply_markup: nil)
       payload = { chat_id: chat_id, text: text, reply_parameters: { message_id: reply_to_message_id, allow_sending_without_reply: true } }
       payload[:reply_markup] = reply_markup if reply_markup
-      post("sendMessage", payload)
+      post_text("sendMessage", payload)
     end
 
     def pin_chat_message(chat_id:, message_id:)
@@ -173,6 +173,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     private
+
+    def post_text(method, payload) = post(method, payload)
 
     def post(method, payload, open_timeout: 5, read_timeout: 10)
       uri = URI.join(@base_url, method)

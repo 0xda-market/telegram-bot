@@ -85,13 +85,22 @@ module ZeroXDA::Market::TelegramBot
       @logger = logger
       @workspaces = {}
       @pending = {}
+      @busy = {}
       @lock = Mutex.new
     end
 
     # Sends (or, with `edit`, replaces) the page in the person's private chat, whose id is their Telegram id.
     def show(chat_id, query, locale:, before: nil, edit: nil)
       ref = self.class.ref(chat_id, query)
+      with_page(chat_id, ref) { show_page(chat_id, query, locale: locale, before: before, edit: edit) }
+    end
+
+    def show_page(chat_id, query, locale:, before:, edit:)
+      ref = self.class.ref(chat_id, query)
       page = @lab.trader_trades(query.code, instrument: query.instrument, side: query.side, since: query.since, before: before)
+      expected_filter = { "instrument" => query.instrument, "side" => query.side, "since" => query.since }
+      raise ArgumentError, "Trading Lab trades query mismatch" unless page["trader_code"] == query.code && page["filter"] == expected_filter
+
       artifact = artifact(chat_id, ref, page, before)
       offers = [(page["next_before"] && { "id" => MORE, "ref" => ref }), { "id" => REFRESH, "ref" => ref }].compact
       workspace = workspace_for(chat_id)
@@ -109,6 +118,10 @@ module ZeroXDA::Market::TelegramBot
     def press(chat_id, message_id, offer, ref, locale:)
       raise Gone, "unknown offer" unless OFFERS.include?(offer)
 
+      with_page(chat_id, ref) { press_page(chat_id, message_id, offer, ref, locale: locale) }
+    end
+
+    def press_page(chat_id, message_id, offer, ref, locale:)
       record = @hub.read_record(kind: KIND, subject: self.class.subject(chat_id, ref))
       body = record&.fetch("body")
       raise Gone, "no such page" unless body && body["message_id"] == message_id
@@ -120,7 +133,7 @@ module ZeroXDA::Market::TelegramBot
       before = offer == MORE ? body["next_before"] : nil
       raise Gone, "no older trades" if offer == MORE && before.nil?
 
-      show(chat_id, query, locale: locale, before: before, edit: message_id)
+      show_page(chat_id, query, locale: locale, before: before, edit: message_id)
     end
 
     # PrismDeliveryEndpoint: whether these offers are a page's buttons.
@@ -146,6 +159,23 @@ module ZeroXDA::Market::TelegramBot
     end
 
     private
+
+    private :show_page, :press_page
+
+    # Reserve the filter before reading Prism and hold it until the new record is saved.
+    def with_page(chat_id, ref)
+      key = [chat_id, ref]
+      @lock.synchronize do
+        raise Gone, "a page is already on its way" if @busy.key?(key)
+
+        @busy[key] = true
+      end
+      begin
+        yield
+      ensure
+        @lock.synchronize { @busy.delete(key) }
+      end
+    end
 
     def replace(chat_id, message_id, text, markup)
       @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: text, reply_markup: markup)
