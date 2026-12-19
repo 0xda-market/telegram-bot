@@ -48,6 +48,14 @@ transient non-JSON responses with exponential backoff. The VPS bot is a persiste
 runtime, so upstream latency is reported through the normal result or error path
 and is never described as the server starting.
 
+## Trading Lab in the Telegram Mini App
+
+The Trading Lab tab is available to active client, broker and admin accounts when Trading Lab is configured. It is paper-only. The shared strategy bank is separate from the user's own virtual budget and accepted paper-plan exposure. Figures are read from Trading Lab, not computed or stored in the browser.
+
+The Mini App uses signed Telegram sessions for `GET /webapp/trading/paper-bank` and `GET /webapp/trading/paper-budget`. `PUT /webapp/trading/paper-budget` changes the same budget as `/budget` in the bot, using the verified Market account for ownership. The browser never supplies an owner or receives raw lab records. Telegram-only card actions, pinning and exit notifications stay in the bot in this slice. No exchange connection or order placement is added.
+
+See the [Trading Lab Mini App implementation handoff](docs/README-trading-lab-mini-app.md) for the current contract, remaining parity work and acceptance checks.
+
 ## Architecture boundary
 
 ```text

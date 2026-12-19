@@ -298,6 +298,11 @@ export function createTelegramTransport({
         }
       }
     },
+    paperBank() { return requestResource("/trading/paper-bank"); },
+    paperBudget() { return requestResource("/trading/paper-budget"); },
+    setPaperBudget(budget) {
+      return requestResource("/trading/paper-budget", { method: "PUT", body: JSON.stringify({ budget }) });
+    },
     // Read-only OKX leaderboard through the bot's private Trading Lab adapter.
     tradingLeaders(query = {}) {
       const params = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]));
