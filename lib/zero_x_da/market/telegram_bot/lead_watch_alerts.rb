@@ -13,6 +13,7 @@ require "prism_bot_core"
 
 require_relative "namespace"
 require_relative "bank_replay"
+require_relative "btc_preview"
 require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
@@ -28,6 +29,7 @@ require_relative "trader_trades"
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
     include BankReplay
+    include BtcPreview
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
@@ -2257,6 +2259,7 @@ module ZeroXDA::Market::TelegramBot
                  following_text(locale, status.fetch("instrument"), current[:observing] ? nil : status["plan"], status)
                end
         render_following_card(chat_id, ref, current, body)
+        update_btc(chat_id, ref, current, status) if current[:btc_preview]
         announce_timeline(chat_id, ref, @cards.find(chat_id: chat_id, ref: ref) || current, status)
       rescue TelegramAPI::Error => error
         raise unless mark_card_unavailable(chat_id, ref, error)
@@ -2282,6 +2285,7 @@ module ZeroXDA::Market::TelegramBot
         next unless current && current[:state] == "offered" && !current[:replacing]
 
         locale = current[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+        update_btc(chat_id, ref, current, status) if current[:btc_preview]
         body = offered_text(locale, status, current.fetch(:opening_text))
         digest = Digest::SHA256.hexdigest(body)
         next if digest == current[:digest]

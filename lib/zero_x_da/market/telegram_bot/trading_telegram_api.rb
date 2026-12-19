@@ -12,6 +12,16 @@ module ZeroXDA::Market::TelegramBot
                (0x1F550..0x1F55B).map { |code| code.chr(Encoding::UTF_8) })
               .map { |glyph| glyph.delete("\uFE0F") }.uniq.freeze
 
+    def send_btc_widget(chat_id, html, data, caption)
+      post("sendWidget", { chat_id: chat_id, html: html, chat_data: data, caption: caption, disable_notification: true })
+    end
+
+    def update_btc_widget(chat_id, message_id, data, caption)
+      target = { chat_id: chat_id, message_id: message_id }
+      post("editMessageWidgetData", target.merge(chat_data: data))
+      post("editMessageCaption", target.merge(caption: caption))
+    end
+
     def initialize(token:, pack: ENV.fetch("TRADING_LAB_EMOJI_PACK", "RestrictedEmoji"))
       super(token: token)
       @pack = pack.strip

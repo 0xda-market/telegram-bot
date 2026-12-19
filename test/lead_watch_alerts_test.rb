@@ -2377,6 +2377,50 @@ class LeadWatchAlertsTest < Minitest::Test
     [service, telegram, trades]
   end
 
+  def test_private_btc_reply_keeps_one_widget_and_separate_price_anchors
+    require "zlib"
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1), opening_text: "BTC", locale: "uk")
+    quote = { "status" => "fresh", "last" => "102", "exchange_updated_at" => "2026-12-19T10:00:00Z" }
+    status = card_status(instrument: "BTC-USDT-SWAP", quote: quote, timeline: [{ "kind" => "opened", "signal_price" => "101",
+                                                                              "at" => "2026-12-19T09:55:00Z" }])
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    widgets = []
+    telegram.define_singleton_method(:send_btc_widget) { |*args| widgets << args; { "message_id" => 88 } }
+    telegram.define_singleton_method(:update_btc_widget) { |*args| widgets << args }
+    reply = trades_message.merge("reply_to_message" => { "message_id" => 77 })
+    service.show_btc(reply.merge("chat" => { "id" => 1, "type" => "group" }))
+    assert_empty widgets
+    service.show_btc(reply)
+    assert_equal 1, widgets.size
+    assert_operator Zlib::Deflate.deflate(widgets[0][1], 9).bytesize, :<=, 4096
+    assert_includes widgets[0].last, "Вхід трейдера · 100.0"
+    assert_includes widgets[0].last, "Ціна на момент сигналу · 101"
+    assert_includes widgets[0].last, "10:00:00 UTC"
+    quote.merge!("last" => "103", "exchange_updated_at" => "2026-12-19T10:01:00Z")
+    service.refresh_cards
+    assert_equal 88, widgets.last[1]
+    assert_equal %w[102 103], JSON.parse(widgets.last[2]).fetch("p").map(&:last)
+    assert_equal 77, cards.find(chat_id: 1, ref: "17")[:message_id]
+  end
+
+  def test_btc_without_signal_or_with_unsupported_widget_keeps_text
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1))
+    status = card_status(instrument: "BTC-USDT-SWAP", quote: { "last" => "102", "status" => "fresh", "fetched_at" => "2026-12-19T10:00:00Z" })
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    reply = trades_message.merge("reply_to_message" => { "message_id" => 77 })
+    service.show_btc(reply)
+    assert_includes telegram.sent.last[:text], "Ціна на момент сигналу · —"
+    status["timeline"] = [{ "kind" => "opened", "signal_price" => "101" }]
+    telegram.define_singleton_method(:send_btc_widget) { |*| raise Bot::TelegramAPI::Error.new("unsupported", status: 400) }
+    service.show_btc(reply)
+    assert_includes telegram.sent.last[:text], "Ціна на момент сигналу · 101"
+    assert_nil cards.find(chat_id: 1, ref: "17")[:btc_preview]
+  end
+
   def trades_message(from: 1, type: "private")
     { "text" => "/trades", "from" => { "id" => from, "language_code" => "uk" }, "chat" => { "id" => from, "type" => type } }
   end
