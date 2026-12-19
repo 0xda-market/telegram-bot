@@ -35,6 +35,21 @@ class TelegramMiniAppTest < Minitest::Test
       }
     end
 
+    def paper_bank(init_data:)
+      @requests << [:bank, init_data]
+      { "data" => { "equity" => "105" } }
+    end
+
+    def paper_budget(init_data:)
+      @requests << [:budget, init_data]
+      { "data" => { "budget" => nil } }
+    end
+
+    def set_paper_budget(init_data:, amount:)
+      @requests << [:set_budget, init_data, amount]
+      { "data" => { "budget" => amount } }
+    end
+
     def paper_replay(init_data:, events:, options: {})
       @requests << [:paper_replay, init_data, events, options]
       { "data" => { "equity" => "1000.0", "net_pnl" => "0.0" } }
@@ -330,6 +345,17 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal 200, response.status
     assert_equal "running", JSON.parse(response.body).dig("data", "state")
     assert_equal [[:start_trading_copy_job, "signed-init-data", "9A8534AB09862774", {}], [:trading_copy_job, "signed-init-data", id]], @service.requests
+  end
+
+  def test_paper_bank_and_budget_routes_and_auth_boundary
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed-init-data" }
+    assert_equal "105", JSON.parse(@client.get("/webapp/trading/paper-bank", headers).body).dig("data", "equity")
+    assert_equal 200, @client.get("/webapp/trading/paper-budget", headers).status
+    saved = @client.put("/webapp/trading/paper-budget", headers.merge(input: '{"budget":"250.5"}'))
+    assert_equal 200, saved.status
+    assert_equal "250.5", JSON.parse(saved.body).dig("data", "budget")
+    assert_equal 422, @client.put("/webapp/trading/paper-budget", headers.merge(input: '{"budget":"250.5","owner":"other"}')).status
+    assert_equal [[:bank, "signed-init-data"], [:budget, "signed-init-data"], [:set_budget, "signed-init-data", "250.5"]], @service.requests
   end
 
   def test_trading_leaders_uses_signed_session_and_query
