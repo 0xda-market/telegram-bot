@@ -16,9 +16,11 @@ module ZeroXDA::Market::TelegramBot
         <line id="entry" x1="8" x2="292" stroke="#3688ed" stroke-width="2"/>
         <line id="signal" x1="8" x2="292" stroke="#dd9024" stroke-width="2" stroke-dasharray="5 4"/>
         <polyline id="plot" fill="none" stroke="#15a58a" stroke-width="2.5"/>
+        <circle id="entryDot" cx="8" r="4" fill="#3688ed"/>
+        <rect id="signalBox" x="288" width="8" height="8" fill="#dd9024"/>
         <circle id="last" r="4" fill="#15a58a"/>
       </svg>
-      <button id="a">Вхід трейдера</button> <button id="b">Сигнал</button>
+      <button id="a">● Вхід трейдера</button> <button id="b">■ Сигнал</button>
       <div id="detail"></div>
       <script>
       const W=window.TelegramWidget, el=id=>document.getElementById(id);
@@ -27,12 +29,14 @@ module ZeroXDA::Market::TelegramBot
         const d=JSON.parse(W.chatData), p=d.p, end=p[p.length-1];
         const values=[+d.e,+d.s,...p.map(v=>+v[1])], lo=Math.min(...values), hi=Math.max(...values);
         const y=v=>hi===lo?54:98-88*(v-lo)/(hi-lo);
-        const x=t=>end[0]===p[0][0]?150:8+284*(t-p[0][0])/(end[0]-p[0][0]);
+        const x=t=>end[0]===p[0][0]?150:16+268*(t-p[0][0])/(end[0]-p[0][0]);
         ['entry','signal'].forEach((id,i)=>{
           const line=el(id);
           line.setAttribute('y1',String(y(values[i])));
           line.setAttribute('y2',String(y(values[i])));
         });
+        el('entryDot').setAttribute('cy',String(y(values[0])));
+        el('signalBox').setAttribute('y',String(y(values[1])-4));
         el('plot').setAttribute('points',p.map(v=>x(v[0])+','+y(+v[1])).join(' '));
         el('last').setAttribute('cx',String(x(end[0])));
         el('last').setAttribute('cy',String(y(+end[1])));
