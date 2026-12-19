@@ -276,6 +276,24 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader scorecard")
     end
 
+    TRADES_INSTRUMENT = /\A[A-Z0-9]{1,20}(?:-[A-Z0-9]{1,20}){0,3}\z/
+    TRADES_PERIODS = %w[7d 30d 90d].freeze
+    TRADES_CURSOR = /\A[0-9]{1,20}-[0-9]{1,24}\z/
+
+    # One page (20) of the trader's closed trades, newest close first (trading-lab.trader-trades.v1),
+    # filtered by instrument or its base, side and period; `before` is the previous page's `next_before`.
+    def trader_trades(unique_code, instrument: nil, side: nil, since: nil, before: nil)
+      raise ArgumentError, "invalid instrument" unless instrument.nil? || TRADES_INSTRUMENT.match?(instrument)
+      raise ArgumentError, "invalid side" unless side.nil? || %w[long short].include?(side)
+      raise ArgumentError, "invalid period" unless since.nil? || TRADES_PERIODS.include?(since)
+      raise ArgumentError, "invalid cursor" unless before.nil? || TRADES_CURSOR.match?(before)
+
+      uri = endpoint("/v1/watch/traders/#{watch_code!(unique_code)}/trades")
+      query = { "instrument" => instrument, "side" => side, "since" => since, "before" => before }.compact
+      uri.query = URI.encode_www_form(query) unless query.empty?
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "trader trades")
+    end
+
     # A trader's return over 7, 30 and 90 days and his latest position with its result; `windows: false`
     # asks for the latest position only. Trading Lab reads OKX at its own pace, so the wait is bounded.
     def trader_activity(unique_code, windows: true)

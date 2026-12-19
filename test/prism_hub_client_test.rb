@@ -114,4 +114,19 @@ class PrismHubClientTest < Minitest::Test
     assert_equal "hub.records.already_acted", error.code
     assert_nil assert_raises(Hub::Rejected) { hub.act_record(kind: "market.position-opening", subject: "opening-7", offer: "follow", actor: "a") }.code
   end
+
+  def test_our_own_record_is_read_back_and_given_a_new_body_and_a_missing_one_is_nil
+    standing = ok("kind" => "trading.trader-trades", "subject" => "tt-1", "version" => 2, "status" => "open", "offers" => [],
+                  "body" => { "message_id" => 7 }, "keys" => ["T1"])
+    missing = [404, JSON.generate("error" => { "code" => "hub.records.not_found" })]
+    hub = build([standing, missing, ok("kind" => "trading.trader-trades", "subject" => "tt-1", "version" => 3)])
+
+    assert_equal({ "message_id" => 7 }, hub.read_record(kind: "trading.trader-trades", subject: "tt-1")["body"])
+    assert_equal ["https://api.aiaiaiai.org/prism-hub/api/v1/records/read", { "kind" => "trading.trader-trades", "subject" => "tt-1" }],
+                 @calls.fetch(0).values_at(0, 2)
+    assert_nil hub.read_record(kind: "trading.trader-trades", subject: "tt-2")
+    assert_equal 3, hub.supersede_record(kind: "trading.trader-trades", subject: "tt-1", expected: 2, body: { "message_id" => 8 })["version"]
+    assert_equal({ "kind" => "trading.trader-trades", "subject" => "tt-1", "expected" => 2, "event" => "superseded", "body" => { "message_id" => 8 } },
+                 @calls.fetch(2).last)
+  end
 end

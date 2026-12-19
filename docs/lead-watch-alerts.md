@@ -172,3 +172,20 @@ public fields per kind (nested stake, quote and record included) before it reach
 fit its kind is acknowledged `undeliverable` without being sent. `suggestion` notifications use the other feed
 and are not carried by this relay.
 
+
+## /trades
+
+`/trades <code> [MU] [long|short] [7d|30d|90d]` (brokers and admins, private chat; the words after the code in
+any order, each once) shows one page of the trader's closed trades, newest close first, under a summary of every
+trade the filter admits. The path is the same as for trader news: Trading Lab gives the page
+(`GET /v1/watch/traders/<code>/trades`, `trading-lab.trader-trades.v1`), the bot rebuilds it from a fixed list of
+fields and hands it to Prism Hub as a `trading.trader-trades` artifact, Porter renders it, and Hub delivers it back
+to this bot's endpoint, which draws **⬇️ Ще 20** (only while older trades exist) and **🔄 Оновити**.
+
+What the page shows (trader, filter, cursor and the message it is in) is a Prism record of kind
+`trading.trader-trades`, issued on the first page and superseded on every later one. Its subject is a digest of
+the chat and the button's number and names no person. A press reads the record back
+(`POST /api/v1/records/read`) and replaces the same message with the next older page, or the newest one again;
+the bot keeps no copy. A press on a message that is not the record's page is answered «Ця сторінка вже не
+оновлюється». If Prism cannot keep the record, the page is still shown and the failure is logged; only its
+buttons will not find it. Pages never repeat or reorder: a trade closed meanwhile shows on top after Оновити.
