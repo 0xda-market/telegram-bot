@@ -109,13 +109,16 @@ module ZeroXDA::Market::TelegramBot
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
         card_live: "Ціна %<price>s",
-        card_live_entry: " · %<move>s від входу %<entry>s",
-        card_live_signal: " · %<move>s від сигналу %<signal>s",
+        card_live_move: "Рух для позиції: %<moves>s",
+        card_live_entry: "%<move>s від входу трейдера",
+        card_live_signal: "%<move>s від сигналу",
         card_live_at: "оновлено %<at>s UTC",
         card_lasted: "Тривала %<duration>s",
         card_timeline: "Хронологія (UTC):",
-        event_opened: "ставка відкрита · вхід %<entry>s",
-        event_opened_signal: " · на сигналі %<signal>s",
+        event_opened: "трейдер відкрив позицію · ціна %<entry>s",
+        event_opened_no_price: "трейдер відкрив позицію",
+        event_opened_signal: "Сигнал · ціна %<signal>s",
+        event_opened_signal_delay: "Сигнал через %<delay>s · ціна %<signal>s",
         event_updated: "розмір %<before>s → %<after>s",
         event_revealed: "трейдер показав позицію",
         event_disappeared: "позиція зникла · чекаємо підтвердження закриття",
@@ -263,13 +266,16 @@ module ZeroXDA::Market::TelegramBot
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
         card_live: "Price %<price>s",
-        card_live_entry: " · %<move>s from entry %<entry>s",
-        card_live_signal: " · %<move>s from signal %<signal>s",
+        card_live_move: "Move for this position: %<moves>s",
+        card_live_entry: "%<move>s from trader entry",
+        card_live_signal: "%<move>s from signal",
         card_live_at: "updated %<at>s UTC",
         card_lasted: "Lasted %<duration>s",
         card_timeline: "Timeline (UTC):",
-        event_opened: "position opened · entry %<entry>s",
-        event_opened_signal: " · at the signal %<signal>s",
+        event_opened: "trader opened the position · price %<entry>s",
+        event_opened_no_price: "trader opened the position",
+        event_opened_signal: "Signal · price %<signal>s",
+        event_opened_signal_delay: "Signal after %<delay>s · price %<signal>s",
         event_updated: "size %<before>s → %<after>s",
         event_revealed: "the trader revealed the position",
         event_disappeared: "position gone · waiting for the close to be confirmed",
@@ -2426,12 +2432,14 @@ module ZeroXDA::Market::TelegramBot
       entry = status["open_price"]
       return unless price
 
-      line = format(text(locale, :card_live), price: plain(price))
-      line += format(text(locale, :card_live_entry), move: percent(signed_move(status, price)), entry: plain(entry)) if entry
+      lines = [format(text(locale, :card_live), price: plain(price))]
+      moves = []
+      moves << format(text(locale, :card_live_entry), move: percent(signed_move(status, price))) if entry
       signal = signal_price(status)
-      line += format(text(locale, :card_live_signal), move: percent(signed_move(status, price, from: signal)), signal: plain(signal)) if signal
+      moves << format(text(locale, :card_live_signal), move: percent(signed_move(status, price, from: signal))) if signal
+      lines << format(text(locale, :card_live_move), moves: moves.join(" · ")) unless moves.empty?
       stamp = quote["exchange_updated_at"] || quote["fetched_at"]
-      [line, format(text(locale, :card_live_at), at: stamp ? Time.parse(stamp).utc.strftime("%H:%M:%S") : "—")]
+      lines << format(text(locale, :card_live_at), at: stamp ? Time.parse(stamp).utc.strftime("%H:%M:%S") : "—")
     end
 
     def signal_price(status)
@@ -2475,14 +2483,35 @@ module ZeroXDA::Market::TelegramBot
     def event_text(locale, status, entry)
       case entry.fetch("kind")
       when "opened"
-        words = format(text(locale, :event_opened), entry: plain(status["open_price"]))
-        entry["signal_price"] ? words + format(text(locale, :event_opened_signal), signal: plain(entry["signal_price"])) : words
+        price = status["open_price"]
+        words = price ? format(text(locale, :event_opened), entry: plain(price)) : text(locale, :event_opened_no_price)
+        signal = entry["signal_price"]
+        return words unless signal
+
+        delay = signal_delay_words(locale, entry)
+        label = delay ? :event_opened_signal_delay : :event_opened_signal
+        "#{words}\n#{format(text(locale, label), signal: plain(signal), delay: delay)}"
       when "updated" then format(text(locale, :event_updated), before: plain(entry["previous_size"]), after: plain(entry["size"]))
       when "revealed" then text(locale, :event_revealed)
       when "disappeared" then text(locale, :event_disappeared)
       when "closed" then format(text(locale, :event_closed), exit: plain(entry["close_price"] || status["close_price"]))
       else entry.fetch("kind")
       end
+    end
+
+    def signal_delay_words(locale, entry)
+      return unless entry["observed_at"].is_a?(String)
+
+      seconds = (Time.iso8601(entry["observed_at"]) - Time.iso8601(entry.fetch("at"))).to_i
+      return if seconds.negative?
+
+      hours, rest = seconds.divmod(3600)
+      minutes, secs = rest.divmod(60)
+      h, m, s = locale == "en" ? %w[h min s] : %w[год хв с]
+      [hours.positive? ? "#{hours} #{h}" : nil, minutes.positive? ? "#{minutes} #{m}" : nil,
+       (secs.positive? || seconds.zero?) ? "#{secs} #{s}" : nil].compact.join(" ")
+    rescue ArgumentError
+      nil
     end
 
     # Each status the card has not told yet goes out once as a reply to the card. A card that never counted its
