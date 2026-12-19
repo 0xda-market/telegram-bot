@@ -159,6 +159,14 @@ When Trading Lab confirms the trader's close, the accepted card shows the exit a
 short reply asking the user to close the paper copy. The reply includes the trader's exit price when
 reported by OKX. A pin Telegram refuses at close does not hold back that reply. **I closed it** acknowledges the reminder and unpins the card.
 
+Every opening becomes such a card, even when Hub refuses its record (the refusal is logged and only
+the record is skipped). Until someone acts on it, the card refreshes every minute from Trading Lab's
+`opening_status`: the public ticker price and update time on top, the timeline newest first («ставка
+відкрита» at the bottom), then the original opening text, with the same buttons. The ticker stays visible
+when the trader’s entry is unknown. If the card reaches Telegram’s text limit, middle events are omitted
+from the card. When the trader closes, the relay replaces the card with the full close and the delivery
+endpoint sends a short reply, «⏹ Трейдер … закрив». The persisted receipt deduplicates replies.
+
 Delivery is at least once. Nothing here places or copies an order. Each item is rebuilt from a fixed list of
 public fields per kind (nested stake, quote and record included) before it reaches Hub, and one that does not
 fit its kind is acknowledged `undeliverable` without being sent. `suggestion` notifications use the other feed

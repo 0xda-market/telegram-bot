@@ -24,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
   class PrismDeliveryEndpoint
     PATH = "/api/v1/delivery"
     MAX_BODY_BYTES = 16 * 1024
-    MAX_TEXT_CHARS = 4096
+    MAX_TEXT_CHARS = TelegramAPI::MAX_TEXT_CHARS
     MAX_REMEMBERED = 10_000
     KEYS = %w[chat_id idempotency_key message_thread_id text].freeze
     # Hub may add the actions a person can take on the message. This bot draws one button for each:
@@ -197,9 +197,13 @@ module ZeroXDA::Market::TelegramBot
           @cards.annotate(chat_id, ref, close_rendered: true)
         end
 
-        # Porter already supplies a compact instrument/side/status headline.
-        PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref,
-                                   text: text.strip.lines.first.strip[0, 250])
+        notice = if card[:close_trader]
+                   locale = card[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+                   format(PositionCardLabels.text(locale, :replaced_close), who: card.fetch(:close_trader))
+                 else
+                   text.strip.lines.first.strip
+                 end
+        PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref, text: notice[0, 250])
         message_id
       end
     end
@@ -210,13 +214,11 @@ module ZeroXDA::Market::TelegramBot
         unless card
           # The language is the one the person last used on a card in this chat; a first card has none yet.
           locale = @cards.locale_of(chat_id)
-          buttons = { inline_keyboard: [
-            [{ text: PositionCardLabels.text(locale, :entry), callback_data: "o:paper_entry:#{ref}" }],
-            [{ text: PositionCardLabels.text(locale, :watch), callback_data: "o:watch:#{ref}" },
-             { text: PositionCardLabels.text(locale, :hide), callback_data: "o:hide:#{ref}" }]
-          ] }
+          buttons = PositionCardLabels.opening_keyboard(locale, ref)
           message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons, **preview_option(preview))
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
+          # The card is refreshed later with updates above this text, so it keeps the opening as delivered.
+          card = @cards.annotate(chat_id, ref, opening_text: text, **(preview ? { opening_preview: preview } : {})) || card
         end
 
         card.fetch(:message_id)

@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "stringio"
 require "zero_x_da/market/telegram_bot/prism_opening_relay"
+require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
@@ -437,7 +438,7 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal [{ "id" => 7, "outcome" => "sent" }], @lab.acks
   end
 
-  def test_an_opening_whose_record_hub_refuses_goes_out_without_the_follow_button_and_says_why
+  def test_an_opening_whose_record_hub_refuses_is_still_a_card_and_the_refusal_is_logged
     [[Hub::Rejected.new("invalid", code: "hub.records.request.invalid", status: 422), "http_422 rejected hub.records.request.invalid"],
      [Hub::Denied.new("records denied", status: 403), "http_403 denied"],
      [Hub::Unavailable.new("down", status: 503), "http_503 unavailable"],
@@ -446,7 +447,8 @@ class PrismOpeningRelayTest < Minitest::Test
       subject = relay(rows: [row(1), v2_row(7), streak_row(3)], hub: FakeHub.new.tap { |hub| hub.issue_failure = failure }, log: logs)
       assert_equal 3, subject.deliver_pending
       assert_equal [1, 7, 3].map { |id| { "id" => id, "outcome" => "sent" } }, @lab.acks
-      assert_equal [[], [], []], @hub.offered, "no follow button without its record"
+      assert_equal [[{ "id" => "follow", "ref" => "1" }], [{ "id" => "follow", "ref" => "7" }], []], @hub.offered,
+                   "the card's own buttons never use Hub's record, so an opening stays a card without it"
       assert_includes logs.string, "record failed #{logged}"
       refute_includes logs.string, "records denied"
     end
@@ -537,6 +539,54 @@ class PrismOpeningRelayTest < Minitest::Test
     subject.deliver_pending
 
     assert_equal [9, nil], @hub.edits, "the known card is changed; a close without one is sent anew"
+  end
+
+  def test_a_delivered_opening_card_learns_whose_opening_it_shows
+    cards = Bot::PositionCards.new
+    @lab = FakeLab.new([row(7)])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    @hub.on_deliver = ->(_workspace, _opening) { cards.remember(chat_id: 42, ref: "7", message_id: 70) }
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards,
+                               clock: -> { 0 }, now: -> { BEFORE_EXPIRY }).deliver_pending
+
+    assert_equal OWNER.call("u-1"), cards.find(chat_id: 42, ref: "7")[:owner]
+  end
+
+  def test_a_replaced_card_gets_one_trader_named_reply_through_the_delivery_endpoint
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    edits = []
+    replies = []
+    telegram = Object.new
+    telegram.define_singleton_method(:edit_message_text) { |**message| edits << message }
+    telegram.define_singleton_method(:send_reply) do |**message|
+      replies << message
+      { "message_id" => 10 }
+    end
+    endpoint = Bot::PrismDeliveryEndpoint.new(app: ->(_env) { [404, {}, []] }, telegram_api: telegram,
+                                              secret: "test-secret", cards: cards, logger: nil)
+    client = Rack::MockRequest.new(endpoint)
+    labelled = close_row(2).merge("opening_notification_id" => "5")
+    labelled["artifact"]["payload"]["owner_label"] = "hay***@naver.com"
+    @lab = FakeLab.new([labelled])
+    @market = FakeMarket.new([user("u-1")])
+    @hub = FakeHub.new
+    @hub.on_deliver = lambda do |_workspace, _opening|
+      response = client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json",
+                             "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => "test-secret",
+                             input: JSON.generate("chat_id" => 42, "message_thread_id" => nil, "idempotency_key" => "a" * 64,
+                                                  "edit_message_id" => @hub.edits.last, "text" => "⏹ LONG BTC · трейдер закрив"))
+      assert_equal 200, response.status
+    end
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub,
+                                         logger: StringIO.new, cards: cards, clock: -> { 0 })
+    assert_equal 1, subject.deliver_pending
+    assert_equal 1, subject.deliver_pending, "a repeated close gets acknowledged without another delivery"
+
+    assert_equal [9], edits.map { |edit| edit.fetch(:message_id) }
+    assert_equal [{ chat_id: 42, reply_to_message_id: 9, text: "⏹ Трейдер hay***@naver.com (…0E8F) закрив" }], replies
+    assert_equal :sent, cards.find(chat_id: 42, ref: "5")[:close_notice]
   end
 
   def test_a_hub_that_refuses_an_edit_does_not_send_a_duplicate

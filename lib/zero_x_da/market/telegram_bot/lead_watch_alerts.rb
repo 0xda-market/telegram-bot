@@ -107,7 +107,8 @@ module ZeroXDA::Market::TelegramBot
         card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
-        card_live: "Ціна %<price>s · %<move>s від входу %<entry>s",
+        card_live: "Ціна %<price>s",
+        card_live_entry: " · %<move>s від входу %<entry>s",
         card_live_signal: " · %<move>s від сигналу %<signal>s",
         card_live_at: "оновлено %<at>s UTC",
         card_lasted: "Тривала %<duration>s",
@@ -257,7 +258,8 @@ module ZeroXDA::Market::TelegramBot
         card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
-        card_live: "Price %<price>s · %<move>s from entry %<entry>s",
+        card_live: "Price %<price>s",
+        card_live_entry: " · %<move>s from entry %<entry>s",
         card_live_signal: " · %<move>s from signal %<signal>s",
         card_live_at: "updated %<at>s UTC",
         card_lasted: "Lasted %<duration>s",
@@ -718,10 +720,12 @@ module ZeroXDA::Market::TelegramBot
     def refresh_cards
       return unless @cards
 
-      @cards.each_in("following", "closing", "stopping").each do |chat_id, ref, card|
+      @cards.each_in("offered", "following", "closing", "stopping").each do |chat_id, ref, card|
         next if card[:replacing] # The relay owns the close of an unaccepted offer.
 
-        if card[:state] == "stopping"
+        if card[:state] == "offered"
+          refresh_offered_card(chat_id, ref, card)
+        elsif card[:state] == "stopping"
           @cards.with_card_lock(chat_id, ref) do
             current = @cards.find(chat_id: chat_id, ref: ref)
             finish_stopping(chat_id, ref, current) if current[:state] == "stopping"
@@ -2211,6 +2215,48 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
+    # An opening nobody acted on yet stays the same message: the newest state on top, the timeline newest
+    # first, the opening as delivered below, its buttons unchanged. Its close belongs to the relay, which
+    # replaces the whole card; a close the relay never brings stops the refreshing after its grace.
+    def refresh_offered_card(chat_id, ref, card)
+      return unless card[:owner] && card[:opening_text] && card[:live] != false
+
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return unless status
+
+      if status["status"] == "closed"
+        closed_at = status["exchange_closed_at"] && Time.parse(status["exchange_closed_at"])
+        @cards.annotate(chat_id, ref, live: false) if closed_at.nil? || @clock.call - closed_at > RELAY_GRACE_SECONDS
+        return
+      end
+      @cards.with_card_lock(chat_id, ref) do
+        current = @cards.find(chat_id: chat_id, ref: ref)
+        next unless current && current[:state] == "offered" && !current[:replacing]
+
+        locale = current[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+        body = offered_text(locale, status, current.fetch(:opening_text))
+        digest = Digest::SHA256.hexdigest(body)
+        next if digest == current[:digest]
+
+        preview = current[:opening_preview]
+        begin
+          @telegram.edit_message_text(chat_id: chat_id, message_id: current.fetch(:message_id), text: body,
+                                      reply_markup: PositionCardLabels.opening_keyboard(locale, ref),
+                                      **(preview ? { link_preview_options: preview } : {}))
+        rescue TelegramAPI::Error => error
+          raise unless error.message.match?(/message is not modified/i)
+        end
+        @cards.annotate(chat_id, ref, digest: digest)
+      rescue TelegramAPI::Error => error
+        raise unless mark_card_unavailable(chat_id, ref, error)
+      end
+    end
+
+    def offered_text(locale, status, opening)
+      live = live_lines(locale, status)
+      position_card_text(locale, status, header: live&.join("\n"), footer: opening)
+    end
+
     def render_following_card(chat_id, ref, card, body)
       message_id = card.fetch(:message_id)
       digest = Digest::SHA256.hexdigest(body)
@@ -2261,9 +2307,9 @@ module ZeroXDA::Market::TelegramBot
       words = card_words(status)
       message_id = card.fetch(:message_id)
       lasted = lasted_line(locale, status)
-      history = timeline_text(locale, status)
       if card[:copying]
-        body = [[format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n"), history].compact.join("\n\n")
+        header = [format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n")
+        body = position_card_text(locale, status, header: header)
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
         edit_message(chat_id, message_id, body, keyboard)
         pin_closed_card(chat_id, ref, card)
@@ -2272,7 +2318,8 @@ module ZeroXDA::Market::TelegramBot
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
         unpin_observation(chat_id, message_id) if card[:observing]
-        body = [[format(text(locale, :card_observed), **words), lasted].compact.join("\n"), history].compact.join("\n\n")
+        header = [format(text(locale, :card_observed), **words), lasted].compact.join("\n")
+        body = position_card_text(locale, status, header: header)
         edit_message(chat_id, message_id, body, nil)
         notify_card_close(chat_id, ref, card, status, locale, words)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
@@ -2320,7 +2367,7 @@ module ZeroXDA::Market::TelegramBot
           lines << format(text(locale, :card_trader), mark: plain(mark), entry: plain(entry), move: percent(signed_move(status, mark)), at: at)
         end
       end
-      [lines.join("\n"), timeline_text(locale, status)].compact.join("\n\n")
+      position_card_text(locale, status, header: lines.join("\n"))
     end
 
     # The newest part of a living card: the contract's public ticker now, its move from the trader's entry and
@@ -2329,9 +2376,10 @@ module ZeroXDA::Market::TelegramBot
       quote = status["quote"]
       price = quote.is_a?(Hash) && quote["status"] == "fresh" ? quote["last"] : nil
       entry = status["open_price"]
-      return unless price && entry
+      return unless price
 
-      line = format(text(locale, :card_live), price: plain(price), move: percent(signed_move(status, price)), entry: plain(entry))
+      line = format(text(locale, :card_live), price: plain(price))
+      line += format(text(locale, :card_live_entry), move: percent(signed_move(status, price)), entry: plain(entry)) if entry
       signal = signal_price(status)
       line += format(text(locale, :card_live_signal), move: percent(signed_move(status, price, from: signal)), signal: plain(signal)) if signal
       stamp = quote["exchange_updated_at"] || quote["fetched_at"]
@@ -2342,12 +2390,34 @@ module ZeroXDA::Market::TelegramBot
       Array(status["timeline"]).find { |entry| entry["kind"] == "opened" }&.fetch("signal_price", nil)
     end
 
-    # What happened to the position, newest first. Nil when the lab gave no timeline.
-    def timeline_text(locale, status)
-      timeline = Array(status["timeline"])
-      return if timeline.empty?
+    # Keep the newest events first and the original opening at the bottom. When space runs out, omit
+    # middle rows and retain the opening summary below the timeline as far as it fits.
+    def position_card_text(locale, status, header:, footer: nil)
+      limit = TelegramAPI::MAX_TEXT_CHARS
+      rows = Array(status["timeline"]).reverse.map { |entry| timeline_line(locale, status, entry) }
+      return [header, footer].compact.join("\n\n")[0, limit] if rows.empty?
 
-      [text(locale, :card_timeline), *timeline.reverse.map { |entry| timeline_line(locale, status, entry) }].join("\n")
+      title = text(locale, :card_timeline)
+      body = [header, [title, *rows].join("\n"), footer].compact.join("\n\n")
+      return body if body.length <= limit
+
+      anchors = rows.size > 2 ? [rows.first, "…", rows.last] : rows
+      minimum = [title, *anchors].join("\n")
+      if footer
+        space = limit - [header, minimum, ""].compact.join("\n\n").length
+        footer = if space <= 0
+                   nil
+                 elsif footer.length > space
+                   "#{footer[0, space - 1]}…"
+                 else
+                   footer
+                 end
+      end
+
+      space = limit - [header, minimum, footer].compact.join("\n\n").length
+      recent = rows[1...-1].take_while { |row| (space -= row.length + 1) >= 0 }
+      anchors.insert(1, *recent) unless recent.empty?
+      [header, [title, *anchors].join("\n"), footer].compact.join("\n\n")
     end
 
     def timeline_line(locale, status, entry)
