@@ -168,6 +168,38 @@ class PrismDeliveryEndpointTest < Minitest::Test
                                     input: JSON.generate(base.merge(document)))
   end
 
+  # A stand-in for TraderTrades: waiting to replace message 55 in chat 42.
+  class WaitingPage
+    attr_reader :delivered
+
+    def initialize = @delivered = []
+    def draws?(offers) = !offers.empty? && offers.all? { |offer| offer["id"].start_with?("trades_") }
+    def expects_edit?(chat_id, message_id) = chat_id == 42 && message_id == 55
+
+    def deliver(chat_id, text, offers, edit)
+      raise Bot::TraderTrades::Unexpected unless edit.nil? || edit == 55
+
+      @delivered << [chat_id, text, offers, edit]
+      edit || 77
+    end
+  end
+
+  def test_a_trades_page_and_its_buttons_go_to_trader_trades_and_only_the_awaited_page_may_be_replaced
+    page = WaitingPage.new
+    client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: ->(_env) { [404, {}, []] }, telegram_api: @telegram, secret: SECRET,
+                                                                 logger: nil, trader_trades: page))
+    offers = [{ "id" => "trades_more", "ref" => "123" }, { "id" => "trades_refresh", "ref" => "123" }]
+    response = post(client, "text" => "📋 Угоди", "offers" => offers, "edit_message_id" => 55)
+    assert_equal [200, 55], [response.status, json(response).dig("delivery", "provider_message_id")]
+    assert_equal [[42, "📋 Угоди", offers, 55]], page.delivered
+    assert_nil @telegram.edits, "the page draws its own buttons"
+
+    assert_equal 400, post(client, "offers" => offers, "edit_message_id" => 56, "idempotency_key" => "b" * 64).status
+    assert_equal 400, post(Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: ->(_env) { [404, {}, []] }, telegram_api: @telegram,
+                                                                                secret: SECRET, logger: nil)),
+                           "offers" => offers, "idempotency_key" => "c" * 64).status, "without /trades its buttons are unknown"
+  end
+
   def test_a_close_whose_send_outcome_is_unknown_is_not_retried_by_hub
     digest = Object.new
     def digest.deliver(*) = raise(Bot::CloseDigest::OutcomeUnknown)

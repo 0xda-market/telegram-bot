@@ -13,6 +13,7 @@ module ZeroXDA::Market::TelegramBot
         "en_US" => {
           simulate: "⏱ Replay a paper bank",
           legend: "Trading Lab guide",
+          trades: "📜 a trader's trades",
           watch: "👀 follow a trader",
           watch_list: "📋 my subscriptions",
           bank: "💼 paper bank",
@@ -32,6 +33,7 @@ module ZeroXDA::Market::TelegramBot
         "uk_UA" => {
           simulate: "⏱ Симуляція банку",
           legend: "Позначки й терміни Trading Lab",
+          trades: "📜 угоди трейдера",
           watch: "👀 стежити за трейдером",
           watch_list: "📋 мої підписки",
           bank: "💼 паперовий банк",
@@ -51,6 +53,7 @@ module ZeroXDA::Market::TelegramBot
         "ru_RU" => {
           simulate: "⏱ Симуляция банка",
           legend: "Обозначения и термины Trading Lab",
+          trades: "📜 сделки трейдера",
           watch: "👀 следить за трейдером",
           watch_list: "📋 мои подписки",
           bank: "💼 бумажный банк",
@@ -70,6 +73,7 @@ module ZeroXDA::Market::TelegramBot
         "fr_FR" => {
           simulate: "⏱ Simuler un portefeuille",
           legend: "Guide Trading Lab",
+          trades: "📜 trades d'un trader",
           watch: "👀 suivre un trader",
           watch_list: "📋 mes abonnements",
           bank: "💼 banque fictive",
@@ -89,6 +93,7 @@ module ZeroXDA::Market::TelegramBot
         "es_ES" => {
           simulate: "⏱ Simular una cartera",
           legend: "Guía de Trading Lab",
+          trades: "📜 operaciones de un trader",
           watch: "👀 seguir a un trader",
           watch_list: "📋 mis suscripciones",
           bank: "💼 banco simulado",
@@ -108,6 +113,7 @@ module ZeroXDA::Market::TelegramBot
         "de_DE" => {
           simulate: "⏱ Bank simulieren",
           legend: "Trading-Lab-Legende",
+          trades: "📜 Trades eines Traders",
           watch: "👀 Trader folgen",
           watch_list: "📋 meine Abos",
           bank: "💼 Papier-Bank",
@@ -128,7 +134,7 @@ module ZeroXDA::Market::TelegramBot
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
       # /watch still works, as the same screen as /watch_list, but is not advertised twice.
-      WATCH_COMMANDS = %i[watch_list bank budget simulate legend].freeze
+      WATCH_COMMANDS = %i[watch_list trades bank budget simulate legend].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze

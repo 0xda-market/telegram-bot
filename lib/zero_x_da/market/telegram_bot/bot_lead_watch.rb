@@ -10,8 +10,9 @@ module ZeroXDA::Market::TelegramBot
   # Buttons on lead trader alerts. StatusCards owns callback dispatch and routes
   # LEAD_WATCH_CALLBACK here; without a configured LeadWatchAlerts a press is only acknowledged.
   module BotLeadWatch
-    def initialize(lead_watch: nil, **options)
+    def initialize(lead_watch: nil, trading_telegram: nil, **options)
       @lead_watch = lead_watch
+      @trading_telegram = trading_telegram || options[:telegram_api]
       super(**options)
     end
 
@@ -39,7 +40,7 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_trader(message, trader[1])
         return @lead_watch.clear_command(message)
       end
-      return super unless %w[/watch /watch_list /bank /budget /legend].include?(command) && @lead_watch
+      return super unless %w[/watch /watch_list /bank /budget /legend /trades].include?(command) && @lead_watch
 
       case command
       when "/watch"
@@ -50,13 +51,15 @@ module ZeroXDA::Market::TelegramBot
         end
       when "/watch_list"
         @lead_watch.show_watch_list(message)
+      when "/trades"
+        @lead_watch.show_trades(message, argument.to_s.strip)
       when "/budget"
         acknowledge_reopened_bank(message, @lead_watch.show_budget(message, argument))
       when "/legend"
         chat = message.fetch("chat")
         return unless chat["type"] == "private"
 
-        send_message(chat.fetch("id"), TradingLegend.text(locale_for(message)))
+        @trading_telegram.send_message(chat_id: chat.fetch("id"), text: TradingLegend.text(locale_for(message)))
       when "/bank"
         @lead_watch.show_bank(message, replace: true)
       else
@@ -69,7 +72,7 @@ module ZeroXDA::Market::TelegramBot
       return unless panel_id.is_a?(Integer)
 
       chat_id = message.fetch("chat").fetch("id")
-      notice = @telegram_api.send_reply(
+      notice = @trading_telegram.send_reply(
         chat_id: chat_id, text: t(:bank_reopened, locale: locale_for(message)), reply_to_message_id: panel_id
       )
       schedule_message_deletion(chat_id, notice)

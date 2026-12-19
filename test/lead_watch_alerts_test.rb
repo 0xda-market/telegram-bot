@@ -2349,6 +2349,67 @@ class LeadWatchAlertsTest < Minitest::Test
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
   end
 
+  # A stand-in for TraderTrades that records what the command asked of it.
+  class RecordingTrades
+    attr_reader :calls
+    attr_accessor :failure
+
+    def initialize = @calls = []
+
+    def show(chat_id, query, locale:)
+      raise failure if failure
+
+      @calls << [:show, chat_id, query.to_a, locale]
+    end
+
+    def press(chat_id, message_id, offer, ref, locale:)
+      raise failure if failure
+
+      @calls << [:press, chat_id, message_id, offer, ref, locale]
+    end
+  end
+
+  def trades_service(users = [user(1)])
+    trades = RecordingTrades.new
+    telegram = FakeTelegram.new
+    service = Bot::LeadWatchAlerts.new(trading_lab_api: FakeLab.new, market_api: FakeMarket.new(users), telegram_api: telegram,
+                                       trader_trades: trades)
+    [service, telegram, trades]
+  end
+
+  def trades_message(from: 1, type: "private")
+    { "text" => "/trades", "from" => { "id" => from, "language_code" => "uk" }, "chat" => { "id" => from, "type" => type } }
+  end
+
+  def test_trades_shows_a_brokers_filtered_page_and_explains_itself_otherwise
+    service, telegram, trades = trades_service([user(1), user(2, role: "client")])
+    service.show_trades(trades_message, "#{CODE} mu 30d")
+    assert_equal [[:show, 1, [CODE, "MU", nil, "30d"], "uk"]], trades.calls
+
+    service.show_trades(trades_message, "#{CODE} mu btc")
+    assert_includes telegram.sent.last[:text], "/trades <код> [MU] [long|short] [7d|30d|90d]"
+    service.show_trades(trades_message(from: 2), CODE)
+    assert_equal "Стеження за трейдерами доступне брокерам.", telegram.sent.last[:text]
+    before = telegram.sent.size
+    service.show_trades(trades_message(type: "group"), CODE)
+    assert_equal [before, 1], [telegram.sent.size, trades.calls.size], "nothing in a group"
+
+    trades.failure = Bot::PrismHubClient::Unavailable.new("down")
+    service.show_trades(trades_message, CODE)
+    assert_equal "Угоди трейдера зараз недоступні. Спробуйте трохи пізніше.", telegram.sent.last[:text]
+  end
+
+  def test_a_press_on_a_trades_page_reaches_trader_trades_and_a_stale_one_says_so
+    service, telegram, trades = trades_service
+    service.take_offer(callback("o:trades_more:123"), "trades_more", "123")
+    assert_equal [[:press, 1, 55, "trades_more", "123", "uk"]], trades.calls
+    assert_equal [nil], telegram.answers
+
+    trades.failure = Bot::TraderTrades::Gone.new("gone")
+    service.take_offer(callback("o:trades_refresh:123"), "trades_refresh", "123")
+    assert_equal "Ця сторінка вже не оновлюється. Надішліть /trades ще раз.", telegram.answers.last
+  end
+
   def test_watching_one_position_pins_and_refreshes_only_until_unsubscribe
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
