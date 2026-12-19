@@ -162,9 +162,10 @@ reported by OKX. A pin Telegram refuses at close does not hold back that reply. 
 Every opening becomes such a card, even when Hub refuses its record (the refusal is logged and only
 the record is skipped). Until someone acts on it, the card refreshes every minute from Trading Lab's
 `opening_status`: the public ticker price and update time on top, the timeline newest first («ставка
-відкрита» always included), then the original opening text, with the same buttons. When the trader
-closes, the relay replaces that card with the full close and replies to it exactly once with a short
-«⏹ Трейдер … закрив», so the close is noticed without a second copy of the position.
+відкрита» at the bottom), then the original opening text, with the same buttons. The ticker stays visible
+when the trader’s entry is unknown. If the card reaches Telegram’s text limit, middle events are omitted
+from the card. When the trader closes, the relay replaces the card with the full close and the delivery
+endpoint sends a short reply, «⏹ Трейдер … закрив». The persisted receipt deduplicates replies.
 
 Delivery is at least once. Nothing here places or copies an order. Each item is rebuilt from a fixed list of
 public fields per kind (nested stake, quote and record included) before it reaches Hub, and one that does not

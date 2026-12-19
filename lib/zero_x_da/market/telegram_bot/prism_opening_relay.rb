@@ -37,14 +37,13 @@ module ZeroXDA::Market::TelegramBot
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_reply: nil, close_digest: nil,
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_digest: nil,
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, now: -> { Time.now.utc })
       @lab = trading_lab_api
       @market = market_api
       @hub = hub
       @cards = cards
       @close_card = close_card
-      @close_reply = close_reply
       @close_digest = close_digest
       @logger = logger
       @clock = clock
@@ -134,6 +133,7 @@ module ZeroXDA::Market::TelegramBot
       # An expired opening is never delivered late.
       return "undeliverable" if opening.dig("artifact", "artifact_kind") == OPENING_KIND && expired?(row)
 
+      remember_close_trader(broker, opening_id, opening.fetch("artifact").fetch("payload")) if edit
       offers = offers_for(row, opening)
       attempts = 0
       begin
@@ -147,10 +147,7 @@ module ZeroXDA::Market::TelegramBot
           deliver(workspace, opening, offers, edit)
         end
         remember_owner(broker, row) unless offers.empty?
-        if edit
-          finish_replacement(broker, opening_id)
-          reply_to_replaced(broker, opening_id, opening.dig("artifact", "payload"))
-        end
+        finish_replacement(broker, opening_id) if edit
         "sent"
       rescue PrismHubClient::Denied
         @workspaces.delete(broker.fetch(:user_id))
@@ -210,12 +207,9 @@ module ZeroXDA::Market::TelegramBot
       end
     end
 
-    # The replaced card holds the whole close; one short reply makes Telegram notify about it. The reply is
-    # best-effort: the close is already delivered, and a failure here must not hold back the queue.
-    def reply_to_replaced(broker, opening_id, payload)
-      @close_reply&.call(broker.fetch(:telegram_user_id), opening_id.to_s, trader_who(payload))
-    rescue StandardError => error
-      @logger&.puts("prism opening relay: close reply failed #{error.class.name.to_s[/\A[A-Za-z:]{1,60}\z/] || 'Error'}")
+    # The endpoint owns the reply and its receipt. Store the label before Hub asks it to edit.
+    def remember_close_trader(broker, opening_id, payload)
+      @cards.annotate(broker.fetch(:telegram_user_id), opening_id, close_trader: trader_who(payload))
     end
 
     # The name the cards show: this owner's label, else the trader's public name, with the code's last four.

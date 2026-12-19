@@ -2484,13 +2484,38 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [2, []], [reads, telegram.edits]
   end
 
-  def test_a_replaced_card_gets_one_short_close_reply_naming_the_trader
+  def test_an_offered_card_shows_a_fresh_quote_when_the_trader_entry_is_hidden
     cards = Bot::PositionCards.new
     offered_card(cards)
-    service, telegram = card_service(card_lab(-> { card_status }), cards)
-    service.reply_replaced_close(1, "42", "hay***@naver.com (…1867)")
-    service.reply_replaced_close(1, "42", "hay***@naver.com (…1867)")
-    assert_equal [{ chat_id: 1, text: "⏹ Трейдер hay***@naver.com (…1867) закрив", reply_to: 55, reply_markup: nil }], telegram.sent
+    status = card_status(open_price: nil, quote: { "status" => "fresh", "last" => "102",
+                                                   "fetched_at" => "2026-12-03T12:41:07Z" })
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    service.refresh_cards
+
+    assert_equal ["Ціна 102", "оновлено 12:41:07 UTC"], telegram.edits.last.fetch(:text).lines(chomp: true).first(2)
+  end
+
+  def test_a_long_timeline_keeps_the_newest_events_on_top_and_the_opening_at_the_bottom
+    cards = Bot::PositionCards.new
+    offered_card(cards)
+    opened = { "kind" => "opened", "at" => "2026-12-03T12:30:00Z" }
+    updates = 250.times.map do |i|
+      { "kind" => "updated", "at" => "2026-12-03T12:40:00Z", "size" => (1001 + i).to_s, "previous_size" => (1000 + i).to_s }
+    end
+    quote = { "status" => "fresh", "last" => "102", "fetched_at" => "2026-12-03T12:41:07Z" }
+    status = card_status(timeline: [opened, *updates], quote: quote)
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    service.refresh_cards
+
+    body = telegram.edits.last.fetch(:text)
+    assert_operator body.length, :<=, Bot::TelegramAPI::MAX_TEXT_CHARS
+    price, history, original = body.split("\n\n")
+    assert_includes price, "Ціна 102"
+    assert_equal ["12:40 · розмір 1249 → 1250", "12:40 · розмір 1248 → 1249"], history.lines(chomp: true).drop(1).first(2)
+    assert_equal ["…", "12:30 · ставка відкрита · вхід 100"], history.lines(chomp: true).last(2)
+    assert_equal "🟢 LONG ETH · 20×\nВхід 100", original
   end
 
   def test_first_timeline_seen_on_close_still_announces_the_close

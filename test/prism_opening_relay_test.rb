@@ -3,6 +3,7 @@
 require_relative "test_helper"
 require "stringio"
 require "zero_x_da/market/telegram_bot/prism_opening_relay"
+require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require "zero_x_da/market/telegram_bot/position_cards"
 
 class PrismOpeningRelayTest < Minitest::Test
@@ -552,36 +553,40 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal OWNER.call("u-1"), cards.find(chat_id: 42, ref: "7")[:owner]
   end
 
-  def test_a_replaced_card_gets_one_short_reply_naming_the_trader
+  def test_a_replaced_card_gets_one_trader_named_reply_through_the_delivery_endpoint
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 42, ref: "5", message_id: 9)
+    edits = []
     replies = []
+    telegram = Object.new
+    telegram.define_singleton_method(:edit_message_text) { |**message| edits << message }
+    telegram.define_singleton_method(:send_reply) do |**message|
+      replies << message
+      { "message_id" => 10 }
+    end
+    endpoint = Bot::PrismDeliveryEndpoint.new(app: ->(_env) { [404, {}, []] }, telegram_api: telegram,
+                                              secret: "test-secret", cards: cards, logger: nil)
+    client = Rack::MockRequest.new(endpoint)
     labelled = close_row(2).merge("opening_notification_id" => "5")
-    labelled["artifact"]["payload"] = labelled["artifact"]["payload"].merge("owner_label" => "hay***@naver.com")
-    @lab = FakeLab.new([labelled, close_row(3).merge("opening_notification_id" => "6")])
+    labelled["artifact"]["payload"]["owner_label"] = "hay***@naver.com"
+    @lab = FakeLab.new([labelled])
     @market = FakeMarket.new([user("u-1")])
     @hub = FakeHub.new
-    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: StringIO.new, cards: cards, clock: -> { 0 },
-                               close_reply: ->(chat, ref, who) { replies << [chat, ref, who] }).deliver_pending
-
-    assert_equal [9, nil], @hub.edits
-    assert_equal [[42, "5", "hay***@naver.com (…0E8F)"]], replies, "only the replaced card is answered"
-  end
-
-  def test_a_failing_close_reply_does_not_hold_back_the_queue
-    cards = Bot::PositionCards.new
-    cards.remember(chat_id: 42, ref: "5", message_id: 9)
-    @lab = FakeLab.new([close_row(2).merge("opening_notification_id" => "5")])
-    @market = FakeMarket.new([user("u-1")])
-    @hub = FakeHub.new
-    logs = StringIO.new
-    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: logs, cards: cards, clock: -> { 0 },
-                                         close_reply: ->(*) { raise Bot::TelegramAPI::Error, "Too Many Requests" })
-
+    @hub.on_deliver = lambda do |_workspace, _opening|
+      response = client.post("/api/v1/delivery", "CONTENT_TYPE" => "application/json",
+                             "HTTP_X_PRISM_BOT_DELIVERY_SECRET" => "test-secret",
+                             input: JSON.generate("chat_id" => 42, "message_thread_id" => nil, "idempotency_key" => "a" * 64,
+                                                  "edit_message_id" => @hub.edits.last, "text" => "⏹ LONG BTC · трейдер закрив"))
+      assert_equal 200, response.status
+    end
+    subject = Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub,
+                                         logger: StringIO.new, cards: cards, clock: -> { 0 })
     assert_equal 1, subject.deliver_pending
-    assert_equal [{ "id" => 2, "outcome" => "sent" }], @lab.acks
-    assert_includes logs.string, "close reply failed"
-    assert_equal "done", cards.find(chat_id: 42, ref: "5")[:state]
+    assert_equal 1, subject.deliver_pending, "a repeated close gets acknowledged without another delivery"
+
+    assert_equal [9], edits.map { |edit| edit.fetch(:message_id) }
+    assert_equal [{ chat_id: 42, reply_to_message_id: 9, text: "⏹ Трейдер hay***@naver.com (…0E8F) закрив" }], replies
+    assert_equal :sent, cards.find(chat_id: 42, ref: "5")[:close_notice]
   end
 
   def test_a_hub_that_refuses_an_edit_does_not_send_a_duplicate

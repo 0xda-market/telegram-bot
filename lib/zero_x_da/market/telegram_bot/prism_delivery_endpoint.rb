@@ -24,7 +24,7 @@ module ZeroXDA::Market::TelegramBot
   class PrismDeliveryEndpoint
     PATH = "/api/v1/delivery"
     MAX_BODY_BYTES = 16 * 1024
-    MAX_TEXT_CHARS = 4096
+    MAX_TEXT_CHARS = TelegramAPI::MAX_TEXT_CHARS
     MAX_REMEMBERED = 10_000
     KEYS = %w[chat_id idempotency_key message_thread_id text].freeze
     # Hub may add the actions a person can take on the message. This bot draws one button for each:
@@ -197,9 +197,13 @@ module ZeroXDA::Market::TelegramBot
           @cards.annotate(chat_id, ref, close_rendered: true)
         end
 
-        # Porter already supplies a compact instrument/side/status headline.
-        PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref,
-                                   text: text.strip.lines.first.strip[0, 250])
+        notice = if card[:close_trader]
+                   locale = card[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+                   format(PositionCardLabels.text(locale, :replaced_close), who: card.fetch(:close_trader))
+                 else
+                   text.strip.lines.first.strip
+                 end
+        PositionCloseNotice.deliver(cards: @cards, telegram: @telegram, chat_id: chat_id, ref: ref, text: notice[0, 250])
         message_id
       end
     end
