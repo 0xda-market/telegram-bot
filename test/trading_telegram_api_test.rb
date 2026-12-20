@@ -70,6 +70,12 @@ class TradingTelegramAPITest < Minitest::Test
                  payload.dig(:reply_markup, :inline_keyboard, 0, 0))
   end
 
+  def test_korysnosti_result_and_link_icons
+    @api.send_message(chat_id: 1, text: "🔀 ✅ ❌ 🔗 ℹ️")
+    assert_equal %w[5355169308613812907 5442811002506716493 5440381017384822513 5411131310846518149 5415705360822446110],
+                 @api.calls.last.last.fetch(:entities).map { |entity| entity[:custom_emoji_id] }
+  end
+
   def test_empty_pack_keeps_unicode
     api = Client.new(pack: "")
     api.send_message(chat_id: 1, text: "🟢 🔴")
