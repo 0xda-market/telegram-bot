@@ -7,6 +7,7 @@ require "json"
 require "rack"
 require_relative "telegram_api"
 require_relative "position_card_labels"
+require_relative "trading_legend"
 require_relative "position_close_notice"
 require_relative "close_digest"
 require_relative "trader_trades"
@@ -51,7 +52,7 @@ module ZeroXDA::Market::TelegramBot
 
     Rejected = Class.new(StandardError)
 
-    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil, trader_trades: nil, closed_card: nil)
+    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil, trader_trades: nil, closed_card: nil, bot_username: nil)
       raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
 
       @app = app
@@ -64,6 +65,7 @@ module ZeroXDA::Market::TelegramBot
       @trader_trades = trader_trades
       # Adds the card's timeline to the close that replaces an unacted opening (LeadWatchAlerts#closed_card_text).
       @closed_card = closed_card
+      @bot_username = bot_username
       @sent = {}
       @lock = Mutex.new
     end
@@ -198,9 +200,13 @@ module ZeroXDA::Market::TelegramBot
         raise Rejected unless card[:state] == "closing" && card[:replacing]
 
         unless card[:close_rendered]
+          locale = card[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+          help = TradingLegend.keyboard(locale, @bot_username, keys: %w[pnl fees])
+          markup = keyboard(offers) || { inline_keyboard: [] }
+          markup = { inline_keyboard: markup[:inline_keyboard] + help[:inline_keyboard] } if help
           begin
             @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
-                                        reply_markup: keyboard(offers) || { inline_keyboard: [] }, **preview_option(preview))
+                                        reply_markup: markup, **preview_option(preview))
           rescue TelegramAPI::Error => error
             # Only a definitive missing card allows the relay to fall back to a
             # full standalone close. An uncertain edit must retry the same card.

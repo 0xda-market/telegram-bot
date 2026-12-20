@@ -128,11 +128,12 @@ module ZeroXDA::Market::TelegramBot
       "ℹ️ #{term[uk ? 0 : 1]}\n#{term[uk ? 2 : 3]}"
     end
 
-    def self.keyboard(locale, username)
+    def self.keyboard(locale, username, keys: TERMS.keys)
       return unless username
 
-      buttons = TERMS.map do |key, term|
-        { text: "ℹ️ #{term[locale == 'uk_UA' ? 0 : 1]}", url: "https://t.me/#{username}?start=legend_#{key}" }
+      buttons = keys.map do |key|
+        term = TERMS.fetch(key)
+        { text: "ℹ️ #{term[%w[uk uk_UA].include?(locale) ? 0 : 1]}", url: "https://t.me/#{username}?start=legend_#{key}" }
       end
       { inline_keyboard: buttons.each_slice(2).to_a }
     end

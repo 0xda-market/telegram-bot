@@ -50,11 +50,12 @@ module ZeroXDA::Market::TelegramBot
     private
 
     def post_text(method, payload)
+      payload = mark_link_buttons(payload)
       icons = catalog
-      return super if icons.empty?
+      return super(method, payload) if icons.empty?
 
       decorated = decorate(payload, icons)
-      return super if decorated == payload
+      return super(method, payload) if decorated == payload
 
       begin
         super(method, decorated)
@@ -66,6 +67,21 @@ module ZeroXDA::Market::TelegramBot
         @lock.synchronize { cache({}, 600) }
         super(method, payload)
       end
+    end
+
+    def mark_link_buttons(payload)
+      markup = payload[:reply_markup]
+      return payload unless markup.is_a?(Hash) && markup[:inline_keyboard]
+
+      rows = markup[:inline_keyboard].map do |row|
+        row.map do |button|
+          next button unless button[:url] || button[:web_app]
+          next button if button[:text].to_s.match?(/\A(?:🔗|ℹ️?)/)
+
+          button.merge(text: "🔗 #{button[:text]}")
+        end
+      end
+      payload.merge(reply_markup: markup.merge(inline_keyboard: rows))
     end
 
     def catalog

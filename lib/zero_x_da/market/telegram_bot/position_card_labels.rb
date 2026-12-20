@@ -9,10 +9,10 @@ module ZeroXDA::Market::TelegramBot
   module PositionCardLabels
     DEFAULT = "uk"
     TEXT = {
-      "uk" => { entry: "📌 Зайти", replaced_close: "⏹ Трейдер %<who>s закрив",
+      "uk" => { entry: "📌 Зайти", replaced_close: "🔀 Трейдер %<who>s закрив",
                 watch: "Підписатися", hide: "Сховати", unwatched: "Ви відписалися від позиції.",
                 hidden: "Позицію приховано." },
-      "en" => { entry: "📌 Enter", replaced_close: "⏹ Trader %<who>s closed",
+      "en" => { entry: "📌 Enter", replaced_close: "🔀 Trader %<who>s closed",
                 watch: "Follow", hide: "Hide", unwatched: "Position unfollowed.", hidden: "Position hidden." }
     }.freeze
 

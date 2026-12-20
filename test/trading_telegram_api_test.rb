@@ -76,6 +76,17 @@ class TradingTelegramAPITest < Minitest::Test
                  @api.calls.last.last.fetch(:entities).map { |entity| entity[:custom_emoji_id] }
   end
 
+  def test_link_buttons_are_marked_without_replacing_the_info_icon
+    buttons = [{ text: "Trader", url: "https://t.me/example" }, { text: "ℹ️ PnL", url: "https://t.me/example?start=legend_pnl" }]
+    @api.send_message(chat_id: 1, text: "Links", reply_markup: { inline_keyboard: [buttons] })
+    row = @api.calls.last.last.dig(:reply_markup, :inline_keyboard, 0)
+    assert_equal ["5411131310846518149", "5415705360822446110"], row.map { |button| button[:icon_custom_emoji_id] }
+    assert_equal buttons.map { |button| button[:url] }, row.map { |button| button[:url] }
+    api = Client.new(pack: "")
+    api.send_message(chat_id: 1, text: "Links", reply_markup: { inline_keyboard: [buttons] })
+    assert_equal ["🔗 Trader", "ℹ️ PnL"], api.calls.last.last.dig(:reply_markup, :inline_keyboard, 0).map { |button| button[:text] }
+  end
+
   def test_empty_pack_keeps_unicode
     api = Client.new(pack: "")
     api.send_message(chat_id: 1, text: "🟢 🔴")
