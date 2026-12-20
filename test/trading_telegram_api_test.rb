@@ -9,8 +9,8 @@ class TradingTelegramAPITest < Minitest::Test
     attr_reader :calls
     attr_accessor :failure, :offline
 
-    def initialize
-      super(token: "test", pack: "Animated")
+    def initialize(pack: "Animated")
+      super(token: "test", pack: pack)
       @calls = []
     end
 
@@ -22,7 +22,8 @@ class TradingTelegramAPITest < Minitest::Test
         return { "sticker_type" => "custom_emoji", "stickers" => [
           { "emoji" => "🟢", "is_animated" => true, "custom_emoji_id" => "11" },
           { "emoji" => "⚠", "is_video" => true, "custom_emoji_id" => "22" },
-          { "emoji" => "🔴", "custom_emoji_id" => "33" }
+          { "emoji" => "🔴", "is_animated" => true, "custom_emoji_id" => "33" },
+          { "emoji" => "🟡", "custom_emoji_id" => "44" }
         ] }
       end
       if failure
@@ -38,14 +39,14 @@ class TradingTelegramAPITest < Minitest::Test
   end
 
   def test_utf16_offsets_edits_replies_and_cache
-    text = "🚀 🟢 ⚠️ 🔴"
+    text = "🚀 🟢 ⚠️ 🔴 🟡"
     @api.send_tracked_message(chat_id: 1, text: text)
     @api.edit_message_text(chat_id: 1, message_id: 9, text: text)
     @api.send_reply(chat_id: 1, reply_to_message_id: 9, text: text)
     assert_equal %w[getStickerSet sendMessage editMessageText sendMessage], @api.calls.map(&:first)
     @api.calls.drop(1).each do |_, payload|
       assert_equal text, payload[:text]
-      assert_equal [[3, 2, "11"], [6, 2, "22"]], payload.fetch(:entities).map { |e| e.values_at(:offset, :length, :custom_emoji_id) }
+      assert_equal [[3, 2, "5357186659047714464"], [6, 2, "22"], [9, 2, "5357099110434350881"]], payload.fetch(:entities).map { |e| e.values_at(:offset, :length, :custom_emoji_id) }
     end
     assert_equal 9, @api.calls.last.last.dig(:reply_parameters, :message_id)
   end
@@ -55,9 +56,24 @@ class TradingTelegramAPITest < Minitest::Test
     @api.send_message(chat_id: 1, text: '<a href="https://t.me/test">A &amp; B</a> 🟢',
                       parse_mode: "HTML", reply_markup: { inline_keyboard: [[button]] })
     payload = @api.calls.last.last
-    assert_equal '<a href="https://t.me/test">A &amp; B</a> <tg-emoji emoji-id="11">🟢</tg-emoji>', payload[:text]
+    assert_equal '<a href="https://t.me/test">A &amp; B</a> <tg-emoji emoji-id="5357186659047714464">🟢</tg-emoji>', payload[:text]
     refute payload.key?(:entities)
-    assert_equal button.merge(text: "Enter", icon_custom_emoji_id: "11"), payload.dig(:reply_markup, :inline_keyboard, 0, 0)
+    assert_equal button.merge(text: "Enter", icon_custom_emoji_id: "5357186659047714464"), payload.dig(:reply_markup, :inline_keyboard, 0, 0)
+  end
+
+  def test_red_dot_html_and_button
+    @api.send_message(chat_id: 1, text: "🔴 SHORT", parse_mode: "HTML",
+                      reply_markup: { inline_keyboard: [[{ text: "🔴 Short", callback_data: "short" }]] })
+    payload = @api.calls.last.last
+    assert_equal '<tg-emoji emoji-id="5357099110434350881">🔴</tg-emoji> SHORT', payload[:text]
+    assert_equal({ text: "Short", callback_data: "short", icon_custom_emoji_id: "5357099110434350881" },
+                 payload.dig(:reply_markup, :inline_keyboard, 0, 0))
+  end
+
+  def test_empty_pack_keeps_unicode
+    api = Client.new(pack: "")
+    api.send_message(chat_id: 1, text: "🟢 🔴")
+    assert_equal [["sendMessage", { chat_id: 1, text: "🟢 🔴" }]], api.calls
   end
 
   def test_rejection_restores_original_payload_and_cools_down
