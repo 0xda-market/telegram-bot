@@ -941,8 +941,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     lines = visible(telegram.screens.first[:text]).lines.map(&:chomp)
-    assert_includes lines, "1. Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
-    assert_includes lines, "2. Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
+    assert_includes lines, "1. 🔗 Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
+    assert_includes lines, "2. 🔗 Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
     assert_equal 2, lab.scorecard_reads.size, "the second screen reuses what was just read"
   end
 
@@ -1606,7 +1606,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     text = telegram.screens.first[:text]
-    assert_includes visible(text), "1. Kelcrypto (mine)"
+    assert_includes visible(text), "1. 🔗 Kelcrypto (mine)"
     refute_includes text, "Остання ставка"
     assert_equal [CODE], followed_links_of(text)
   end
@@ -1641,7 +1641,7 @@ class LeadWatchAlertsTest < Minitest::Test
     $stderr.stub(:write, nil) { service.show_watch_list(list_message) }
 
     assert_equal 1, telegram.sent.size, "the command still answers"
-    assert_includes visible(telegram.screens.first[:text]), "1. Kelcrypto (mine)"
+    assert_includes visible(telegram.screens.first[:text]), "1. 🔗 Kelcrypto (mine)"
   end
 
   def test_a_long_list_drops_detail_before_it_would_pass_telegrams_limit
@@ -1827,7 +1827,7 @@ class LeadWatchAlertsTest < Minitest::Test
     text = telegram.screens.last[:text]
     assert_includes text, %(1. 🔗 <a href="https://t.me/#{BOT}?start=watch_#{CODE}">&lt;b&gt;A&amp;B &quot;x&quot;</a>)
     refute_includes text, "<b>", "a name can never open a tag of its own"
-    assert_includes visible(text), %(1. <b>A&B "x"), "Telegram shows the name as written"
+    assert_includes visible(text), %(1. 🔗 <b>A&B "x"), "Telegram shows the name as written"
   end
 
   def test_without_a_bot_username_names_stay_plain_and_a_bad_username_is_refused
