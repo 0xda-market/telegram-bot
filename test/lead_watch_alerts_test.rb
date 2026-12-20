@@ -2882,7 +2882,8 @@ class LeadWatchAlertsTest < Minitest::Test
       Комісії трейдера: даних немає
       Гіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій
     TEXT
-    assert_equal [[{ text: "✅ Я закрив", callback_data: "k:42" }]], closed[:reply_markup][:inline_keyboard]
+    assert_equal [{ text: "✅ Я закрив", callback_data: "k:42" }], closed[:reply_markup][:inline_keyboard].first
+    assert_equal "https://t.me/#{BOT}?start=legend_fees", closed.dig(:reply_markup, :inline_keyboard, 1, 1, :url)
     assert_equal 55, closed[:message_id]
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
     assert service.close_living_card(1, "42"), "a card that shows its close says so"
@@ -3010,7 +3011,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert service.close_living_card(1, "42")
 
     assert_equal "🔀 Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%) · ✅\nКомісії трейдера: даних немає", telegram.edits.last[:text]
-    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup], "no copy, no button")
+    assert_equal %w[legend_pnl legend_fees], telegram.edits.last.dig(:reply_markup, :inline_keyboard).flatten.map { |button| button.fetch(:url).split("=").last }, "help only, no copy action"
     assert_equal [55], telegram.sent.map { |message| message[:reply_to] }
     assert_empty telegram.pins
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
