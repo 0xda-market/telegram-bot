@@ -2349,6 +2349,26 @@ class LeadWatchAlertsTest < Minitest::Test
                               web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
   end
 
+  def test_closed_card_text_puts_the_rendered_close_above_a_timeline_newest_first
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1), opening_text: "ETH", locale: "uk")
+    timeline = [{ "kind" => "opened", "at" => "2026-12-03T12:31:00Z" },
+                { "kind" => "closed", "at" => "2026-12-03T12:40:00Z", "close_price" => "104.0" }]
+    status = card_status(status: "closed", close_price: "104.0", timeline: timeline)
+    service, = card_service(card_lab(-> { status }), cards)
+    text = service.closed_card_text(1, "17", "⏹ LONG ETH · трейдер закрив")
+    assert text.start_with?("⏹ LONG ETH · трейдер закрив\n\nХронологія (UTC):\n12:40 · ")
+    assert_operator text.index("12:40 · "), :<, text.index("12:31 · ")
+
+    open_status = card_status(timeline: timeline.take(1))
+    open_service, = card_service(card_lab(-> { open_status }), cards)
+    assert_equal "close", open_service.closed_card_text(1, "17", "close"), "a position not yet closed keeps the rendered text"
+    failing, = card_service(card_lab(-> { raise Bot::TradingLabAPI::Error, "down" }), cards)
+    assert_equal "close", failing.closed_card_text(1, "17", "close")
+    assert_equal "close", service.closed_card_text(1, "99", "close"), "an unknown card"
+  end
+
   # A stand-in for TraderTrades that records what the command asked of it.
   class RecordingTrades
     attr_reader :calls

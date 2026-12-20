@@ -693,6 +693,24 @@ module ZeroXDA::Market::TelegramBot
       @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable))
     end
 
+    # PrismDeliveryEndpoint: the close that replaces an opening nobody acted on keeps the card's timeline
+    # (the close on top, the opening below) under the close text Hub rendered. Without the status, or when
+    # both no longer fit one message, the rendered close stands alone.
+    def closed_card_text(chat_id, ref, close_text)
+      card = @cards&.find(chat_id: chat_id, ref: ref)
+      return close_text unless card && card[:owner]
+
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return close_text unless status && status["status"] == "closed" && !Array(status["timeline"]).empty?
+
+      locale = card[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+      body = position_card_text(locale, status, header: close_text.strip)
+      body.length <= TelegramAPI::MAX_TEXT_CHARS ? body : close_text
+    rescue StandardError => error
+      warn "Closed card timeline unavailable (#{error.class})"
+      close_text
+    end
+
     # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
     # it (now or already); false allows fallback only for an absent/missing card.
     # :undeliverable means Telegram says the chat cannot receive; uncertainty stays pending.
