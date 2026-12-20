@@ -5,6 +5,7 @@ require "time"
 require "fileutils"
 require_relative "namespace"
 require_relative "telegram_api"
+require_relative "trading_legend"
 
 module ZeroXDA::Market::TelegramBot
   # Each notification keeps its own receipt. Only standalone closes with the same
@@ -13,8 +14,9 @@ module ZeroXDA::Market::TelegramBot
     # A send that got no answer from Telegram may have arrived. It is never sent again.
     OutcomeUnknown = Class.new(StandardError)
 
-    def initialize(telegram:, directory: nil)
+    def initialize(telegram:, directory: nil, bot_username: nil)
       @telegram = telegram
+      @bot_username = bot_username
       @directory = directory
       FileUtils.mkdir_p(directory) if directory
       @pending = {}
@@ -47,8 +49,14 @@ module ZeroXDA::Market::TelegramBot
         end
         group ||= { key: key, items: {}, first: ref }
         row = "Вхід #{payload.dig('stake', 'open_price') || '—'} → #{payload['close_price'] || '—'}"
+        trader = payload["trader_return"]
+        if trader
+          gross = Rational(trader)
+          outcome = gross.positive? ? "✅ " : (gross.negative? ? "❌ " : "")
+          row += format(" · %sтрейдер %+.2f%% до комісій", outcome, gross * 100)
+        end
         result = payload["follower_return"]
-        row += result ? format(" · %+.2f%% після комісій", Rational(result) * 100) : " · симуляцію не оцінено"
+        row += result ? format(" · підписник %+.2f%% після комісій", Rational(result) * 100) : " · симуляцію не оцінено"
         group[:items][ref] = [row, detail]
         group[:expanded] = false
         body = summary(group)
@@ -117,14 +125,15 @@ module ZeroXDA::Market::TelegramBot
       venue, trader, instrument, side, leverage, minute = group[:key]
       time = Time.at(minute * 60).utc.strftime("%d.%m %H:%M UTC")
       head = [instrument, side.to_s.upcase, ("#{leverage}×" if leverage)].compact.join(" · ")
-      [head, "#{venue} · трейдер …#{trader[-4..]} · #{time}", "Закриті позиції: #{group[:items].size} · симуляція без плеча",
+      ["🔀 #{head}", "#{venue} · трейдер …#{trader[-4..]} · #{time}", "Закриті позиції: #{group[:items].size} · без плеча", "Комісії трейдера: даних немає",
        *group[:items].values.map(&:first)].join("\n")
     end
 
     def buttons(group)
       ref = group[:first]
+      help = TradingLegend.keyboard("uk_UA", @bot_username, keys: %w[pnl fees])
       { inline_keyboard: [[{ text: group[:expanded] ? "Згорнути" : "Докладніше", callback_data: "digest:details:#{ref}" },
-                           { text: "Сховати", callback_data: "digest:hide:#{ref}" }]] }
+                           { text: "Сховати", callback_data: "digest:hide:#{ref}" }], *Array(help&.dig(:inline_keyboard))] }
     end
   end
 end
