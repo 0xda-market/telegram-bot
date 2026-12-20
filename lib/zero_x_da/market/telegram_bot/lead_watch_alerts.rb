@@ -414,8 +414,8 @@ module ZeroXDA::Market::TelegramBot
       @list_locks = Array.new(32) { Mutex.new }
     end
 
-    def legend_keyboard(locale)
-      TradingLegend.keyboard(locale, @bot_username)
+    def legend_keyboard(locale, keys: TradingLegend::TERMS.keys)
+      TradingLegend.keyboard(locale, @bot_username, keys: keys)
     end
 
     # A person pressed the button an opening carried: "yes, let's work". Prism records it first (Hub adds the
@@ -2388,10 +2388,11 @@ module ZeroXDA::Market::TelegramBot
       words = card_words(status)
       message_id = card.fetch(:message_id)
       lasted = lasted_line(locale, status)
+      help = legend_keyboard(locale, keys: %w[pnl fees])
       if card[:copying]
         header = [format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n")
         body = position_card_text(locale, status, header: header)
-        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
+        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }], *Array(help&.dig(:inline_keyboard))] }
         edit_message(chat_id, message_id, body, keyboard)
         pin_closed_card(chat_id, ref, card)
         notify_card_close(chat_id, ref, card, status, locale, words)
@@ -2401,7 +2402,7 @@ module ZeroXDA::Market::TelegramBot
         unpin_observation(chat_id, message_id) if card[:observing]
         header = [format(text(locale, :card_observed), **words), lasted].compact.join("\n")
         body = position_card_text(locale, status, header: header)
-        edit_message(chat_id, message_id, body, nil)
+        edit_message(chat_id, message_id, body, help)
         notify_card_close(chat_id, ref, card, status, locale, words)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
