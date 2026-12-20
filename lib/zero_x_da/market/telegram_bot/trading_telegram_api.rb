@@ -16,7 +16,12 @@ module ZeroXDA::Market::TelegramBot
     # (KorysnostiIcons also includes brand logos with these same Unicode glyphs).
     STATUS_ICONS = {
       "🟢" => "5357186659047714464",
-      "🔴" => "5357099110434350881"
+      "🔴" => "5357099110434350881",
+      "🔀" => "5355169308613812907",
+      "✅" => "5442811002506716493",
+      "❌" => "5440381017384822513",
+      "🔗" => "5411131310846518149",
+      "ℹ" => "5415705360822446110"
     }.freeze
 
     def send_btc_widget(chat_id, html, data, caption)
