@@ -19,6 +19,7 @@ require_relative "position_offer"
 require_relative "position_card_labels"
 require_relative "position_cards"
 require_relative "position_close_notice"
+require_relative "trading_legend"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "bot_identity"
@@ -102,12 +103,12 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Стежу · %<side>s %<asset>s",
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
-        card_close_notice: "⏹ %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)",
+        card_close_notice: "🔀 %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)%<outcome>s",
         card_exit_reminder: "🔔 %<side>s %<asset>s · час закрити паперову копію. OKX підтвердила закриття трейдера.",
         card_exit_price: "Ціна виходу трейдера: %<exit>s.",
-        card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_closed: "🔀 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
-        card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_observed: "🔀 Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
         card_live: "Ціна %<price>s",
@@ -259,12 +260,12 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Watching · %<side>s %<asset>s",
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
-        card_close_notice: "⏹ %<side>s %<asset>s · trader closed (%<move>s unleveraged)",
+        card_close_notice: "🔀 %<side>s %<asset>s · trader closed (%<move>s unleveraged)%<outcome>s",
         card_exit_reminder: "🔔 %<side>s %<asset>s · time to close the paper copy. OKX confirmed the trader's close.",
         card_exit_price: "Trader's exit price: %<exit>s.",
-        card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_closed: "🔀 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
-        card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_observed: "🔀 The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
         card_live: "Price %<price>s",
@@ -411,6 +412,10 @@ module ZeroXDA::Market::TelegramBot
       @list_messages = {}
       @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
+    end
+
+    def legend_keyboard(locale)
+      TradingLegend.keyboard(locale, @bot_username)
     end
 
     # A person pressed the button an opening carried: "yes, let's work". Prism records it first (Hub adds the
@@ -1785,7 +1790,7 @@ module ZeroXDA::Market::TelegramBot
     def trader_link(code, escaped_label)
       return escaped_label unless @bot_username && TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
-      %(<a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
+      %(🔗 <a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
     end
 
     # Only this screen reads the leaderboard. Follow and hide both refresh the same message.
@@ -2232,7 +2237,7 @@ module ZeroXDA::Market::TelegramBot
     def following_keyboard(locale, code)
       rows = [[button(text(locale, :unsubscribe), "wu", code)],
               [button(locale == "uk" ? "⏱ Симулювати" : "⏱ Simulate", "rp:pick", code)]]
-      rows << [{ text: text(locale, :open_app), web_app: { url: @web_app_url } }] if @web_app_url
+      rows << [{ text: "🔗 #{text(locale, :open_app)}", web_app: { url: @web_app_url } }] if @web_app_url
       keyboard(rows)
     end
 
@@ -2585,8 +2590,10 @@ module ZeroXDA::Market::TelegramBot
       exit_price = status["close_price"] || Array(status["timeline"]).reverse.find { |event| event["kind"] == "closed" }&.fetch("close_price", nil)
       entry = status["open_price"]
       move = signed_move(status, exit_price) if entry && exit_price
+      result = move && BigDecimal(move)
+      outcome = result&.positive? ? " · ✅" : (result&.negative? ? " · ❌" : "")
       { side: status.fetch("side").upcase, asset: status.fetch("instrument").delete_suffix("-USDT-SWAP"),
-        entry: plain(entry), exit: plain(exit_price), move: percent(move) }
+        entry: plain(entry), exit: plain(exit_price), move: percent(move), outcome: outcome }
     end
 
     # What the person's own plan came to at the trader's exit, from the price they could enter at; costs are
