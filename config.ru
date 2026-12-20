@@ -220,7 +220,7 @@ if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
     app: bot_app, telegram_api: trading_telegram, secret: delivery_secret, close_digest: close_digest, cards: position_cards,
-    trader_trades: trader_trades
+    trader_trades: trader_trades, closed_card: lead_watch&.method(:closed_card_text)
   )
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
     hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret

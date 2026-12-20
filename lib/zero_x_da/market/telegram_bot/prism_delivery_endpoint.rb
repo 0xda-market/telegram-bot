@@ -51,7 +51,7 @@ module ZeroXDA::Market::TelegramBot
 
     Rejected = Class.new(StandardError)
 
-    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil, trader_trades: nil)
+    def initialize(app:, telegram_api:, secret:, logger: $stdout, cards: nil, close_digest: nil, trader_trades: nil, closed_card: nil)
       raise ArgumentError, "Prism delivery secret must not be empty" if secret.to_s.empty?
 
       @app = app
@@ -62,6 +62,8 @@ module ZeroXDA::Market::TelegramBot
       @close_digest = close_digest
       # Pages of /trades: their buttons and the page they replace belong to TraderTrades.
       @trader_trades = trader_trades
+      # Adds the card's timeline to the close that replaces an unacted opening (LeadWatchAlerts#closed_card_text).
+      @closed_card = closed_card
       @sent = {}
       @lock = Mutex.new
     end
@@ -188,6 +190,8 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def deliver_replacement(chat_id, ref, message_id, text, offers, preview)
+      # Read Trading Lab before taking the card lock; only the first edit uses it.
+      body = @closed_card && !@cards.find(chat_id: chat_id, ref: ref)&.fetch(:close_rendered, nil) ? @closed_card.call(chat_id, ref, text) : text
       @cards.with_card_lock(chat_id, ref) do
         card = @cards.find(chat_id: chat_id, ref: ref)
         return message_id if card[:state] == "done"
@@ -195,7 +199,7 @@ module ZeroXDA::Market::TelegramBot
 
         unless card[:close_rendered]
           begin
-            @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: text,
+            @telegram.edit_message_text(chat_id: chat_id, message_id: message_id, text: body,
                                         reply_markup: keyboard(offers) || { inline_keyboard: [] }, **preview_option(preview))
           rescue TelegramAPI::Error => error
             # Only a definitive missing card allows the relay to fall back to a
