@@ -35,6 +35,16 @@ class TelegramMiniAppTest < Minitest::Test
       }
     end
 
+    def set_trader_watch(init_data:, code:, following:)
+      @requests << [init_data, code, following]
+      { "data" => { "following" => following } }
+    end
+
+    def trader_history(init_data:, code:, before:)
+      @requests << [init_data, code, before]
+      { "data" => {} }
+    end
+
     def trading_watch(init_data:, kind:)
       @requests << [kind, init_data]
       { "data" => [] }
@@ -350,6 +360,18 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal 200, response.status
     assert_equal "running", JSON.parse(response.body).dig("data", "state")
     assert_equal [[:start_trading_copy_job, "signed-init-data", "9A8534AB09862774", {}], [:trading_copy_job, "signed-init-data", id]], @service.requests
+  end
+
+  def test_watch_write_rejects_owner_and_forwards_verified_inputs
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed" }
+    code = "0123456789ABCDEF"
+    path = "/webapp/trading/watch/traders"
+    body = { unique_code: code, following: false }
+    assert_equal 422, @client.post(path, headers.merge(input: JSON.generate(body.merge(owner: "other")))).status
+    result = @client.post(path, headers.merge(input: JSON.generate(body)))
+    assert_equal "ok", JSON.parse(result.body)["status"]
+    assert_equal 200, @client.get("#{path}/#{code}/trades?before=abc", headers).status
+    assert_equal [["signed", code, false], ["signed", code, "abc"]], @service.requests
   end
 
   def test_watch_routes_forward_signed_session_and_only_known_kinds

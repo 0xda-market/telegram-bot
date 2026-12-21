@@ -482,6 +482,44 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal 4, lab.calls.size
   end
 
+  def test_trader_actions_use_the_bot_owner_and_do_not_overwrite_existing_labels
+    lab = TradingLab.new
+    code = "0123456789ABCDEF"
+    rows = []
+    lab.define_singleton_method(:watch_owner_reference) { |id| "owner-#{id}" }
+    lab.define_singleton_method(:watch_subscriptions) { |owner:| { "subscriptions" => rows } }
+    lab.define_singleton_method(:watch_subscribe) do |owner:, unique_code:, label:|
+      calls << [owner, unique_code, label]
+      rows << { "unique_code" => unique_code }
+      rows.last
+    end
+    lab.define_singleton_method(:watch_unsubscribe) do |owner:, unique_code:|
+      calls << [owner, unique_code]
+      { "removed" => false }
+    end
+    service = trading_service(market: ClientMarket.new, lab: lab)
+    2.times { assert service.set_trader_watch(init_data: "signed", code: code, following: true).dig("data", "following") }
+    assert_equal false, service.set_trader_watch(init_data: "signed", code: code, following: false).dig("data", "following")
+    assert_raises(ArgumentError) { service.set_trader_watch(init_data: "signed", code: code, following: "false") }
+    assert_raises(ArgumentError) { service.set_trader_watch(init_data: "signed", code: "../bad", following: true) }
+    assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) do
+      trading_service(market: InactiveMarket.new, lab: lab).set_trader_watch(init_data: "signed", code: code, following: false)
+    end
+    assert_equal [["owner-internal-user-id", code, code], ["owner-internal-user-id", code]], lab.calls
+  end
+
+  def test_trader_history_filters_trade_and_summary_fields
+    lab = TradingLab.new
+    lab.define_singleton_method(:watch_owner_reference) { |id| id }
+    lab.define_singleton_method(:trader_trades) do |code, before:|
+      { "trader_code" => code, "summary" => { "trades_closed" => 1, "private" => true },
+        "trades" => [{ "sub_position_id" => "private", "stake" => { "open_price" => "123", "margin" => "10" } }] }
+    end
+    data = trading_service(lab: lab).trader_history(init_data: "signed", code: "0123456789ABCDEF").fetch("data")
+    assert_equal [{ "open_price" => "123" }], data["trades"]
+    assert_equal({ "trades_closed" => 1 }, data["summary"])
+  end
+
   def test_watch_lists_are_private_newest_first_and_field_limited
     lab = TradingLab.new
     lab.define_singleton_method(:watch_owner_reference) { |id| "owner-#{id}" }

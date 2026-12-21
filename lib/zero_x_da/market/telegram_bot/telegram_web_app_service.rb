@@ -7,6 +7,7 @@ require_relative "locale"
 require_relative "market_api_webapp"
 require_relative "purchase_flow"
 require_relative "telegram_web_app_auth"
+require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
     class TelegramWebAppService
@@ -152,6 +153,45 @@ module ZeroXDA::Market::TelegramBot
           item = row.slice(*fields)
           item[timestamp] = watch_time(row[timestamp])
           item
+        end
+        { "data" => data }
+      end
+
+      def set_trader_watch(init_data:, code:, following:)
+        owner = paper_lab_owner(init_data)
+        unless code.is_a?(String) && TradingLabAPI::UNIQUE_CODE.match?(code) && [true, false].include?(following)
+          raise ArgumentError, "invalid trader subscription"
+        end
+
+        if following
+          # Keep a label already set by the bot, including when a stale client repeats a follow.
+          current = @trading_lab_api.watch_subscriptions(owner: owner)
+          rows = current["subscriptions"] if current.is_a?(Hash)
+          raise TradingLabAPI::Error unless rows.is_a?(Array) && rows.all? { |row| row.is_a?(Hash) && row["unique_code"] }
+          unless rows.any? { |row| row["unique_code"] == code }
+            result = @trading_lab_api.watch_subscribe(owner: owner, unique_code: code, label: code)
+            raise TradingLabAPI::Error unless result.is_a?(Hash) && result["unique_code"] == code
+          end
+        else
+          result = @trading_lab_api.watch_unsubscribe(owner: owner, unique_code: code)
+          raise TradingLabAPI::Error unless result.is_a?(Hash) && [true, false].include?(result["removed"])
+        end
+        { "data" => { "unique_code" => code, "following" => following } }
+      end
+
+      def trader_history(init_data:, code:, before: nil)
+        paper_lab_owner(init_data)
+        raise ArgumentError, "invalid cursor" unless before.nil? || before.is_a?(String)
+        page = @trading_lab_api.trader_trades(code, before: before)
+        unless page.is_a?(Hash) && page["trader_code"] == code && page["summary"].is_a?(Hash) &&
+               page["trades"].is_a?(Array) && page["trades"].all? { |row| row.is_a?(Hash) && row["stake"].is_a?(Hash) }
+          raise TradingLabAPI::Error, "invalid trade history"
+        end
+        data = page.slice("trader_code", "observed_at", "next_before")
+        data["summary"] = page["summary"].slice("trades_closed", "trades_measured", "hit_rate", "average_return", "trader_average_return")
+        data["trades"] = page["trades"].map do |row|
+          row.slice("instrument", "side", "close_price", "exchange_closed_at", "trader_return", "follower_return")
+             .merge(row["stake"].slice("open_price", "leverage"))
         end
         { "data" => data }
       end

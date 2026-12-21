@@ -50,7 +50,9 @@ and is never described as the server starting.
 
 ## Trading Lab in the Telegram Mini App
 
-Open **My subscriptions** to view the bot’s trader and individual position subscriptions, newest subscriptions first. Each list loads independently on expansion and can be refreshed. Counts refer to the last complete trader read. Position timestamps refer to the last observation, not the time of closing. Pending and unconfirmed closes remain distinct from confirmed closes. Manage subscriptions in the bot.
+Open **My subscriptions** to view the bot’s trader and individual position subscriptions, newest subscriptions first. Each list loads independently on expansion and can be refreshed. Counts refer to the last complete trader read. Position timestamps refer to the last observation, not the time of closing. Pending and unconfirmed closes remain distinct from confirmed closes. Use **Find a trader** to select an OKX leader or paste a trader code. Follow and confirmed unfollow use the bot’s subscriptions. Individual position watches are independent. New subscriptions use the OKX code as their label. Expand **Closed trades** for the trader’s observed history, newest first, with a cursor for older pages. Follower figures simulate equal unlevered stakes after fees, not personal account performance.
+
+Signed `POST /webapp/trading/watch/traders` accepts only `unique_code` and boolean `following`. The client rereads subscriptions after a write, including a timeout, without retrying the write. Signed `GET /webapp/trading/watch/traders/{code}/trades` accepts an optional `before` cursor.
 
 The signed read-only routes `GET /webapp/trading/watch/traders` and `GET /webapp/trading/watch/positions` derive ownership from the verified account. No Telegram message ID or client-supplied owner is needed.
 

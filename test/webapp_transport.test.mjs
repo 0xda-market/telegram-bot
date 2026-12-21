@@ -291,3 +291,17 @@ test("watch list reads carry signed init data and no client owner", async () => 
   assert.deepEqual(await transport.watchedPositions(), []);
   assert.deepEqual(calls, [["./trading/watch/traders", "signed"], ["./trading/watch/positions", "signed"]]);
 });
+
+test("watch writes specify desired state and history escapes cursors", async () => {
+  const calls = [];
+  const transport = createTelegramTransport({ telegram: { initData: "signed" },
+    fetchImpl: async (url, options) => { calls.push([url, options]); return response({ status: "ok", data: {} }); }
+  });
+  await transport.setTraderWatch("ABC", false);
+  await transport.traderHistory("ABC", "a+b#");
+  assert.equal(calls[0][0], "./trading/watch/traders");
+  assert.equal(calls[0][1].method, "POST");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { unique_code: "ABC", following: false });
+  assert.equal(calls[1][0], "./trading/watch/traders/ABC/trades?before=a%2Bb%23");
+  for (const [, options] of calls) assert.equal(options.headers["x-telegram-init-data"], "signed");
+});
