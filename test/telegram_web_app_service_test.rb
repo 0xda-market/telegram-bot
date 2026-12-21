@@ -482,6 +482,43 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal 4, lab.calls.size
   end
 
+  def test_watch_lists_are_private_newest_first_and_field_limited
+    lab = TradingLab.new
+    lab.define_singleton_method(:watch_owner_reference) { |id| "owner-#{id}" }
+    lab.define_singleton_method(:watch_subscriptions) do |owner:|
+      calls << [:traders, owner]
+      { "subscriptions" => [{ "unique_code" => "old" }, { "unique_code" => "new", "label" => "Name",
+        "owner_ref" => owner, "open_positions" => "0", "last_complete_read_at" => "2026-12-01 12:00:00+02" }] }
+    end
+    lab.define_singleton_method(:watched_positions) do |owner:|
+      calls << [:positions, owner]
+      { "subscriptions" => [{ "unique_code" => "old", "sub_position_id" => "private", "status" => "close_pending" }] }
+    end
+    service = trading_service(market: ClientMarket.new, lab: lab)
+    rows = service.trading_watch(init_data: "signed", kind: "traders").fetch("data")
+    assert_equal %w[new old], rows.map { |row| row.fetch("unique_code") }
+    assert_equal({ "unique_code" => "new", "label" => "Name", "open_positions" => "0",
+                   "last_complete_read_at" => "2026-12-01T10:00:00Z" }, rows.first)
+    positions = service.trading_watch(init_data: "signed", kind: "positions").fetch("data")
+    assert_equal [{ "unique_code" => "old", "status" => "close_pending", "last_seen_at" => nil }], positions
+    assert_equal [[:traders, "owner-internal-user-id"], [:positions, "owner-internal-user-id"]], lab.calls
+    lab.define_singleton_method(:watched_positions) { |owner:| {} }
+    assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::Error) do
+      service.trading_watch(init_data: "signed", kind: "positions")
+    end
+  end
+
+  def test_watch_lists_require_verified_active_accounts
+    %w[traders positions].each do |kind|
+      assert_raises(ZeroXDA::Market::TelegramBot::TelegramWebAppAuth::Invalid) do
+        trading_service(authentication: RejectingAuthentication.new).trading_watch(init_data: "", kind: kind)
+      end
+      assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) do
+        trading_service(market: InactiveMarket.new).trading_watch(init_data: "signed", kind: kind)
+      end
+    end
+  end
+
   def test_trading_leaders_unavailable_without_trading_lab
     authentication = Authentication.new
     assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) do

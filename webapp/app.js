@@ -4,6 +4,7 @@ import { createRecipientPickerTransport } from "./adapter/recipient-picker-trans
 import { createTelegramHost } from "./adapter/telegram-host.js";
 import { localizeTelegramShell } from "./adapter/shell-localization.js";
 import { createStartupController } from "./adapter/startup-controller.js";
+import { mountWatchLists } from "./adapter/watch-lists.js";
 import { mountPaperBank } from "./adapter/paper-bank.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
@@ -110,6 +111,8 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
   if (trading?.root) {
     const paperBank = mountPaperBank({ document, transport, locale: context.locale });
     trading.root.insertBefore(paperBank, trading.root.children[1] || null);
+    const lists = mountWatchLists({ document, transport, locale: context.locale });
+    trading.root.insertBefore(lists, paperBank.nextSibling);
     document.body.append(trading.root);
   }
   const sections = [

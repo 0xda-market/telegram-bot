@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "time"
 require_relative "namespace"
 
 require_relative "locale"
@@ -125,6 +126,34 @@ module ZeroXDA::Market::TelegramBot
           raise ArgumentError, "paper budget must be 10–1,000,000 USDT, up to two decimal places"
         end
         { "data" => { "budget" => @trading_lab_api.set_watch_budget(owner: owner, amount: amount) } }
+      end
+
+      def trading_watch(init_data:, kind:)
+        owner = paper_lab_owner(init_data)
+        case kind
+        when "traders"
+          result = @trading_lab_api.watch_subscriptions(owner: owner)
+          fields = %w[unique_code label open_positions]
+          timestamp = "last_complete_read_at"
+        when "positions"
+          result = @trading_lab_api.watched_positions(owner: owner)
+          fields = %w[unique_code instrument side status]
+          timestamp = "last_seen_at"
+        else
+          raise ArgumentError, "unknown subscription type"
+        end
+        rows = result["subscriptions"] if result.is_a?(Hash)
+        unless rows.is_a?(Array) && rows.all? { |row| row.is_a?(Hash) && row["unique_code"].is_a?(String) && !row["unique_code"].empty? }
+          raise TradingLabAPI::Error, "invalid subscriptions"
+        end
+
+        # Lab returns oldest subscriptions first. Keep private identifiers on the server.
+        data = rows.reverse.map do |row|
+          item = row.slice(*fields)
+          item[timestamp] = watch_time(row[timestamp])
+          item
+        end
+        { "data" => data }
       end
 
       def trading_leaders(init_data:, options: {})
@@ -283,6 +312,12 @@ module ZeroXDA::Market::TelegramBot
           "held" => account.special_held, "purchase_open" => account.purchase_open }
       rescue NilxIdentityAPI::Error
         { "state" => "unavailable" }
+      end
+
+      def watch_time(value)
+        Time.parse(value).utc.iso8601 if value.is_a?(String)
+      rescue ArgumentError
+        nil
       end
 
       def paper_lab_owner(init_data)

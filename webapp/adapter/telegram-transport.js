@@ -298,6 +298,8 @@ export function createTelegramTransport({
         }
       }
     },
+    watchedTraders() { return requestResource("/trading/watch/traders"); },
+    watchedPositions() { return requestResource("/trading/watch/positions"); },
     paperBank() { return requestResource("/trading/paper-bank"); },
     paperBudget() { return requestResource("/trading/paper-budget"); },
     setPaperBudget(budget) {
