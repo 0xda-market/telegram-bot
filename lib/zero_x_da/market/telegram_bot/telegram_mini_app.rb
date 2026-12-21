@@ -54,6 +54,16 @@ module ZeroXDA::Market::TelegramBot
         if request.get? && (watch = request.path_info.match(%r{\A/webapp/trading/watch/(traders|positions)\z}))
           return json_document(200, @service.trading_watch(init_data: init_data(request), kind: watch[1]))
         end
+        if request.post? && request.path_info == "/webapp/trading/watch/traders"
+          body = request_document(request)
+          raise ArgumentError, "invalid subscription" unless body.keys.sort == %w[following unique_code]
+          return post_document(200, @service.set_trader_watch(init_data: init_data(request),
+            code: body["unique_code"], following: body["following"]))
+        end
+        if request.get? && (profile = request.path_info.match(%r{\A/webapp/trading/watch/traders/([A-Za-z0-9]{16}|[0-9]{18})/trades\z}))
+          return json_document(200, @service.trader_history(init_data: init_data(request),
+            code: profile[1], before: request.GET["before"]))
+        end
         return trading_leaders(request) if request.get? && request.path_info == "/webapp/trading/leaders"
         return trading_copy_replay(request) if request.post? && request.path_info == "/webapp/trading/copy-replays"
         return start_trading_copy_job(request) if request.post? && request.path_info == "/webapp/trading/copy-replay-jobs"

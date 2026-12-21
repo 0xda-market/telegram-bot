@@ -298,6 +298,15 @@ export function createTelegramTransport({
         }
       }
     },
+    setTraderWatch(code, following) {
+      return requestResource("/trading/watch/traders", {
+        method: "POST", body: JSON.stringify({ unique_code: code, following })
+      });
+    },
+    traderHistory(code, before) {
+      const cursor = before ? "?before=" + encodeURIComponent(before) : "";
+      return requestResource("/trading/watch/traders/" + encodeURIComponent(code) + "/trades" + cursor);
+    },
     watchedTraders() { return requestResource("/trading/watch/traders"); },
     watchedPositions() { return requestResource("/trading/watch/positions"); },
     paperBank() { return requestResource("/trading/paper-bank"); },

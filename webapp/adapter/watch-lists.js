@@ -1,8 +1,10 @@
 // © 2026 aiaiaiai · aiaiaiai.org
+import { traderTools } from "./trader-profile.js";
+
 const COPY = {
   uk: {
     title: "Мої підписки", traders: "Трейдери", positions: "Окремі позиції",
-    hint: "Нові підписки вгорі. Керувати підписками можна в боті.",
+    hint: "Нові підписки вгорі.",
     refresh: "Оновити", loading: "Завантаження…", error: "Не вдалося отримати дані.",
     empty: "Підписок поки немає.", count: "Відкритих позицій", read: "Остання повна перевірка",
     seen: "Востаннє зафіксовано", unknown: "Статус невідомий",
@@ -10,7 +12,7 @@ const COPY = {
   },
   en: {
     title: "My subscriptions", traders: "Traders", positions: "Individual positions",
-    hint: "Newest subscriptions first. Manage subscriptions in the bot.",
+    hint: "Newest subscriptions first.",
     refresh: "Refresh", loading: "Loading…", error: "Could not load data.",
     empty: "No subscriptions yet.", count: "Open positions", read: "Last complete check",
     seen: "Last seen", unknown: "Unknown status",
@@ -40,6 +42,7 @@ export function mountWatchLists({ document, transport, locale }) {
     const read = time(row.last_complete_read_at);
     const count = read !== "—" && /^\d+$/.test(String(row.open_positions)) ? row.open_positions : "—";
     item.append(node("p", t.count + ": " + count), node("p", t.read + ": " + read));
+    tools.decorate(item, row.unique_code);
     return item;
   }
 
@@ -63,10 +66,13 @@ export function mountWatchLists({ document, transport, locale }) {
     const state = node("p");
     state.setAttribute("role", "status");
     const list = node("ul", undefined, "trading-leader-list");
-    section.append(heading, refresh, state, list);
+    section.append(heading, refresh, state);
+    if (render === trader) section.append(tools.note, tools.state, tools.finder);
+    section.append(list);
 
     async function load() {
-      if (refresh.disabled) return;
+      if (refresh.disabled || (render === trader && tools.busy())) return;
+      if (render === trader) tools.update(null);
       refresh.disabled = true;
       heading.textContent = title;
       state.textContent = t.loading;
@@ -74,6 +80,7 @@ export function mountWatchLists({ document, transport, locale }) {
       try {
         const rows = await request();
         if (!Array.isArray(rows)) throw new Error("Missing subscriptions");
+        if (render === trader) tools.update(rows);
         list.replaceChildren(...rows.map(render));
         heading.textContent = title + " · " + rows.length;
         state.textContent = rows.length ? "" : t.empty;
@@ -88,6 +95,7 @@ export function mountWatchLists({ document, transport, locale }) {
   }
 
   const root = node("details", undefined, "trading-trades");
+  const tools = traderTools({ node, time, transport, locale, messages: t, reload: () => traders.load() });
   const traders = panel(t.traders, () => transport.watchedTraders(), trader);
   const positions = panel(t.positions, () => transport.watchedPositions(), position);
   root.append(node("summary", t.title), node("p", t.hint), traders.section, positions.section);
