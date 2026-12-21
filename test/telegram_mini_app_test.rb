@@ -35,6 +35,11 @@ class TelegramMiniAppTest < Minitest::Test
       }
     end
 
+    def trading_watch(init_data:, kind:)
+      @requests << [kind, init_data]
+      { "data" => [] }
+    end
+
     def paper_bank(init_data:)
       @requests << [:bank, init_data]
       { "data" => { "equity" => "105" } }
@@ -345,6 +350,16 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal 200, response.status
     assert_equal "running", JSON.parse(response.body).dig("data", "state")
     assert_equal [[:start_trading_copy_job, "signed-init-data", "9A8534AB09862774", {}], [:trading_copy_job, "signed-init-data", id]], @service.requests
+  end
+
+  def test_watch_routes_forward_signed_session_and_only_known_kinds
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed" }
+    %w[traders positions].each do |kind|
+      response = @client.get("/webapp/trading/watch/#{kind}?owner=other", headers)
+      assert_equal 200, response.status
+      assert_equal [], JSON.parse(response.body).fetch("data")
+    end
+    assert_equal [["traders", "signed"], ["positions", "signed"]], @service.requests
   end
 
   def test_paper_bank_and_budget_routes_and_auth_boundary

@@ -51,6 +51,9 @@ module ZeroXDA::Market::TelegramBot
             return json_document(200, @service.set_paper_budget(init_data: init_data(request), amount: body["budget"]))
           end
         end
+        if request.get? && (watch = request.path_info.match(%r{\A/webapp/trading/watch/(traders|positions)\z}))
+          return json_document(200, @service.trading_watch(init_data: init_data(request), kind: watch[1]))
+        end
         return trading_leaders(request) if request.get? && request.path_info == "/webapp/trading/leaders"
         return trading_copy_replay(request) if request.post? && request.path_info == "/webapp/trading/copy-replays"
         return start_trading_copy_job(request) if request.post? && request.path_info == "/webapp/trading/copy-replay-jobs"

@@ -277,3 +277,17 @@ test("paper bank and personal budget use signed paper-only routes without a call
   ]);
   assert.deepEqual(JSON.parse(calls[2][1].body), { budget: "125.25" });
 });
+
+test("watch list reads carry signed init data and no client owner", async () => {
+  const calls = [];
+  const transport = createTelegramTransport({
+    telegram: { initData: "signed" },
+    fetchImpl: async (url, options) => {
+      calls.push([url, options.headers["x-telegram-init-data"]]);
+      return response({ data: [] });
+    }
+  });
+  assert.deepEqual(await transport.watchedTraders(), []);
+  assert.deepEqual(await transport.watchedPositions(), []);
+  assert.deepEqual(calls, [["./trading/watch/traders", "signed"], ["./trading/watch/positions", "signed"]]);
+});

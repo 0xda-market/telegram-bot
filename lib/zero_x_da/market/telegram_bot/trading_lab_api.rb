@@ -174,6 +174,11 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, request, "subscription replay")
     end
 
+    def watched_positions(owner:)
+      uri = endpoint("/v1/watch/position-subscriptions")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watched positions")
+    end
+
     def watch_subscriptions(owner:)
       uri = endpoint("/v1/watch/subscriptions")
       perform(uri, watch_request(Net::HTTP::Get, uri, owner), "watch subscriptions")

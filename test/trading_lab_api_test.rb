@@ -199,6 +199,15 @@ class TradingLabAPITest < Minitest::Test
     end
   end
 
+  def test_watched_positions_use_the_same_private_owner
+    owner = "a" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { subscriptions: [] })) do |client, seen|
+      assert_equal [], client.watched_positions(owner: owner).fetch("subscriptions")
+      assert_equal "GET /v1/watch/position-subscriptions HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+  end
+
   def test_watch_owner_is_an_hmac_in_its_own_domain
     client = build("http://market-trading-lab:1927")
     owner = client.watch_owner_reference("user-1")
