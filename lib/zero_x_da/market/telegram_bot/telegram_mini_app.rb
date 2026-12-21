@@ -40,6 +40,17 @@ module ZeroXDA::Market::TelegramBot
         return redirect_to_index if request.get? && request.path_info == "/webapp"
         return bootstrap(request) if request.get? && request.path_info == "/webapp/bootstrap"
         return paper_replay(request) if request.post? && request.path_info == "/webapp/trading/replays"
+        if request.get? && request.path_info == "/webapp/trading/paper-bank"
+          return json_document(200, @service.paper_bank(init_data: init_data(request)))
+        end
+        if request.path_info == "/webapp/trading/paper-budget"
+          return json_document(200, @service.paper_budget(init_data: init_data(request))) if request.get?
+          if request.put?
+            body = request_document(request)
+            raise ArgumentError, "invalid paper budget request" unless body.keys == ["budget"]
+            return json_document(200, @service.set_paper_budget(init_data: init_data(request), amount: body["budget"]))
+          end
+        end
         return trading_leaders(request) if request.get? && request.path_info == "/webapp/trading/leaders"
         return trading_copy_replay(request) if request.post? && request.path_info == "/webapp/trading/copy-replays"
         return start_trading_copy_job(request) if request.post? && request.path_info == "/webapp/trading/copy-replay-jobs"

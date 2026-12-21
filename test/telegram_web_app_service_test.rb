@@ -335,6 +335,12 @@ class TelegramWebAppServiceTest < Minitest::Test
     end
   end
 
+  class UnknownRoleMarket < Market
+    def authenticate_telegram(user:, chat:)
+      super.tap { |account| account["attributes"]["role"] = "unknown" }
+    end
+  end
+
   class AdminMarket < Market
     def authenticate_telegram(user:, chat:)
       super.tap { |account| account["attributes"]["role"] = "admin" }
@@ -369,34 +375,65 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_empty lab.calls
   end
 
-  def test_trading_requires_broker_or_admin_role
-    denied = ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied
-    client_lab = TradingLab.new
-    service = trading_service(market: ClientMarket.new, lab: client_lab)
-
-    [
-      -> { service.trading_leaders(init_data: "signed", options: {}) },
-      -> { service.paper_replay(init_data: "signed", events: [], options: {}) },
-      -> { service.trading_copy_replay(init_data: "signed", unique_code: "9A8534AB09862774", options: {}) }
-    ].each do |call|
-      error = assert_raises(denied, &call)
-      assert_equal "paper trading requires broker role", error.message
-    end
-    assert_empty client_lab.calls
-
-    [Market.new, AdminMarket.new].each do |market|
+  def test_paper_trading_is_available_to_all_active_market_roles
+    [Market, AdminMarket, ClientMarket].each do |market|
       lab = TradingLab.new
-      refute_empty trading_service(market: market, lab: lab).trading_leaders(init_data: "signed", options: {})
+      refute_empty trading_service(market: market.new, lab: lab).trading_leaders(init_data: "signed", options: {})
       refute_empty lab.calls
     end
   end
 
-  def test_bootstrap_enables_paper_trading_only_for_active_broker_or_admin
-    {
-      Market => true, AdminMarket => true, ClientMarket => false, InactiveMarket => false
-    }.each do |market_class, expected|
+  def test_bootstrap_enables_paper_trading_for_active_accounts
+    { Market => true, AdminMarket => true, ClientMarket => true, InactiveMarket => false }.each do |market_class, expected|
       document = trading_service(market: market_class.new).bootstrap(init_data: "signed", locale: "en_US")
       assert_equal expected, document.dig("meta", "session", "paper_trading_enabled"), market_class.name
+    end
+  end
+
+  def test_paper_bank_and_budget_only_expose_their_documented_fields
+    lab = TradingLab.new
+    lab.define_singleton_method(:paper_bank) do
+      { "equity" => "105", "rules" => { "starting_cash" => "100" }, "open_positions" => [{ "private" => true }],
+        "entry_filter" => { "equity_delta" => "3", "skipped" => { "adverse_entry" => 2, "private" => 1 } } }
+    end
+    lab.define_singleton_method(:watch_owner_reference) do |id|
+      calls << [:owner, id]
+      "owner-reference"
+    end
+    lab.define_singleton_method(:watch_budget_snapshot) do |owner:|
+      calls << [:budget, owner]
+      { "budget" => "300", "active_positions" => Array.new(16, { "instrument" => "BTC-USDT-SWAP", "owner" => owner }) }
+    end
+    lab.define_singleton_method(:set_watch_budget) do |owner:, amount:|
+      calls << [:set_budget, owner, amount]
+      amount
+    end
+    service = trading_service(market: ClientMarket.new, lab: lab)
+    bank = service.paper_bank(init_data: "signed").fetch("data")
+    assert_equal "105", bank["equity"]
+    assert_equal "100", bank["starting_cash"]
+    assert_equal 1, bank["trades_open"]
+    refute bank.key?("open_positions")
+    assert_equal({ "adverse_entry" => 2 }, bank.dig("entry_filter", "skipped"))
+    budget = service.paper_budget(init_data: "signed").fetch("data")
+    assert_equal "300", budget["budget"]
+    assert_equal 16, budget["position_count"]
+    assert_equal 15, budget["active_positions"].length
+    assert_equal({ "instrument" => "BTC-USDT-SWAP" }, budget["active_positions"].first)
+    assert_equal "325.25", service.set_paper_budget(init_data: "signed", amount: "325.25").dig("data", "budget")
+    [9, "9.99", "1000000.01", "1e2", "300.001", "NaN", nil].each do |amount|
+      assert_raises(ArgumentError) { service.set_paper_budget(init_data: "signed", amount: amount) }
+    end
+    assert_equal [:owner, "internal-user-id"], lab.calls.first
+    assert_equal [[:set_budget, "owner-reference", "325.25"]], lab.calls.select { |call| call.first == :set_budget }
+  end
+
+  def test_paper_budget_denies_invalid_and_inactive_sessions_before_accessing_lab
+    assert_raises(ZeroXDA::Market::TelegramBot::TelegramWebAppAuth::Invalid) do
+      trading_service(authentication: RejectingAuthentication.new).paper_budget(init_data: "")
+    end
+    assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) do
+      trading_service(market: InactiveMarket.new).set_paper_budget(init_data: "signed", amount: "100")
     end
   end
 
@@ -433,12 +470,16 @@ class TelegramWebAppServiceTest < Minitest::Test
     id = service.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774").dig("data", "job_id")
     assert_equal "running", service.trading_copy_job(init_data: "signed", job_id: id).dig("data", "state")
     assert_equal [[:start, "9A8534AB09862774", {}, "internal-user-id"], [:status, id, "internal-user-id"]], lab.calls
-    [InactiveMarket.new, ClientMarket.new].each do |market|
+    client = trading_service(market: ClientMarket.new, lab: lab)
+    assert_equal id, client.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774").dig("data", "job_id")
+    assert_equal "running", client.trading_copy_job(init_data: "signed", job_id: id).dig("data", "state")
+    assert_equal lab.calls.first(2), lab.calls.last(2)
+    [InactiveMarket.new, UnknownRoleMarket.new].each do |market|
       denied = trading_service(market: market, lab: lab)
       assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) { denied.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774") }
       assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) { denied.trading_copy_job(init_data: "signed", job_id: id) }
     end
-    assert_equal 2, lab.calls.size
+    assert_equal 4, lab.calls.size
   end
 
   def test_trading_leaders_unavailable_without_trading_lab

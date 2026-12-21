@@ -260,3 +260,20 @@ test("copy job retries a transient status error but never fabricates a result", 
   await assert.rejects(() => transport.copyTrading({ uniqueCode: "9A8534AB09862774" }), /Не вдалося перевірити дані OKX/);
   assert.equal(replies.length, 0);
 });
+
+test("paper bank and personal budget use signed paper-only routes without a caller-supplied owner", async () => {
+  const calls = [];
+  const transport = createTelegramTransport({
+    telegram: { initData: "signed" },
+    fetchImpl: async (url, options) => { calls.push([url, options]); return response({ data: {} }); }
+  });
+  await transport.paperBank();
+  await transport.paperBudget();
+  await transport.setPaperBudget("125.25");
+  assert.deepEqual(calls.map(([url, options]) => [url, options.method || "GET", options.headers["x-telegram-init-data"]]), [
+    ["./trading/paper-bank", "GET", "signed"],
+    ["./trading/paper-budget", "GET", "signed"],
+    ["./trading/paper-budget", "PUT", "signed"]
+  ]);
+  assert.deepEqual(JSON.parse(calls[2][1].body), { budget: "125.25" });
+});

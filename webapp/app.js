@@ -4,6 +4,7 @@ import { createRecipientPickerTransport } from "./adapter/recipient-picker-trans
 import { createTelegramHost } from "./adapter/telegram-host.js";
 import { localizeTelegramShell } from "./adapter/shell-localization.js";
 import { createStartupController } from "./adapter/startup-controller.js";
+import { mountPaperBank } from "./adapter/paper-bank.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
 const WEBAPP_CORE_REVISION = "93543d9928b4e215a024a7ac5ddb72fbe941e63c";
@@ -106,7 +107,11 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
   const trading = context.session?.paper_trading_enabled
     ? webappCore.mountTradingWorkspace({ document, transport, locale: context.locale })
     : null;
-  if (trading?.root) document.body.append(trading.root);
+  if (trading?.root) {
+    const paperBank = mountPaperBank({ document, transport, locale: context.locale });
+    trading.root.insertBefore(paperBank, trading.root.children[1] || null);
+    document.body.append(trading.root);
+  }
   const sections = [
     { id: "market", root: marketRoot },
     { id: "trading", root: trading?.root },

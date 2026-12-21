@@ -9,7 +9,8 @@ require_relative "telegram_web_app_auth"
 
 module ZeroXDA::Market::TelegramBot
     class TelegramWebAppService
-      PAPER_TRADING_ROLES = %w[broker admin].freeze
+      PAPER_TRADING_ROLES = %w[client broker admin].freeze
+      PAPER_BUDGET_AMOUNT = /\A\d{1,7}(?:\.\d{1,2})?\z/
 
       def initialize(
         market_api:,
@@ -84,6 +85,46 @@ module ZeroXDA::Market::TelegramBot
         _session, user = authenticate(init_data)
         authorize_paper_trading!(user)
         { "data" => @trading_lab_api.replay(events: events, options: options) }
+      end
+
+      # The bank is a shared strategy simulation; the budget and plans use the same
+      # opaque owner as /budget in Telegram. Never send the raw lab response to the browser.
+      def paper_bank(init_data:)
+        raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
+        _session, user = authenticate(init_data)
+        authorize_paper_trading!(user)
+        bank = @trading_lab_api.paper_bank
+        result = bank.slice("equity", "return", "realized_pnl", "unrealized_pnl", "trades_closed", "started_at")
+        result["starting_cash"] = bank.dig("rules", "starting_cash")
+        result["trades_open"] = bank["open_positions"].size if bank["open_positions"].is_a?(Array)
+        filter = bank["entry_filter"]
+        if filter.is_a?(Hash)
+          result["entry_filter"] = filter.slice("max_adverse_bps", "equity_delta", "trades_closed")
+          result["entry_filter"]["skipped"] = filter["skipped"].slice("adverse_entry", "no_leader_entry") if filter["skipped"].is_a?(Hash)
+        end
+        { "data" => result }
+      end
+
+      def paper_budget(init_data:)
+        owner = paper_lab_owner(init_data)
+        snapshot = @trading_lab_api.watch_budget_snapshot(owner: owner)
+        data = { "budget" => snapshot.fetch("budget") }
+        positions = snapshot["active_positions"]
+        if positions.is_a?(Array) && positions.all? { |row| row.is_a?(Hash) }
+          data["position_count"] = positions.size
+          data["active_positions"] = positions.first(15).map do |position|
+            position.slice("instrument", "side", "margin", "planned_loss")
+          end
+        end
+        { "data" => data }
+      end
+
+      def set_paper_budget(init_data:, amount:)
+        owner = paper_lab_owner(init_data)
+        unless amount.is_a?(String) && PAPER_BUDGET_AMOUNT.match?(amount) && amount.to_f.between?(10, 1_000_000)
+          raise ArgumentError, "paper budget must be 10–1,000,000 USDT, up to two decimal places"
+        end
+        { "data" => { "budget" => @trading_lab_api.set_watch_budget(owner: owner, amount: amount) } }
       end
 
       def trading_leaders(init_data:, options: {})
@@ -244,6 +285,13 @@ module ZeroXDA::Market::TelegramBot
         { "state" => "unavailable" }
       end
 
+      def paper_lab_owner(init_data)
+        raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
+        _session, user = authenticate(init_data)
+        authorize_paper_trading!(user)
+        @trading_lab_api.watch_owner_reference(user.fetch("id"))
+      end
+
       def paper_trading_user?(user)
         attributes = user.fetch("attributes")
         attributes["status"] == "active" && PAPER_TRADING_ROLES.include?(attributes["role"])
@@ -251,7 +299,7 @@ module ZeroXDA::Market::TelegramBot
 
       def authorize_paper_trading!(user)
         raise PurchaseFlow::AccessDenied, "inactive market account" unless user.dig("attributes", "status") == "active"
-        raise PurchaseFlow::AccessDenied, "paper trading requires broker role" unless paper_trading_user?(user)
+        raise PurchaseFlow::AccessDenied, "paper trading requires an eligible market account" unless paper_trading_user?(user)
       end
 
       def verified_session(init_data)
