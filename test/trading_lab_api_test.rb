@@ -199,6 +199,15 @@ class TradingLabAPITest < Minitest::Test
     end
   end
 
+  def test_paper_activity_uses_a_private_owner_header
+    owner = "b" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { items: [] })) do |client, seen|
+      assert_equal [], client.paper_activity(owner: owner).fetch("items")
+      assert_equal "GET /v1/watch/paper-activity HTTP/1.1", seen.first
+      assert(seen.any? { |line| line.casecmp?("x-trading-watch-owner: #{owner}") })
+    end
+  end
+
   def test_watched_positions_use_the_same_private_owner
     owner = "a" * 64
     with_lab(200, JSON.generate(status: "ok", data: { subscriptions: [] })) do |client, seen|

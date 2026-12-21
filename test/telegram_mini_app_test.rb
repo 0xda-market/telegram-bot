@@ -45,6 +45,21 @@ class TelegramMiniAppTest < Minitest::Test
       { "data" => {} }
     end
 
+    def paper_activity(init_data:)
+      @requests << [:activity, init_data]
+      { "data" => [] }
+    end
+
+    def paper_signal(init_data:, id:)
+      @requests << [:signal, init_data, id]
+      { "data" => {} }
+    end
+
+    def change_paper_signal(init_data:, id:, action:)
+      @requests << [action, init_data, id]
+      { "data" => {} }
+    end
+
     def trading_watch(init_data:, kind:)
       @requests << [kind, init_data]
       { "data" => [] }
@@ -372,6 +387,18 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal "ok", JSON.parse(result.body)["status"]
     assert_equal 200, @client.get("#{path}/#{code}/trades?before=abc", headers).status
     assert_equal [["signed", code, false], ["signed", code, "abc"]], @service.requests
+  end
+
+  def test_paper_signal_routes_reject_client_prices_and_owner
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed" }
+    path = "/webapp/trading/openings/987654321012345678"
+    assert_equal 200, @client.get("/webapp/trading/activity", headers).status
+    assert_equal 200, @client.get(path, headers).status
+    assert_equal 422, @client.post(path, headers.merge(input: '{"action":"accept","price":1,"owner":"x"}')).status
+    result = @client.post(path, headers.merge(input: '{"action":"accept"}'))
+    assert_equal "ok", JSON.parse(result.body)["status"]
+    assert_equal [[:activity, "signed"], [:signal, "signed", "987654321012345678"],
+                  ["accept", "signed", "987654321012345678"]], @service.requests
   end
 
   def test_watch_routes_forward_signed_session_and_only_known_kinds

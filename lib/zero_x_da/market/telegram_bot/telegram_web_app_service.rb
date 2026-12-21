@@ -196,6 +196,59 @@ module ZeroXDA::Market::TelegramBot
         { "data" => data }
       end
 
+      def paper_activity(init_data:)
+        owner = paper_lab_owner(init_data)
+        result = @trading_lab_api.paper_activity(owner: owner)
+        rows = result["items"] if result.is_a?(Hash)
+        unless rows.is_a?(Array) && rows.all? { |row| row.is_a?(Hash) && row["opening_id"].is_a?(String) }
+          raise TradingLabAPI::Error
+        end
+        items = rows.map do |row|
+          item = row.slice("opening_id", "unique_code", "instrument", "side", "status", "accepted", "observed_at", "closed_at")
+          if row["result"].is_a?(Hash) && row["status"] == "closed" && row["accepted"] == true
+            item["result"] = row["result"].slice("entry", "exit", "exit_at", "fees", "slippage", "net_usdt")
+          end
+          item
+        end
+        { "data" => items }
+      end
+
+      def paper_signal(init_data:, id:)
+        owner = paper_lab_owner(init_data)
+        row = @trading_lab_api.opening_status(owner: owner, id: id)
+        raise TradingLabAPI::JobError.new(404, "opening_not_found") unless row
+        data = row.slice("instrument", "side", "status", "open_price", "last_seen_at", "close_price", "exchange_closed_at")
+        opening = Array(row["timeline"]).find { |event| event.is_a?(Hash) && event["kind"] == "opened" }
+        data["signal"] = opening.slice("signal_price", "observed_at") if opening
+        data["plan"] = row["plan"].slice("price", "margin", "planned_loss", "stop", "leverage") if row["plan"].is_a?(Hash)
+        quote = row["quote"]
+        if quote.is_a?(Hash) && quote["status"] == "fresh"
+          data["quote"] = quote.slice("last", "exchange_updated_at", "fetched_at")
+        end
+        { "data" => data }
+      end
+
+      def change_paper_signal(init_data:, id:, action:)
+        owner = paper_lab_owner(init_data)
+        case action
+        when "accept"
+          result = @trading_lab_api.accept_opening(owner: owner, id: id)
+          raise TradingLabAPI::Error unless result.is_a?(Hash) && [true, false].include?(result["accepted"])
+          { "data" => { "accepted" => result["accepted"], "verdict" => result.dig("plan", "verdict"),
+                        "reason" => result.dig("plan", "reason") } }
+        when "cancel"
+          row = @trading_lab_api.opening_status(owner: owner, id: id)
+          unless row && row["plan"].is_a?(Hash) && row["status"] == "open"
+            raise TradingLabAPI::JobError.new(409, "position_unavailable")
+          end
+          result = @trading_lab_api.cancel_accepted_opening(owner: owner, id: id)
+          raise TradingLabAPI::Error unless result.is_a?(Hash) && result["cancelled"] == true
+          { "data" => { "cancelled" => true } }
+        else
+          raise ArgumentError, "invalid paper action"
+        end
+      end
+
       def trading_leaders(init_data:, options: {})
         raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
         _session, user = authenticate(init_data)

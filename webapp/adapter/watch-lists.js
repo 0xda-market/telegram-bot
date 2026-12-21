@@ -99,6 +99,7 @@ export function mountWatchLists({ document, transport, locale }) {
   const traders = panel(t.traders, () => transport.watchedTraders(), trader);
   const positions = panel(t.positions, () => transport.watchedPositions(), position);
   root.append(node("summary", t.title), node("p", t.hint), traders.section, positions.section);
+  root.addEventListener("planschange", () => { if (root.open) void positions.load(); });
   root.addEventListener("toggle", () => {
     if (!root.open) return;
     void traders.load();
