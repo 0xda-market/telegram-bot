@@ -64,6 +64,17 @@ module ZeroXDA::Market::TelegramBot
           return json_document(200, @service.trader_history(init_data: init_data(request),
             code: profile[1], before: request.GET["before"]))
         end
+        if request.get? && request.path_info == "/webapp/trading/activity"
+          return json_document(200, @service.paper_activity(init_data: init_data(request)))
+        end
+        if (signal = request.path_info.match(%r{\A/webapp/trading/openings/([1-9]\d{0,17})\z}))
+          return json_document(200, @service.paper_signal(init_data: init_data(request), id: signal[1])) if request.get?
+          if request.post?
+            body = request_document(request)
+            raise ArgumentError, "invalid signal action" unless body.keys == ["action"]
+            return post_document(200, @service.change_paper_signal(init_data: init_data(request), id: signal[1], action: body["action"]))
+          end
+        end
         return trading_leaders(request) if request.get? && request.path_info == "/webapp/trading/leaders"
         return trading_copy_replay(request) if request.post? && request.path_info == "/webapp/trading/copy-replays"
         return start_trading_copy_job(request) if request.post? && request.path_info == "/webapp/trading/copy-replay-jobs"

@@ -305,3 +305,17 @@ test("watch writes specify desired state and history escapes cursors", async () 
   assert.equal(calls[1][0], "./trading/watch/traders/ABC/trades?before=a%2Bb%23");
   for (const [, options] of calls) assert.equal(options.headers["x-telegram-init-data"], "signed");
 });
+
+test("signed paper signals send only the opening id and intended action", async () => {
+  const calls = [];
+  const transport = createTelegramTransport({ telegram: { initData: "signed" },
+    fetchImpl: async (url, options) => { calls.push([url, options]); return response({ status: "ok", data: {} }); }
+  });
+  await transport.paperActivity();
+  await transport.paperSignal("7");
+  await transport.changePaperSignal("7", "accept");
+  assert.deepEqual(calls.map(([url]) => url), ["./trading/activity", "./trading/openings/7", "./trading/openings/7"]);
+  assert.equal(calls[2][1].method, "POST");
+  assert.deepEqual(JSON.parse(calls[2][1].body), { action: "accept" });
+  for (const [, options] of calls) assert.equal(options.headers["x-telegram-init-data"], "signed");
+});

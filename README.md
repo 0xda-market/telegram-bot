@@ -50,6 +50,12 @@ and is never described as the server starting.
 
 ## Trading Lab in the Telegram Mini App
 
+**Signals and my plans** reads the signed account’s recent signals, active plans and up to 20 confirmed paper outcomes from Trading Lab (requires trading-lab #85). One expanded card polls every 15 seconds while visible. The chart only collects fresh quotes during this viewing session. Trader entry, signal quote and frozen plan price remain separate.
+
+Signed GETs use `/webapp/trading/activity` and `/webapp/trading/openings/{id}`. POST on the latter accepts only an action of `accept` or `cancel`. Lab owns authorization of each opening, duplicate acceptance, risk checks and reservations. Acceptance can also create a watch even when risk checks decline the plan. Cancelling ends that watch and permanently cancels entry for this opening without creating a simulated exit. No write is automatically retried. The Mini App does not pin Telegram cards or promise an exit reminder.
+
+Closed results are fixed-size estimates at observed exit quotes net of modeled fees and slippage. Missing observations stay unknown. Funding, stop fills, liquidation and position resizing are excluded.
+
 Open **My subscriptions** to view the bot’s trader and individual position subscriptions, newest subscriptions first. Each list loads independently on expansion and can be refreshed. Counts refer to the last complete trader read. Position timestamps refer to the last observation, not the time of closing. Pending and unconfirmed closes remain distinct from confirmed closes. Use **Find a trader** to select an OKX leader or paste a trader code. Follow and confirmed unfollow use the bot’s subscriptions. Individual position watches are independent. New subscriptions use the OKX code as their label. Expand **Closed trades** for the trader’s observed history, newest first, with a cursor for older pages. Follower figures simulate equal unlevered stakes after fees, not personal account performance.
 
 Signed `POST /webapp/trading/watch/traders` accepts only `unique_code` and boolean `following`. The client rereads subscriptions after a write, including a timeout, without retrying the write. Signed `GET /webapp/trading/watch/traders/{code}/trades` accepts an optional `before` cursor.

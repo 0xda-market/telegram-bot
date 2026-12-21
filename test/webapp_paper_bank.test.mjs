@@ -53,3 +53,17 @@ test("ambiguous write is not retried and a separate failing bank does not stop b
   assert.equal(input.disabled, true);
   assert.match(root.text(), /Save not confirmed/);
 });
+
+test("plan refresh preserves a draft budget", async () => {
+  let positions = [];
+  const root = mountPaperBank({ document, locale: "en", transport: {
+    async paperBank() { return {}; },
+    async paperBudget() { return { budget: "100", active_positions: positions, position_count: positions.length }; }
+  } });
+  await settle();
+  root.find("input").value = "145";
+  positions = [{ instrument: "BTC", side: "short" }];
+  await root.events.planschange();
+  assert.equal(root.find("input").value, "145");
+  assert.match(root.text(), /BTC · SHORT/);
+});

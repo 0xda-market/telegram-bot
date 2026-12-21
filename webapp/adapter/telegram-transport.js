@@ -307,6 +307,13 @@ export function createTelegramTransport({
       const cursor = before ? "?before=" + encodeURIComponent(before) : "";
       return requestResource("/trading/watch/traders/" + encodeURIComponent(code) + "/trades" + cursor);
     },
+    paperActivity() { return requestResource("/trading/activity"); },
+    paperSignal(id) { return requestResource("/trading/openings/" + encodeURIComponent(id)); },
+    changePaperSignal(id, action) {
+      return requestResource("/trading/openings/" + encodeURIComponent(id), {
+        method: "POST", body: JSON.stringify({ action })
+      });
+    },
     watchedTraders() { return requestResource("/trading/watch/traders"); },
     watchedPositions() { return requestResource("/trading/watch/positions"); },
     paperBank() { return requestResource("/trading/paper-bank"); },

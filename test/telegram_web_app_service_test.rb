@@ -520,6 +520,42 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal({ "trades_closed" => 1 }, data["summary"])
   end
 
+  def test_paper_signal_reads_and_actions_share_the_verified_owner
+    lab = TradingLab.new
+    lab.define_singleton_method(:watch_owner_reference) { |id| "owner-#{id}" }
+    lab.define_singleton_method(:paper_activity) do |owner:|
+      calls << owner
+      { "items" => [{ "opening_id" => "7", "status" => "open", "owner_ref" => owner, "result" => { "net_usdt" => "1" } }] }
+    end
+    lab.define_singleton_method(:opening_status) do |owner:, id:|
+      calls << owner
+      next nil unless id == "7"
+      { "status" => "open", "owner_ref" => owner, "plan" => { "price" => "105", "budget" => "100" },
+        "quote" => { "status" => "stale", "last" => "99" },
+        "timeline" => [{ "kind" => "opened", "signal_price" => "102", "private" => true }] }
+    end
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      calls << owner
+      { "accepted" => false, "plan" => { "verdict" => "blocked" } }
+    end
+    lab.define_singleton_method(:cancel_accepted_opening) do |owner:, id:|
+      calls << owner
+      { "cancelled" => true }
+    end
+    service = trading_service(market: ClientMarket.new, lab: lab)
+    assert_equal [{ "opening_id" => "7", "status" => "open" }], service.paper_activity(init_data: "signed")["data"]
+    detail = service.paper_signal(init_data: "signed", id: "7")["data"]
+    assert_equal({ "status" => "open", "plan" => { "price" => "105" }, "signal" => { "signal_price" => "102" } }, detail)
+    refute service.change_paper_signal(init_data: "signed", id: "7", action: "accept").dig("data", "accepted")
+    assert service.change_paper_signal(init_data: "signed", id: "7", action: "cancel").dig("data", "cancelled")
+    assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) { service.paper_signal(init_data: "signed", id: "8") }
+    assert_raises(ArgumentError) { service.change_paper_signal(init_data: "signed", id: "7", action: "sell") }
+    assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) do
+      trading_service(market: InactiveMarket.new, lab: lab).change_paper_signal(init_data: "signed", id: "7", action: "accept")
+    end
+    assert_equal ["owner-internal-user-id"] * 6, lab.calls
+  end
+
   def test_watch_lists_are_private_newest_first_and_field_limited
     lab = TradingLab.new
     lab.define_singleton_method(:watch_owner_reference) { |id| "owner-#{id}" }

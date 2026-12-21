@@ -97,12 +97,17 @@ export function mountPaperBank({ document, transport, locale }) {
     plans.append(list);
   }
 
+  let pendingPlans = false;
   let busy = false;
   let ready = false;
   function setBusy(value) {
     busy = value;
     refresh.disabled = value;
     input.disabled = save.disabled = value || !ready;
+    if (!value && pendingPlans) {
+      pendingPlans = false;
+      void refreshPlans();
+    }
   }
   async function load() {
     if (busy) return;
@@ -116,6 +121,20 @@ export function mountPaperBank({ document, transport, locale }) {
       })
     ]).finally(() => { state.textContent = ""; setBusy(false); });
   }
+  async function refreshPlans() {
+    if (busy) { pendingPlans = true; return; }
+    const draft = input.value;
+    setBusy(true);
+    try {
+      renderBudget(await transport.paperBudget());
+    } catch {
+      plans.replaceChildren(node("p", t.unavailable));
+    } finally {
+      input.value = draft;
+      setBusy(false);
+    }
+  }
+  root.addEventListener("planschange", refreshPlans);
   refresh.addEventListener("click", load);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
