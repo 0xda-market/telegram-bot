@@ -40,7 +40,10 @@ module ZeroXDA::Market::TelegramBot
         @lead_watch.show_trader(message, trader[1])
         return @lead_watch.clear_command(message)
       end
-      return super unless %w[/watch /watch_list /bank /budget /legend /trades].include?(command) && @lead_watch
+      if @lead_watch && command == "/start" && (term = /\Alegend_([a-z]+)\z/.match(argument.to_s))
+        return send_legend(message, term[1])
+      end
+      return super unless %w[/watch /watch_list /bank /budget /legend /trades /btc].include?(command) && @lead_watch
 
       case command
       when "/watch"
@@ -51,20 +54,30 @@ module ZeroXDA::Market::TelegramBot
         end
       when "/watch_list"
         @lead_watch.show_watch_list(message)
+      when "/btc"
+        @lead_watch.show_btc(message)
       when "/trades"
         @lead_watch.show_trades(message, argument.to_s.strip)
       when "/budget"
         acknowledge_reopened_bank(message, @lead_watch.show_budget(message, argument))
       when "/legend"
-        chat = message.fetch("chat")
-        return unless chat["type"] == "private"
-
-        @trading_telegram.send_message(chat_id: chat.fetch("id"), text: TradingLegend.text(locale_for(message)))
+        return send_legend(message, argument)
       when "/bank"
         @lead_watch.show_bank(message, replace: true)
       else
         acknowledge_reopened_bank(message, @lead_watch.show_bank(message))
       end
+      @lead_watch.clear_command(message)
+    end
+
+    def send_legend(message, query)
+      chat = message.fetch("chat")
+      return unless chat["type"] == "private"
+
+      locale = locale_for(message)
+      markup = @lead_watch.legend_keyboard(locale) if query.to_s.strip.empty?
+      @trading_telegram.send_message(chat_id: chat.fetch("id"), text: TradingLegend.text(locale, query),
+                                     **(markup ? { reply_markup: markup } : {}))
       @lead_watch.clear_command(message)
     end
 

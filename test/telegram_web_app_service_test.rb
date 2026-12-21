@@ -335,6 +335,12 @@ class TelegramWebAppServiceTest < Minitest::Test
     end
   end
 
+  class UnknownRoleMarket < Market
+    def authenticate_telegram(user:, chat:)
+      super.tap { |account| account["attributes"]["role"] = "unknown" }
+    end
+  end
+
   class AdminMarket < Market
     def authenticate_telegram(user:, chat:)
       super.tap { |account| account["attributes"]["role"] = "admin" }
@@ -464,12 +470,16 @@ class TelegramWebAppServiceTest < Minitest::Test
     id = service.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774").dig("data", "job_id")
     assert_equal "running", service.trading_copy_job(init_data: "signed", job_id: id).dig("data", "state")
     assert_equal [[:start, "9A8534AB09862774", {}, "internal-user-id"], [:status, id, "internal-user-id"]], lab.calls
-    [InactiveMarket.new, ClientMarket.new].each do |market|
+    client = trading_service(market: ClientMarket.new, lab: lab)
+    assert_equal id, client.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774").dig("data", "job_id")
+    assert_equal "running", client.trading_copy_job(init_data: "signed", job_id: id).dig("data", "state")
+    assert_equal lab.calls.first(2), lab.calls.last(2)
+    [InactiveMarket.new, UnknownRoleMarket.new].each do |market|
       denied = trading_service(market: market, lab: lab)
       assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) { denied.start_trading_copy_job(init_data: "signed", unique_code: "9A8534AB09862774") }
       assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) { denied.trading_copy_job(init_data: "signed", job_id: id) }
     end
-    assert_equal 2, lab.calls.size
+    assert_equal 4, lab.calls.size
   end
 
   def test_trading_leaders_unavailable_without_trading_lab

@@ -13,11 +13,13 @@ require "prism_bot_core"
 
 require_relative "namespace"
 require_relative "bank_replay"
+require_relative "btc_preview"
 require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
 require_relative "position_cards"
 require_relative "position_close_notice"
+require_relative "trading_legend"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
 require_relative "bot_identity"
@@ -28,6 +30,7 @@ require_relative "trader_trades"
 module ZeroXDA::Market::TelegramBot
   class LeadWatchAlerts
     include BankReplay
+    include BtcPreview
     HtmlList = Class.new(String)
     # A list of t.me links must not grow a preview card of the first one.
     NO_LINK_PREVIEW = { is_disabled: true }.freeze
@@ -100,12 +103,12 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Стежу · %<side>s %<asset>s",
         card_plan: "Маржа %<margin>s USDT · стоп %<stop>s · ризик ≤ %<loss>s USDT",
         card_trader: "Трейдер: %<mark>s (%<move>s від входу %<entry>s) · %<at>s UTC",
-        card_close_notice: "⏹ %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)",
+        card_close_notice: "🔀 %<side>s %<asset>s · трейдер закрив (%<move>s без плеча)%<outcome>s",
         card_exit_reminder: "🔔 %<side>s %<asset>s · час закрити паперову копію. OKX підтвердила закриття трейдера.",
         card_exit_price: "Ціна виходу трейдера: %<exit>s.",
-        card_closed: "🔴 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_closed: "🔀 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
         card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
-        card_observed: "⏹ Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
+        card_observed: "🔀 Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
         card_live: "Ціна %<price>s",
@@ -257,12 +260,12 @@ module ZeroXDA::Market::TelegramBot
         card_watching: "📌 Watching · %<side>s %<asset>s",
         card_plan: "Margin %<margin>s USDT · stop %<stop>s · risk ≤ %<loss>s USDT",
         card_trader: "Trader: %<mark>s (%<move>s from entry %<entry>s) · %<at>s UTC",
-        card_close_notice: "⏹ %<side>s %<asset>s · trader closed (%<move>s unleveraged)",
+        card_close_notice: "🔀 %<side>s %<asset>s · trader closed (%<move>s unleveraged)%<outcome>s",
         card_exit_reminder: "🔔 %<side>s %<asset>s · time to close the paper copy. OKX confirmed the trader's close.",
         card_exit_price: "Trader's exit price: %<exit>s.",
-        card_closed: "🔴 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_closed: "🔀 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
-        card_observed: "⏹ The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
+        card_observed: "🔀 The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
         card_live: "Price %<price>s",
@@ -409,6 +412,10 @@ module ZeroXDA::Market::TelegramBot
       @list_messages = {}
       @bank_messages = {}
       @list_locks = Array.new(32) { Mutex.new }
+    end
+
+    def legend_keyboard(locale, keys: TradingLegend::TERMS.keys)
+      TradingLegend.keyboard(locale, @bot_username, keys: keys)
     end
 
     # A person pressed the button an opening carried: "yes, let's work". Prism records it first (Hub adds the
@@ -689,6 +696,24 @@ module ZeroXDA::Market::TelegramBot
       @telegram.send_message(chat_id: chat_id, text: text(locale, error.code.to_sym))
     rescue TradingLabAPI::Error
       @telegram.send_message(chat_id: chat_id, text: text(locale, :unavailable))
+    end
+
+    # PrismDeliveryEndpoint: the close that replaces an opening nobody acted on keeps the card's timeline
+    # (the close on top, the opening below) under the close text Hub rendered. Without the status, or when
+    # both no longer fit one message, the rendered close stands alone.
+    def closed_card_text(chat_id, ref, close_text)
+      card = @cards&.find(chat_id: chat_id, ref: ref)
+      return close_text unless card && card[:owner]
+
+      status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
+      return close_text unless status && status["status"] == "closed" && !Array(status["timeline"]).empty?
+
+      locale = card[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+      body = position_card_text(locale, status, header: close_text.strip)
+      body.length <= TelegramAPI::MAX_TEXT_CHARS ? body : close_text
+    rescue StandardError => error
+      warn "Closed card timeline unavailable (#{error.class})"
+      close_text
     end
 
     # The relay's way to show a confirmed close on the card of a followed position. True when the card shows
@@ -1765,7 +1790,7 @@ module ZeroXDA::Market::TelegramBot
     def trader_link(code, escaped_label)
       return escaped_label unless @bot_username && TradingLabAPI::UNIQUE_CODE.match?(code.to_s)
 
-      %(<a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
+      %(🔗 <a href="https://t.me/#{@bot_username}?start=watch_#{code}">#{escaped_label}</a>)
     end
 
     # Only this screen reads the leaderboard. Follow and hide both refresh the same message.
@@ -2212,7 +2237,7 @@ module ZeroXDA::Market::TelegramBot
     def following_keyboard(locale, code)
       rows = [[button(text(locale, :unsubscribe), "wu", code)],
               [button(locale == "uk" ? "⏱ Симулювати" : "⏱ Simulate", "rp:pick", code)]]
-      rows << [{ text: text(locale, :open_app), web_app: { url: @web_app_url } }] if @web_app_url
+      rows << [{ text: "🔗 #{text(locale, :open_app)}", web_app: { url: @web_app_url } }] if @web_app_url
       keyboard(rows)
     end
 
@@ -2263,6 +2288,7 @@ module ZeroXDA::Market::TelegramBot
                  following_text(locale, status.fetch("instrument"), current[:observing] ? nil : status["plan"], status)
                end
         render_following_card(chat_id, ref, current, body)
+        update_btc(chat_id, ref, current, status) if current[:btc_preview]
         announce_timeline(chat_id, ref, @cards.find(chat_id: chat_id, ref: ref) || current, status)
       rescue TelegramAPI::Error => error
         raise unless mark_card_unavailable(chat_id, ref, error)
@@ -2288,6 +2314,7 @@ module ZeroXDA::Market::TelegramBot
         next unless current && current[:state] == "offered" && !current[:replacing]
 
         locale = current[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
+        update_btc(chat_id, ref, current, status) if current[:btc_preview]
         body = offered_text(locale, status, current.fetch(:opening_text))
         digest = Digest::SHA256.hexdigest(body)
         next if digest == current[:digest]
@@ -2361,10 +2388,11 @@ module ZeroXDA::Market::TelegramBot
       words = card_words(status)
       message_id = card.fetch(:message_id)
       lasted = lasted_line(locale, status)
+      help = legend_keyboard(locale, keys: %w[pnl fees])
       if card[:copying]
         header = [format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n")
         body = position_card_text(locale, status, header: header)
-        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }]] }
+        keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }], *Array(help&.dig(:inline_keyboard))] }
         edit_message(chat_id, message_id, body, keyboard)
         pin_closed_card(chat_id, ref, card)
         notify_card_close(chat_id, ref, card, status, locale, words)
@@ -2374,7 +2402,7 @@ module ZeroXDA::Market::TelegramBot
         unpin_observation(chat_id, message_id) if card[:observing]
         header = [format(text(locale, :card_observed), **words), lasted].compact.join("\n")
         body = position_card_text(locale, status, header: header)
-        edit_message(chat_id, message_id, body, nil)
+        edit_message(chat_id, message_id, body, help)
         notify_card_close(chat_id, ref, card, status, locale, words)
         @cards.advance(chat_id, ref, from: "closing", to: "done")
       end
@@ -2563,8 +2591,10 @@ module ZeroXDA::Market::TelegramBot
       exit_price = status["close_price"] || Array(status["timeline"]).reverse.find { |event| event["kind"] == "closed" }&.fetch("close_price", nil)
       entry = status["open_price"]
       move = signed_move(status, exit_price) if entry && exit_price
+      result = move && BigDecimal(move)
+      outcome = result&.positive? ? " · ✅" : (result&.negative? ? " · ❌" : "")
       { side: status.fetch("side").upcase, asset: status.fetch("instrument").delete_suffix("-USDT-SWAP"),
-        entry: plain(entry), exit: plain(exit_price), move: percent(move) }
+        entry: plain(entry), exit: plain(exit_price), move: percent(move), outcome: outcome }
     end
 
     # What the person's own plan came to at the trader's exit, from the price they could enter at; costs are

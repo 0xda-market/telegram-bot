@@ -114,7 +114,8 @@ position_cards = ZeroXDA::Market::TelegramBot::PositionCards.new(
 )
 require_relative "lib/zero_x_da/market/telegram_bot/close_digest"
 close_digest = ZeroXDA::Market::TelegramBot::CloseDigest.new(
-  telegram: trading_telegram, directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "closes")
+  telegram: trading_telegram, bot_username: telegram_username,
+  directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "closes")
 )
 # /trades: rendered through Prism Hub; needs Trading Lab and Hub.
 trader_trades = if trading_lab_api && hub_client
@@ -220,7 +221,7 @@ if hub_client
   delivery_secret = SecureRandom.hex(32)
   bot_app = ZeroXDA::Market::TelegramBot::PrismDeliveryEndpoint.new(
     app: bot_app, telegram_api: trading_telegram, secret: delivery_secret, close_digest: close_digest, cards: position_cards,
-    trader_trades: trader_trades
+    trader_trades: trader_trades, closed_card: lead_watch&.method(:closed_card_text), bot_username: telegram_username
   )
   ZeroXDA::Market::TelegramBot::PrismDeliveryRegistration.new(
     hub_base_url: hub_base_url, token: hub_token, public_url: public_url, secret: delivery_secret

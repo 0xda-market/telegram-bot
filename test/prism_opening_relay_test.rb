@@ -585,7 +585,7 @@ class PrismOpeningRelayTest < Minitest::Test
     assert_equal 1, subject.deliver_pending, "a repeated close gets acknowledged without another delivery"
 
     assert_equal [9], edits.map { |edit| edit.fetch(:message_id) }
-    assert_equal [{ chat_id: 42, reply_to_message_id: 9, text: "⏹ Трейдер hay***@naver.com (…0E8F) закрив" }], replies
+    assert_equal [{ chat_id: 42, reply_to_message_id: 9, text: "🔀 Трейдер hay***@naver.com (…0E8F) закрив" }], replies
     assert_equal :sent, cards.find(chat_id: 42, ref: "5")[:close_notice]
   end
 

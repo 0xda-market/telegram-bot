@@ -710,6 +710,20 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal [10, 11], telegram.deleted.map { |item| item.fetch(:message_id) }
   end
 
+  def test_legend_term_and_deep_link
+    service, telegram = alerts(FakeLab.new, [])
+    bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service, status_message_ttl: 0)
+    message = bank_message.merge("message_id" => 10, "text" => "/legend PnL")
+    bot.handle("message" => message)
+    bot.handle("message" => message.merge("message_id" => 11, "text" => "/start legend_fees"))
+    bot.handle("message" => message.merge("message_id" => 12, "text" => "/legend no_such_term"))
+    assert_equal 3, telegram.sent.size
+    assert_includes telegram.sent[0][:text], "ℹ️ PnL"
+    assert_includes telegram.sent[1][:text], "ℹ️ Комісії"
+    assert_includes telegram.sent[2][:text], "Термін не знайдено"
+    refute_includes telegram.sent[0][:text], "Trading Lab · Позначки"
+  end
+
   def test_private_trading_lab_commands_are_deleted_after_handling
     service, telegram = alerts(tracking_lab(CODE), [user(1)])
     bot = Bot::Bot.new(market_api: FakeMarket.new([]), telegram_api: telegram, lead_watch: service, status_message_ttl: 0)
@@ -883,7 +897,7 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "📋 Підписки: 3 з 20", list_title(sent[:text])
     assert_equal [CODE, code_of(1), code_of(2)], followed_links_of(sent[:text])
     refute_includes sent[:text], "Top3"
-    assert_includes sent[:text], %(2. <a href="https://t.me/#{BOT}?start=watch_#{code_of(1)}">Kelcrypto (mine)</a>)
+    assert_includes sent[:text], %(2. 🔗 <a href="https://t.me/#{BOT}?start=watch_#{code_of(1)}">Kelcrypto (mine)</a>)
     assert_equal ["wf", "wc:#{revision_of(CODE, code_of(1), code_of(2))}", "wg", "bank:screening"], data_of(sent[:reply_markup])
     assert_equal "HTML", sent[:parse_mode]
     assert_equal({ is_disabled: true }, sent[:link_preview_options], "a list of links grows no preview card")
@@ -927,8 +941,8 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     lines = visible(telegram.screens.first[:text]).lines.map(&:chomp)
-    assert_includes lines, "1. Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
-    assert_includes lines, "2. Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
+    assert_includes lines, "1. 🔗 Kelcrypto (mine) — 🟢 рідко промазує · 34 угоди · влучання не менше 58.01% · середній +0.8% на угоду"
+    assert_includes lines, "2. 🔗 Kelcrypto (mine) — 🔴 не копіюється · підписник у мінусі · 34 угоди · влучання не менше 40% · середній −0.4% на угоду"
     assert_equal 2, lab.scorecard_reads.size, "the second screen reuses what was just read"
   end
 
@@ -1592,7 +1606,7 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     text = telegram.screens.first[:text]
-    assert_includes visible(text), "1. Kelcrypto (mine)"
+    assert_includes visible(text), "1. 🔗 Kelcrypto (mine)"
     refute_includes text, "Остання ставка"
     assert_equal [CODE], followed_links_of(text)
   end
@@ -1627,7 +1641,7 @@ class LeadWatchAlertsTest < Minitest::Test
     $stderr.stub(:write, nil) { service.show_watch_list(list_message) }
 
     assert_equal 1, telegram.sent.size, "the command still answers"
-    assert_includes visible(telegram.screens.first[:text]), "1. Kelcrypto (mine)"
+    assert_includes visible(telegram.screens.first[:text]), "1. 🔗 Kelcrypto (mine)"
   end
 
   def test_a_long_list_drops_detail_before_it_would_pass_telegrams_limit
@@ -1811,9 +1825,9 @@ class LeadWatchAlertsTest < Minitest::Test
     service.show_watch_list(list_message)
 
     text = telegram.screens.last[:text]
-    assert_includes text, %(1. <a href="https://t.me/#{BOT}?start=watch_#{CODE}">&lt;b&gt;A&amp;B &quot;x&quot;</a>)
+    assert_includes text, %(1. 🔗 <a href="https://t.me/#{BOT}?start=watch_#{CODE}">&lt;b&gt;A&amp;B &quot;x&quot;</a>)
     refute_includes text, "<b>", "a name can never open a tag of its own"
-    assert_includes visible(text), %(1. <b>A&B "x"), "Telegram shows the name as written"
+    assert_includes visible(text), %(1. 🔗 <b>A&B "x"), "Telegram shows the name as written"
   end
 
   def test_without_a_bot_username_names_stay_plain_and_a_bad_username_is_refused
@@ -2342,11 +2356,31 @@ class LeadWatchAlertsTest < Minitest::Test
       "last_seen_at" => "2026-12-03T12:31:05.000Z", "close_price" => nil, "plan" => CARD_PLAN }.merge(overrides.transform_keys(&:to_s))
   end
 
-  def card_service(lab, cards)
+  def card_service(lab, cards, bot_username: nil)
     telegram = FakeTelegram.new
     hub = FakeHub.new
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1)]), telegram_api: telegram,
-                              web_app_url: "https://market.example/webapp/", hub: hub, cards: cards), telegram]
+                              web_app_url: "https://market.example/webapp/", hub: hub, cards: cards, bot_username: bot_username), telegram]
+  end
+
+  def test_closed_card_text_puts_the_rendered_close_above_a_timeline_newest_first
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1), opening_text: "ETH", locale: "uk")
+    timeline = [{ "kind" => "opened", "at" => "2026-12-03T12:31:00Z" },
+                { "kind" => "closed", "at" => "2026-12-03T12:40:00Z", "close_price" => "104.0" }]
+    status = card_status(status: "closed", close_price: "104.0", timeline: timeline)
+    service, = card_service(card_lab(-> { status }), cards)
+    text = service.closed_card_text(1, "17", "⏹ LONG ETH · трейдер закрив")
+    assert text.start_with?("⏹ LONG ETH · трейдер закрив\n\nХронологія (UTC):\n12:40 · ")
+    assert_operator text.index("12:40 · "), :<, text.index("12:31 · ")
+
+    open_status = card_status(timeline: timeline.take(1))
+    open_service, = card_service(card_lab(-> { open_status }), cards)
+    assert_equal "close", open_service.closed_card_text(1, "17", "close"), "a position not yet closed keeps the rendered text"
+    failing, = card_service(card_lab(-> { raise Bot::TradingLabAPI::Error, "down" }), cards)
+    assert_equal "close", failing.closed_card_text(1, "17", "close")
+    assert_equal "close", service.closed_card_text(1, "99", "close"), "an unknown card"
   end
 
   # A stand-in for TraderTrades that records what the command asked of it.
@@ -2375,6 +2409,50 @@ class LeadWatchAlertsTest < Minitest::Test
     service = Bot::LeadWatchAlerts.new(trading_lab_api: FakeLab.new, market_api: FakeMarket.new(users), telegram_api: telegram,
                                        trader_trades: trades)
     [service, telegram, trades]
+  end
+
+  def test_private_btc_reply_keeps_one_widget_and_separate_price_anchors
+    require "zlib"
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1), opening_text: "BTC", locale: "uk")
+    quote = { "status" => "fresh", "last" => "102", "exchange_updated_at" => "2026-12-19T10:00:00Z" }
+    status = card_status(instrument: "BTC-USDT-SWAP", quote: quote, timeline: [{ "kind" => "opened", "signal_price" => "101",
+                                                                              "at" => "2026-12-19T09:55:00Z" }])
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    widgets = []
+    telegram.define_singleton_method(:send_btc_widget) { |*args| widgets << args; { "message_id" => 88 } }
+    telegram.define_singleton_method(:update_btc_widget) { |*args| widgets << args }
+    reply = trades_message.merge("reply_to_message" => { "message_id" => 77 })
+    service.show_btc(reply.merge("chat" => { "id" => 1, "type" => "group" }))
+    assert_empty widgets
+    service.show_btc(reply)
+    assert_equal 1, widgets.size
+    assert_operator Zlib::Deflate.deflate(widgets[0][1], 9).bytesize, :<=, 4096
+    assert_includes widgets[0].last, "Вхід трейдера · 100.0"
+    assert_includes widgets[0].last, "Ціна на момент сигналу · 101"
+    assert_includes widgets[0].last, "10:00:00 UTC"
+    quote.merge!("last" => "103", "exchange_updated_at" => "2026-12-19T10:01:00Z")
+    service.refresh_cards
+    assert_equal 88, widgets.last[1]
+    assert_equal %w[102 103], JSON.parse(widgets.last[2]).fetch("p").map(&:last)
+    assert_equal 77, cards.find(chat_id: 1, ref: "17")[:message_id]
+  end
+
+  def test_btc_without_signal_or_with_unsupported_widget_keeps_text
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "17", message_id: 77)
+    cards.annotate(1, "17", owner: owner(1))
+    status = card_status(instrument: "BTC-USDT-SWAP", quote: { "last" => "102", "status" => "fresh", "fetched_at" => "2026-12-19T10:00:00Z" })
+    service, telegram = card_service(card_lab(-> { status }), cards)
+    reply = trades_message.merge("reply_to_message" => { "message_id" => 77 })
+    service.show_btc(reply)
+    assert_includes telegram.sent.last[:text], "Ціна на момент сигналу · —"
+    status["timeline"] = [{ "kind" => "opened", "signal_price" => "101" }]
+    telegram.define_singleton_method(:send_btc_widget) { |*| raise Bot::TelegramAPI::Error.new("unsupported", status: 400) }
+    service.show_btc(reply)
+    assert_includes telegram.sent.last[:text], "Ціна на момент сигналу · 101"
+    assert_nil cards.find(chat_id: 1, ref: "17")[:btc_preview]
   end
 
   def trades_message(from: 1, type: "private")
@@ -2474,7 +2552,8 @@ class LeadWatchAlertsTest < Minitest::Test
     status = status.merge("status" => "closed", "close_price" => "103", "quote" => nil, "timeline" => [opened, resized, closed])
     assert service.close_living_card(1, "42")
     assert_equal <<~TEXT.chomp, telegram.edits.last.fetch(:text)
-      ⏹ Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%)
+      🔀 Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%) · ✅
+      Комісії трейдера: даних немає
       Тривала 1 год 12 хв
 
       Хронологія (UTC):
@@ -2774,18 +2853,18 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_equal "following", cards.find(chat_id: 1, ref: "42")[:state]
   end
 
-  def followed(status_proc, plan: CARD_PLAN, cards: Bot::PositionCards.new)
+  def followed(status_proc, plan: CARD_PLAN, cards: Bot::PositionCards.new, bot_username: nil)
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
     lab = card_lab(status_proc)
     lab.define_singleton_method(:focus_opening) { |owner:, id:| { "instrument" => "ETH-USDT-SWAP", "plan" => plan } }
-    service, telegram = card_service(lab, cards)
+    service, telegram = card_service(lab, cards, bot_username: bot_username)
     service.take_offer(callback("o:follow:42"), "follow", "42")
     [service, telegram, cards]
   end
 
   def test_a_followed_card_is_kept_current_and_its_close_edits_that_same_message
     status = card_status
-    service, telegram, cards = followed(-> { status })
+    service, telegram, cards = followed(-> { status }, bot_username: BOT)
     edits = telegram.edits.size
 
     service.refresh_cards
@@ -2798,11 +2877,13 @@ class LeadWatchAlertsTest < Minitest::Test
     service.refresh_cards
     closed = telegram.edits.last
     assert_equal <<~TEXT.chomp, closed[:text]
-      🔴 Трейдер закрив · закрийте копію
-      LONG ETH · вхід 100 → вихід 103 (+3%)
+      🔀 Трейдер закрив · закрийте копію
+      LONG ETH · вхід 100 → вихід 103 (+3%) · ✅
+      Комісії трейдера: даних немає
       Гіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій
     TEXT
-    assert_equal [[{ text: "✅ Я закрив", callback_data: "k:42" }]], closed[:reply_markup][:inline_keyboard]
+    assert_equal [{ text: "✅ Я закрив", callback_data: "k:42" }], closed[:reply_markup][:inline_keyboard].first
+    assert_equal "https://t.me/#{BOT}?start=legend_fees", closed.dig(:reply_markup, :inline_keyboard, 1, 1, :url)
     assert_equal 55, closed[:message_id]
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
     assert service.close_living_card(1, "42"), "a card that shows its close says so"
@@ -2829,7 +2910,7 @@ class LeadWatchAlertsTest < Minitest::Test
     telegram.instance_variable_set(:@pin_failure, Bot::TelegramAPI::Error.new("Bad Request: not enough rights to pin a message"))
     2.times { service.refresh_cards }
 
-    assert_includes telegram.edits.last[:text], "🔴 Трейдер закрив · закрийте копію"
+    assert_includes telegram.edits.last[:text], "🔀 Трейдер закрив · закрийте копію"
     assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103."],
                  telegram.sent.map { |message| message[:text] }
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
@@ -2923,14 +3004,14 @@ class LeadWatchAlertsTest < Minitest::Test
 
   def test_someone_who_only_watched_gets_what_happened_not_a_request_to_close_a_copy
     status = card_status(plan: nil)
-    service, telegram, cards = followed(-> { status }, plan: { "verdict" => "no_budget" })
+    service, telegram, cards = followed(-> { status }, plan: { "verdict" => "no_budget" }, bot_username: BOT)
     assert_includes telegram.edits.last[:text], "📌 Стежу · LONG ETH"
     status = card_status(status: "closed", close_price: "103.0", plan: nil)
 
     assert service.close_living_card(1, "42")
 
-    assert_equal "⏹ Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%)", telegram.edits.last[:text]
-    assert_equal({ inline_keyboard: [] }, telegram.edits.last[:reply_markup], "no copy, no button")
+    assert_equal "🔀 Трейдер закрив · LONG ETH · вхід 100 → вихід 103 (+3%) · ✅\nКомісії трейдера: даних немає", telegram.edits.last[:text]
+    assert_equal %w[legend_pnl legend_fees], telegram.edits.last.dig(:reply_markup, :inline_keyboard).flatten.map { |button| button.fetch(:url).split("=").last }, "help only, no copy action"
     assert_equal [55], telegram.sent.map { |message| message[:reply_to] }
     assert_empty telegram.pins
     assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]

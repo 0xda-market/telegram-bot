@@ -57,7 +57,7 @@ class CloseDigestTest < Minitest::Test
   def deliver(view, chat, ref, entry)
     payload = { "venue" => "OKX", "trader_code" => "123400", "instrument" => "BTC-USDT-SWAP", "side" => "short",
                 "stake" => { "open_price" => entry, "leverage" => "100" }, "exchange_closed_at" => "2026-12-07T10:38:00Z",
-                "close_price" => "47606.4", "follower_return" => "0.01" }
+                "close_price" => "47606.4", "trader_return" => "0.02", "follower_return" => "0.01" }
     view.with_close(chat, ref, payload) { view.deliver(chat, ref, "Detail #{ref}") }
   end
 
@@ -71,6 +71,10 @@ class CloseDigestTest < Minitest::Test
       assert_equal id, deliver(view, 1, "72", "47662.8")
       body = telegram.messages.fetch([1, id])
       assert_equal 2, body.scan(/Вхід /).size
+      assert body.start_with?("🔀")
+      assert_includes body, "✅ трейдер +2.00% до комісій"
+      assert_includes body, "підписник +1.00% після комісій"
+      assert_includes body, "Комісії трейдера: даних немає"
       assert_includes body, "48190"
       assert_includes body, "47662.8"
       deliver(view, 2, "73", "48000")

@@ -252,6 +252,30 @@ class PrismDeliveryEndpointTest < Minitest::Test
     end
   end
 
+  def test_claimed_close_keeps_the_card_timeline_under_the_rendered_close
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 42, ref: "77", message_id: 701)
+    cards.advance(42, "77", from: "offered", to: "closing", replacing: true)
+    calls = []
+    closed_card = lambda do |chat_id, ref, text|
+      calls << [chat_id, ref]
+      "#{text}\n\nХронологія (UTC):\n12:40 · ставка закрита\n12:31 · трейдер відкрив позицію"
+    end
+    inner = ->(_env) { [404, {}, ["inner"]] }
+    client = Rack::MockRequest.new(Bot::PrismDeliveryEndpoint.new(app: inner, telegram_api: @telegram, secret: SECRET, logger: nil,
+                                                                  cards: cards, closed_card: closed_card))
+    assert_equal 200, post(client, "edit_message_id" => 701).status
+    assert_equal [[42, "77"]], calls
+    assert_equal "⏹ LONG BTC · трейдер закрив\n\nХронологія (UTC):\n12:40 · ставка закрита\n12:31 · трейдер відкрив позицію",
+                 @telegram.edits.last[2]
+    assert_equal 701, @telegram.reply_to
+
+    # A retry after the edit landed neither asks Trading Lab again nor edits the card twice.
+    assert_equal 200, post(client, "edit_message_id" => 701).status
+    assert_equal 1, calls.size
+    assert_equal 1, @telegram.edits.size
+  end
+
   def test_missing_claimed_card_is_marked_for_standalone_close_without_a_short_reply
     cards = Bot::PositionCards.new
     cards.remember(chat_id: 42, ref: "77", message_id: 701)

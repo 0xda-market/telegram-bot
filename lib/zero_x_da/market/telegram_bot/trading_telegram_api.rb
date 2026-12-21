@@ -12,6 +12,33 @@ module ZeroXDA::Market::TelegramBot
                (0x1F550..0x1F55B).map { |code| code.chr(Encoding::UTF_8) })
               .map { |glyph| glyph.delete("\uFE0F") }.uniq.freeze
 
+    # Pin the actual animated dots, not the first matching fallback in a pack
+    # (KorysnostiIcons also includes brand logos with these same Unicode glyphs).
+    STATUS_ICONS = {
+      "🟢" => "5357186659047714464",
+      "🔴" => "5357099110434350881",
+      "🔀" => "5355169308613812907",
+      "✅" => "5442811002506716493",
+      "❌" => "5440381017384822513",
+      "🔗" => "5411131310846518149",
+      "ℹ" => "5415705360822446110"
+    }.freeze
+
+    def send_btc_widget(chat_id, html, data, caption)
+      post("sendWidget", { chat_id: chat_id, html: html, chat_data: data, caption: caption, disable_notification: true })
+    end
+
+    def update_btc_widget(chat_id, message_id, data, caption)
+      target = { chat_id: chat_id, message_id: message_id }
+      post("editMessageWidgetData", target.merge(chat_data: data))
+      post("editMessageCaption", target.merge(caption: caption))
+    rescue Error => error
+      # The data already changed; an identical caption is not a failure.
+      raise unless error.message.match?(/message is not modified/i)
+
+      true
+    end
+
     def initialize(token:, pack: ENV.fetch("TRADING_LAB_EMOJI_PACK", "RestrictedEmoji"))
       super(token: token)
       @pack = pack.strip
@@ -23,11 +50,12 @@ module ZeroXDA::Market::TelegramBot
     private
 
     def post_text(method, payload)
+      payload = mark_link_buttons(payload)
       icons = catalog
-      return super if icons.empty?
+      return super(method, payload) if icons.empty?
 
       decorated = decorate(payload, icons)
-      return super if decorated == payload
+      return super(method, payload) if decorated == payload
 
       begin
         super(method, decorated)
@@ -39,6 +67,21 @@ module ZeroXDA::Market::TelegramBot
         @lock.synchronize { cache({}, 600) }
         super(method, payload)
       end
+    end
+
+    def mark_link_buttons(payload)
+      markup = payload[:reply_markup]
+      return payload unless markup.is_a?(Hash) && markup[:inline_keyboard]
+
+      rows = markup[:inline_keyboard].map do |row|
+        row.map do |button|
+          next button unless button[:url] || button[:web_app]
+          next button if button[:text].to_s.match?(/\A(?:🔗|ℹ️?)/)
+
+          button.merge(text: "🔗 #{button[:text]}")
+        end
+      end
+      payload.merge(reply_markup: markup.merge(inline_keyboard: rows))
     end
 
     def catalog
@@ -60,7 +103,7 @@ module ZeroXDA::Market::TelegramBot
           end
         end
         warn "Trading Lab emoji pack has no matching animations" if icons.empty?
-        cache(icons, icons.empty? ? 600 : 86_400)
+        cache(icons.merge(STATUS_ICONS), icons.empty? ? 600 : 86_400)
       rescue Error, SocketError, OpenSSL::SSL::SSLError => error
         warn "Trading Lab emoji lookup failed (#{error.class})"
         cache(@icons, 600)
