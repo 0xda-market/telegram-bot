@@ -46,6 +46,13 @@ module ZeroXDA::Market::TelegramBot
       { text: text, callback_data: "od:#{action}" }
     end
 
+    # The opening card's keyboard. Sending and refreshing both build it here, so an edit keeps the row.
+    def opening_keyboard(keyboard, chat_id, ref)
+      return keyboard unless allowed?(chat_id)
+
+      { inline_keyboard: keyboard.fetch(:inline_keyboard) + [[button("Увійти · OKX DEMO", "choose:#{ref}")]] }
+    end
+
     def card(p)
       rows = ["OKX DEMO · #{p['symbol']} #{p['side']} · #{p['state']}",
               "Трейдер #{p['trader']} · #{p['lead_price']} · #{Time.at(p['opened'].to_i / 1000).utc}",

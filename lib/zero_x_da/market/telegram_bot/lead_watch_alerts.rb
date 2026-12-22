@@ -2320,9 +2320,11 @@ module ZeroXDA::Market::TelegramBot
         next if digest == current[:digest]
 
         preview = current[:opening_preview]
+        buttons = PositionCardLabels.opening_keyboard(locale, ref)
+        buttons = OkxDemo.opening_keyboard(buttons, chat_id, ref) if defined?(OkxDemo)
         begin
           @telegram.edit_message_text(chat_id: chat_id, message_id: current.fetch(:message_id), text: body,
-                                      reply_markup: PositionCardLabels.opening_keyboard(locale, ref),
+                                      reply_markup: buttons,
                                       **(preview ? { link_preview_options: preview } : {}))
         rescue TelegramAPI::Error => error
           raise unless error.message.match?(/message is not modified/i)

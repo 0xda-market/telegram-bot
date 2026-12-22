@@ -6,6 +6,7 @@ require "digest"
 require "tmpdir"
 require "pstore"
 require "zero_x_da/market/telegram_bot/bot_lead_watch"
+require "zero_x_da/market/telegram_bot/okx_demo"
 
 class LeadWatchAlertsTest < Minitest::Test
   Bot = ZeroXDA::Market::TelegramBot
@@ -2570,6 +2571,19 @@ class LeadWatchAlertsTest < Minitest::Test
   def offered_card(cards, **extra)
     cards.remember(chat_id: 1, ref: "42", message_id: 55)
     cards.annotate(1, "42", owner: owner(1), opening_text: "🟢 LONG ETH · 20×\nВхід 100", **extra)
+  end
+
+  def test_refreshing_an_opening_card_keeps_the_okx_demo_button_in_the_pilot_chat
+    cards = Bot::PositionCards.new
+    offered_card(cards)
+    status = card_status(plan: nil, quote: nil, timeline: [])
+    service, telegram = card_service(card_lab(-> { status }), cards)
+
+    Bot::OkxDemo.stub(:allowed?, ->(chat_id) { chat_id.to_s == "1" }) { service.refresh_cards }
+
+    rows = telegram.edits.last.fetch(:reply_markup).fetch(:inline_keyboard)
+    assert_equal Bot::PositionCardLabels.opening_keyboard("uk", "42")[:inline_keyboard], rows[0...-1]
+    assert_equal ["od:choose:42"], rows.last.map { |button| button[:callback_data] }
   end
 
   def test_an_unaccepted_opening_card_shows_price_and_timeline_above_the_original_text_and_keeps_its_buttons
