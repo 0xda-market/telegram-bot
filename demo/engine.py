@@ -4,7 +4,10 @@ import json
 import secrets
 import sqlite3
 from decimal import Decimal as D
-from venue import now, require, one
+from venue import Missing, now, require, one
+
+# Outlasts the order expiry with room for clock skew: a missing order can no longer appear.
+MISSING_GRACE_MS = 15000
 
 
 def token():
@@ -152,8 +155,29 @@ class Engine:
         if now() - p["missing_since"] >= p["policy"]["alert_ms"]:
             p["state"] = "blocked"
 
+    def submitted(self, attempt, client):
+        """The order, or None once OKX confirms that an unfilled attempt never became one."""
+        try:
+            return self.v.order(client)
+        except Missing:
+            require(not D(attempt.get("filled") or 0))
+            require(now() - attempt["submitted"] >= MISSING_GRACE_MS, "order_unknown")
+            return None
+
+    def trades(self, p):
+        rows = self.v.api("trade/fills-history", instType="SWAP", instId=self.v.inst,
+                          begin=str(p["submitted"] - 1000), limit="100")
+        require(len(rows) < 100)
+        return rows
+
     def reconcile(self, p):
-        entry = self.v.order(p["entry"])
+        entry = self.submitted(p, p["entry"])
+        if not entry:
+            # Free the slot only when the whole account agrees that nothing was opened.
+            require(not self.v.positions() and not self.v.api("trade/orders-pending") and
+                    not self.v.stops() and not self.trades(p))
+            p.update(state="flat", reason="rejected", reserved="0", net="0", finished=now())
+            return
         require(entry["ordId"] == p.setdefault("ord", entry["ordId"]))
         filled = D(entry["accFillSz"])
         p.update(filled=str(filled), average=entry["avgPx"])
@@ -177,12 +201,16 @@ class Engine:
         require(all(s.get("algoClOrdId") == p["guard"] and s["instId"] == self.v.inst for s in stops))
         if p["exits"]:
             last = p["exits"][-1]
-            order = self.v.order(last["client"])
-            require(order["ordId"] == last.setdefault("ord", order["ordId"]))
-            if order["state"] not in ("filled", "canceled"):
-                p["state"] = "exit_pending"
-                return
-            last["filled"] = order["accFillSz"]
+            order = self.submitted(last, last["client"])
+            if order:
+                require(order["ordId"] == last.setdefault("ord", order["ordId"]))
+                if order["state"] not in ("filled", "canceled"):
+                    p["state"] = "exit_pending"
+                    return
+                last["filled"] = order["accFillSz"]
+            else:
+                # Not an attempt on the exchange, so it does not use up a retry. Events keep the record.
+                p["exits"].pop()
         if not positions:
             require(not self.v.api("trade/orders-pending"))
             if not filled:
@@ -225,9 +253,7 @@ class Engine:
 
     def settle(self, p, stops):
         p.update(state="settling", remaining="0")
-        trades = self.v.api("trade/fills-history", instType="SWAP", instId=self.v.inst,
-                            begin=str(p["submitted"] - 1000), limit="100")
-        require(len(trades) < 100)
+        trades = self.trades(p)
         allowed = {p["ord"], *(e["ord"] for e in p["exits"])}
         if any(t["ordId"] not in allowed for t in trades):
             guard = one(self.v.api("trade/order-algo", algoClOrdId=p["guard"]))

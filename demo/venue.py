@@ -12,6 +12,14 @@ from decimal import Decimal as D, ROUND_DOWN
 from urllib.parse import urlencode
 
 
+# OKX discards an order request that it has not processed by this deadline.
+ORDER_EXPIRY_MS = 5000
+
+
+class Missing(ValueError):
+    """OKX answered that the order does not exist. Any other failure proves nothing."""
+
+
 def require(condition, reason="invalid_evidence"):
     if not condition:
         raise ValueError(reason)
@@ -64,7 +72,11 @@ class Venue:
                             "OK-ACCESS-PASSPHRASE": self.env["DEMO_PASSPHRASE"],
                             "OK-ACCESS-TIMESTAMP": stamp, "x-simulated-trading": "1",
                             "OK-ACCESS-SIGN": base64.b64encode(mac).decode()})
+        if post and route == "trade/order":
+            headers["expTime"] = str(now() + ORDER_EXPIRY_MS)
         doc = call(self.host, method, path, body, headers)
+        if not post and doc["code"] == "51603":
+            raise Missing("order_missing")
         require(doc["code"] == "0" and isinstance(doc["data"], list), "upstream")
         if post:
             require(one(doc["data"])["sCode"] == "0", "order_unknown")

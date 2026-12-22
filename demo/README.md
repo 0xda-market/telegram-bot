@@ -31,6 +31,11 @@ Missing policy stops startup. Protection is mandatory on the first reconciled sn
 Create a pause file in DEMO_DIR to inhibit queued entries. Leave reconciliation running.
 After timeouts inspect the journal and exchange orders by client ID. Never delete
 the database or replay an unknown write. A blocked copy retains its slot.
+Order requests expire on OKX after 5 seconds. If OKX still reports that an order does
+not exist 15 seconds after submission, the write is known to have failed. A failed exit
+is sent again under a new client ID until OKX accepts it. A failed entry releases the
+slot only with no position, pending order, stop or fill. Other errors stay blocked.
+Keep the worker clock synchronized.
 Confirm actual positions and pending orders independently before recovery.
 
 Set OKX_DEMO_SOCKET and OKX_DEMO_CHAT on the bot only for the pilot.
