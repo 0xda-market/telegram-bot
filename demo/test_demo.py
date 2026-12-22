@@ -143,6 +143,50 @@ class Demo(unittest.TestCase):
         self.s.tick()
         self.assertEqual(len(self.v.writes), 2)
 
+    def test_private_workflow_and_delivery(self):
+        def rpc(action, **data):
+            return self.s.rpc(dict(chat=1, owner="me", action=action, **data))
+        rpc("login", subject="ais")
+        rpc("bind", id=rpc("connect")["id"])
+        preview = rpc("preview", signal=SIGNAL, margin="20")
+        key = preview["id"]
+        self.assertNotIn("account", preview)
+        self.assertFalse(self.v.writes)
+        rpc("approve", id=key, message=3)
+        event = rpc("events")
+        self.s.tick()
+        rpc("ack", id=key, revision=event["revision"])
+        self.assertGreater(rpc("events")["revision"], event["revision"])
+        self.s.tick()
+        self.assertTrue(rpc("history")[0]["protected"])
+        rpc("exit", id=key)
+        self.s.tick()
+        self.s.tick()
+        receipt = rpc("history")[0]
+        self.assertEqual(receipt["state"], "flat")
+        self.assertEqual(D(receipt["exit_price"]), D("2020"))
+        self.assertEqual(D(receipt["net"]), D("0.17"))
+        rpc("approve", id=key, message=3)
+        self.s.tick()
+        self.assertEqual(len(self.v.writes), 2)
+
+    def test_cancelled_preview(self):
+        p = self.s.preview("me", SIGNAL, 20)
+        self.s.rpc(dict(action="login", chat=1, subject="ais"))
+        link = self.s.rpc(dict(action="connect", owner="me", chat=1))
+        self.s.rpc(dict(action="bind", owner="me", chat=1, id=link["id"]))
+        self.s.rpc(dict(action="dismiss", owner="me", chat=1, id=p["id"]))
+        with self.assertRaises(ValueError):
+            self.s.approve("me", p["id"], 1, 50)
+        self.assertFalse(self.v.writes)
+
+    def test_disappears_between_approval_and_submission(self):
+        self.start()
+        self.v.current = []
+        self.s.tick()
+        self.assertEqual(self.state()["reason"], "rejected")
+        self.assertFalse(self.v.writes)
+
     def test_cycle(self):
         self.v.lose = True
         key = self.start()
@@ -178,6 +222,14 @@ class Demo(unittest.TestCase):
         self.s.manual("me", key)
         self.s.tick(paused=True)
         self.assertEqual(len(self.v.writes), 2)
+
+    def test_unreadable_stop(self):
+        self.start()
+        self.s.tick()
+        with patch.object(self.v, "stops", side_effect=TimeoutError):
+            self.s.tick()
+        self.assertEqual(self.state()["reason"], "protection_unverified")
+        self.assertTrue(self.v.writes[-1]["reduceOnly"])
 
     def test_missing_stop(self):
         self.start()

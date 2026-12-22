@@ -118,7 +118,7 @@ class Engine:
         except Exception as exc:
             if p["state"] == "queued":
                 return self.flat(p, "rejected")
-            p.update(error=type(exc).__name__, state="blocked")
+            p.update(error=type(exc).__name__, state="blocked", protected=False)
         if json.dumps(p) != before:
             self.save(p)
 
@@ -131,6 +131,7 @@ class Engine:
         require(p["policy"] == self.limits)
         fresh = self.v.preview(p, self.limits)
         require(all(p[k] == fresh[k] for k in ("price", "size", "unit", "stop", "loss", "costs")))
+        require(0 <= now() - int(fresh["ts"]) <= self.limits["quote_ms"])
         require(p["expires"] > now() and not self.row("SELECT manual FROM copies WHERE id=?", p["id"])[0])
         p.update(state="entry_pending", submitted=now())
         self.save(p)
@@ -164,7 +165,15 @@ class Engine:
             p.update(filled=str(filled), average=entry["avgPx"])
         require(0 <= filled <= D(p["size"]))
         positions = self.v.positions()
-        stops = self.v.stops()
+        try:
+            stops = self.v.stops()
+        except Exception:
+            # The independent account and order checks below still have to
+            # prove ownership before an emergency reduce-only exit.
+            if not positions:
+                raise
+            p.setdefault("reason", "protection_unverified")
+            stops = []
         require(all(s.get("algoClOrdId") == p["guard"] and s["instId"] == self.v.inst for s in stops))
         if p["exits"]:
             last = p["exits"][-1]

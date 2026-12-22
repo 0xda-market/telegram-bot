@@ -57,7 +57,7 @@ class Service(Engine):
                 "SELECT data FROM copies WHERE owner=? ORDER BY rowid DESC LIMIT 20", (owner,))]
         require(str(req["chat"]) == chat, "identity")
         if op == "events":
-            row = self.row("SELECT * FROM copies WHERE delivered<revision ORDER BY rowid LIMIT 1")
+            row = self.row("SELECT * FROM copies WHERE delivered<revision ORDER BY active DESC, rowid DESC LIMIT 1")
             if not row:
                 return {}
             p = json.loads(row["data"])
