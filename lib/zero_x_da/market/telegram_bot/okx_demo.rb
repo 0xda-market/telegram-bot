@@ -12,12 +12,31 @@ module ZeroXDA::Market::TelegramBot
     class Failure < StandardError; end
     module_function
 
+    def configured?
+      ENV["DEPLOY_ENV"] == "production" && !ENV["OKX_DEMO_SOCKET"].to_s.empty?
+    end
+
+    def pilot_chat
+      return unless configured?
+
+      socket = ENV.fetch("OKX_DEMO_SOCKET")
+      return unless File.socket?(socket)
+
+      chat = File.binread("#{socket}.chat", 20)
+      return unless chat&.match?(/\A[1-9]\d{0,17}\z/)
+      return if ENV.key?("OKX_DEMO_CHAT") && ENV["OKX_DEMO_CHAT"] != chat
+
+      chat
+    rescue SystemCallError, IOError
+      nil
+    end
+
     def enabled?
-      !ENV["OKX_DEMO_SOCKET"].to_s.empty? && ENV["OKX_DEMO_CHAT"].to_s.match?(/\A[1-9]\d+\z/)
+      !pilot_chat.nil?
     end
 
     def allowed?(id)
-      enabled? && id.to_s == ENV["OKX_DEMO_CHAT"]
+      !id.nil? && id.to_s == pilot_chat
     end
 
     def rpc(action, **payload)
@@ -76,10 +95,13 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def poll(telegram)
-      chat = Integer(ENV.fetch("OKX_DEMO_CHAT"))
       Thread.new do
         loop do
           begin
+            pilot = pilot_chat
+            next unless pilot
+
+            chat = Integer(pilot)
             p = rpc("events", chat: chat)
             next if p.empty?
 

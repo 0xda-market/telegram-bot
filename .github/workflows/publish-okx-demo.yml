@@ -1,0 +1,136 @@
+# © 2026 aiaiaiai · aiaiaiai.org
+name: Publish OKX demo worker
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-okx-demo-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    name: Verify exact-head CI and publish attested production release
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: production
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/0xda-market/okx-demo
+      RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - name: Require latest master with successful push CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$RELEASE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          current="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq '.sha')"
+          test "$current" = "$RELEASE_SHA" || {
+            echo "::error::Master moved; dispatch this workflow again at its current head." >&2
+            exit 1
+          }
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$RELEASE_SHA&per_page=30")"
+          jq -e --arg sha "$RELEASE_SHA" '
+            [.workflow_runs[] | select(
+              .head_sha == $sha and .head_branch == "master" and
+              .event == "push" and .status == "completed" and
+              .conclusion == "success"
+            )] | length > 0
+          ' <<<"$runs" >/dev/null || {
+            echo "::error::No successful push-triggered Full CI for the exact master head." >&2
+            exit 1
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish immutable demo worker image
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: demo
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_SHA }}
+
+      - name: Attest production image
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+      - name: Encrypt production credentials for edge-dev-1
+        env:
+          DEMO_CHAT: ${{ secrets.DEMO_CHAT }}
+          DEMO_UID: ${{ secrets.DEMO_UID }}
+          DEMO_KEY: ${{ secrets.DEMO_KEY }}
+          DEMO_SECRET: ${{ secrets.DEMO_SECRET }}
+          DEMO_PASSPHRASE: ${{ secrets.DEMO_PASSPHRASE }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          [[ "$DEMO_CHAT" =~ ^[1-9][0-9]{0,17}$ && "$DEMO_UID" =~ ^[1-9][0-9]+$ ]]
+          contract="$(curl --fail --silent --show-error --location --retry 2 --max-time 20 \
+            https://raw.githubusercontent.com/aiaiaiai-org/infra/master/contracts/servers/edge-dev-1.yaml)"
+          grep -Fxq '    - market-okx-demo' <<<"$contract" || {
+            echo "::error::edge-dev-1 does not own market-okx-demo." >&2
+            exit 1
+          }
+          recipient="$(sed -n 's/^  encryptionRecipient: //p' <<<"$contract")"
+          [[ "$recipient" =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ ]] || {
+            echo "::error::No valid production server encryption recipient." >&2
+            exit 1
+          }
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y -qq age
+          mkdir -p "$RUNNER_TEMP/production-envelope"
+          for name in DEMO_CHAT DEMO_UID DEMO_KEY DEMO_SECRET DEMO_PASSPHRASE; do
+            value="${!name}"
+            [[ -n "$value" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] || exit 1
+            printf '%s=%s\n' "$name" "$(printenv "$name")"
+          done | age --recipient "$recipient" --output "$RUNNER_TEMP/production-envelope/secrets.age"
+          test -s "$RUNNER_TEMP/production-envelope/secrets.age"
+          printf 'FROM scratch\nCOPY secrets.age /secrets.age\n' > "$RUNNER_TEMP/production-envelope/Dockerfile"
+          echo "ENVELOPE_CONTEXT=$RUNNER_TEMP/production-envelope" >> "$GITHUB_ENV"
+
+      - name: Publish production secret envelope
+        id: envelope
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.ENVELOPE_CONTEXT }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_SHA }}.secrets
+
+      - name: Attest production secret envelope
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.envelope.outputs.digest }}
+          push-to-registry: true
+
+      - name: Record immutable references for manual activation
+        run: |
+          echo "Worker ${IMAGE}@${{ steps.image.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Envelope ${IMAGE}@${{ steps.envelope.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"

@@ -24,6 +24,7 @@ def public(p):
 class Service(Engine):
     def __init__(self, path, venue, limits):
         super().__init__(path, venue, limits)
+        self.heartbeat = None
         self.env = venue.env
         self.db.executescript("""
           CREATE TABLE IF NOT EXISTS identity(
@@ -35,6 +36,8 @@ class Service(Engine):
 
     def rpc(self, req):
         op = req["action"]
+        if op == "health":
+            return {"ready": self.heartbeat is not None and time.monotonic() - self.heartbeat < 90}
         if op == "callback":
             return self.callback(req)
         chat = self.env["DEMO_CHAT"]
@@ -163,7 +166,10 @@ def run():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     db = root / "ledger.sqlite"
     sock = Path(os.environ["DEMO_SOCKET"])
+    pilot = sock.with_name(sock.name + ".chat")
+    pilot.unlink(missing_ok=True)
     sock.unlink(missing_ok=True)
+    require(re.fullmatch(r"[1-9][0-9]{0,17}", os.environ["DEMO_CHAT"]))
     limits = policy(os.environ)
     venue = Venue(os.environ)
     require(all(os.environ[k] for k in ("DEMO_UID", "DEMO_KEY", "DEMO_SECRET", "DEMO_PASSPHRASE", "DEMO_CHAT")))
@@ -173,12 +179,22 @@ def run():
         require(os.environ["OKX_REDIRECT"].startswith("https://"))
     venue.account()
     service = Service(db, venue, limits)
+    # A different chat must never inherit previously queued Telegram deliveries.
+    with service.db:
+        service.db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY, chat TEXT, uid TEXT, symbol TEXT)")
+        binding = (os.environ["DEMO_CHAT"], os.environ["DEMO_UID"], venue.inst)
+        service.db.execute("INSERT OR IGNORE INTO pilot VALUES(1,?,?,?)", binding)
+        require(tuple(service.row("SELECT chat,uid,symbol FROM pilot WHERE id=1")) == binding)
+        require(not service.row("SELECT 1 FROM identity WHERE chat<>? OR account<>?", *binding[:2]))
+        require(not service.row("SELECT 1 FROM copies WHERE CAST(json_extract(data,'$.chat') AS TEXT)<>? "
+                                "OR json_extract(data,'$.account')<>? OR json_extract(data,'$.symbol')<>?", *binding))
 
     def monitor():
         engine = Engine(db, venue, limits)
         while True:
             try:
                 engine.tick((root / "pause").exists())
+                service.heartbeat = time.monotonic()
             except Exception as error:
                 print("reconciliation failed", type(error).__name__, flush=True)
             time.sleep(2)
@@ -186,6 +202,9 @@ def run():
     with socketserver.UnixStreamServer(str(sock), Handler) as server:
         server.service = service
         threading.Thread(target=monitor, daemon=True).start()
+        temporary = pilot.with_suffix(".tmp")
+        temporary.write_text(os.environ["DEMO_CHAT"], encoding="ascii")
+        temporary.replace(pilot)
         server.serve_forever()
 
 

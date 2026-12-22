@@ -17,8 +17,10 @@ for the authorized pilot. With `DEPLOY_ENV=production`, config.ru enables
 `/login` through production 4x-ais. Pairing depends on that verified identity.
 Leave the demo socket and chat settings unset on other bot deployments.
 
-Only the designated private chat participates. Set `OKX_DEMO_CHAT` on the bot
-and `DEMO_CHAT` on the worker to the same chat ID. Execution stays on OKX Demo
+Only the designated private chat participates. The worker publishes the validated
+DEMO_CHAT beside its Unix socket after checking the account and the ledger binding.
+The production bot reads this file through a read-only volume. An optional
+OKX_DEMO_CHAT on the bot must match. Execution stays on OKX Demo
 Trading with virtual funds throughout the pilot.
 
 ## Integration under review
@@ -30,7 +32,7 @@ The account may have more demo funds. One operator and one deployment per ledger
 
 Run python3 demo/service.py under supervision. Provide a persistent private DEMO_DIR
 and DEMO_SOCKET in a separate shared runtime directory. Mount only the socket directory
-read-only in Rack. Use the same restricted UID, no other clients. Set DEMO_CHAT,
+read-only in Rack. The worker drops to UID 10001. Only the existing root bot container may read the IPC volume. Set DEMO_CHAT,
 DEMO_UID, DEMO_SYMBOL, DEMO_KEY, DEMO_SECRET and DEMO_PASSPHRASE in the worker only.
 Use demo API keys with read and trade permissions. Reject withdrawal permission.
 All private order requests use x-simulated-trading 1. Public leader reads are separate.
@@ -49,7 +51,7 @@ slot only with no position, pending order, stop or fill. Other errors stay block
 Keep the worker clock synchronized.
 Confirm actual positions and pending orders independently before recovery.
 
-Set OKX_DEMO_SOCKET and OKX_DEMO_CHAT on the bot only for the pilot.
+Set OKX_DEMO_SOCKET on the production bot. The pilot remains hidden until the socket and chat file exist.
 Use /okx to start native AIS sign-in or registration, then /okx for explicit pairing.
 Use /okx_status for a fresh copy of the last card if the original was deleted.
 The bot supplies a digest of the verified pairwise subject only after Core accepts
@@ -85,3 +87,20 @@ Verify restart recovery locally with simulated responses. During an authorized
 pilot worker restart, verify that the same ledger resumes reconciliation.
 The Mini App shows read-only history on load and manual refresh. Confirm the
 pilot's account mapping and end-to-end results before enabling for anyone.
+
+## Container delivery
+
+The manual Publish OKX demo worker workflow requires the current master push CI.
+It builds only demo/Dockerfile and attests ghcr.io/0xda-market/okx-demo and its
+separate encrypted envelope. Configure DEMO_CHAT, DEMO_UID, DEMO_KEY, DEMO_SECRET
+and DEMO_PASSPHRASE as production environment secrets for this preprovisioned
+pilot. Partner OAuth is outside this deployment. Never put keys into the bot
+image, its runtime environment or its release envelope.
+
+Infra owns market-okx-demo on edge-dev-1. Its two named volumes must be mounted
+before startup. The pilot binding survives replacement and refuses a different
+chat, demo UID or instrument. The Docker health probe checks socket responsiveness
+and recent reconciliation progress. It does not certify trading profitability
+or exchange availability. CI runs bin/test-okx-demo-worker with Docker networking
+disabled and a stubbed account read to exercise the real bot-to-worker socket,
+read-only permissions and pairing across container replacement.
