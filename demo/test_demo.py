@@ -9,14 +9,14 @@ from venue import Venue, now
 LIMITS = dict(quote_ms=3000, signal_ms=90000, drift_bps=100, stop_bps=200,
               slip_bps=50, loss=1, total_loss=5, alert_ms=2000, ttl_ms=60000)
 SIGNAL = dict(instrument="ETH-USDT-SWAP", side="long", unique_code="A"*16,
-              sub_position_id="123", observed_at="2026-12-22T10:00:00Z")
+              opened=str(now()-1000), sub_position_id="123", observed_at="2026-12-22T10:00:00Z")
 
 
 class Fake(Venue):
     def __init__(self):
         super().__init__(dict(DEMO_CHAT="1", DEMO_UID="10000", DEMO_SYMBOL=SIGNAL["instrument"]))
         self.lead = dict(subPosId="123", uniqueCode=SIGNAL["unique_code"], instId=self.inst,
-                         openTime=str(now()-1000), posSide="long", subPos="5", openAvgPx="2000")
+                         openTime=SIGNAL["opened"], posSide="long", subPos="5", openAvgPx="2000")
         self.current = [self.lead]
         self.history = []
         self.writes = []
@@ -104,6 +104,44 @@ class Demo(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.s.rpc(dict(action="history", owner="another"))
         self.assertEqual(rpc("history"), [])
+
+    def test_oauth_subject_and_code_replay(self):
+        self.v.env.update(OKX_UID="4321", OKX_AUTH_PATH="/authorize", OKX_TOKEN_PATH="/token",
+                          OKX_CLIENT_ID="client", OKX_CLIENT_SECRET="secret", OKX_READ_SCOPE="read",
+                          OKX_REDIRECT="https://example.org/okx/callback")
+        def rpc(action, **data):
+            return self.s.rpc(dict(chat=1, owner="me", action=action, **data))
+        rpc("login", subject="ais")
+        with self.assertRaises(ValueError):
+            rpc("login", subject="another")
+        from urllib.parse import parse_qs, urlsplit
+        state = parse_qs(urlsplit(rpc("connect")["url"]).query)["state"][0]
+        with patch("service.call", side_effect=[dict(access_token="test", scope="read"),
+                                                dict(code="0", data=[dict(uid="4321")])]):
+            rpc("callback", state=state, code="proof")
+        with self.assertRaises(ValueError):
+            rpc("callback", state=state, code="proof")
+        link = rpc("connect")
+        self.assertEqual(link["suffix"], "4321")
+        rpc("bind", id=link["id"])
+        self.assertEqual(self.s.row("SELECT uid FROM identity")[0], "4321")
+
+    def test_mismatched_open_time(self):
+        self.v.current = [dict(self.v.lead, openTime="1")]
+        with self.assertRaises(ValueError):
+            self.start()
+        self.assertFalse(self.v.writes)
+
+    def test_pagination(self):
+        self.start()
+        self.s.tick()
+        self.v.current = []
+        self.v.history = [dict(self.v.lead, subPosId=str(i)) for i in range(300, 200, -1)]
+        self.s.tick()
+        self.assertEqual(self.s.row("SELECT json_extract(data, '$.history') FROM copies")[0], "201")
+        self.v.history = [dict(self.v.lead, closeTime=str(now()))]
+        self.s.tick()
+        self.assertEqual(len(self.v.writes), 2)
 
     def test_cycle(self):
         self.v.lose = True

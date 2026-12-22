@@ -14,7 +14,7 @@ from venue import Venue, call, now, one, require
 
 PUBLIC = """id state mode side symbol trader lead_price opened observed price ts margin
 notional size stop loss costs expires free remaining filled average protected reason
-gross fees funding net error approved submitted detected finished missing_since lead_size""".split()
+gross fees funding exit_price net error approved submitted detected finished missing_since lead_size""".split()
 
 
 def public(p):
@@ -41,11 +41,14 @@ class Service(Engine):
         if op == "login":
             require(str(req["chat"]) == chat and req["subject"], "identity")
             with self.db:
-                self.db.execute("""INSERT INTO identity(chat,subject,signed) VALUES(?,?,?)
+                changed = self.db.execute("""INSERT INTO identity(chat,subject,signed) VALUES(?,?,?)
                     ON CONFLICT(chat) DO UPDATE SET signed=excluded.signed
                     WHERE identity.subject=excluded.subject""", (chat, req["subject"], now()))
+                require(changed.rowcount, "identity")
             return {}
         actor = self.row("SELECT * FROM identity WHERE chat=?", chat)
+        if op == "events" and not actor:
+            return {}
         require(actor, "login")
         owner = req.get("owner")
         if op == "history":
@@ -79,6 +82,7 @@ class Service(Engine):
                     (owner, row["uid"], account, actor["subject"], owner, row["uid"], account)).rowcount, "identity")
             return {}
         require(actor["account"] == self.env["DEMO_UID"] and actor["owner"] == owner, "connect")
+        require(actor["uid"] == self.env.get("OKX_UID", actor["account"]), "identity")
         if op == "preview":
             return public(self.preview(owner, req["signal"], req["margin"]))
         key = req["id"]
@@ -162,6 +166,11 @@ def run():
     sock.unlink(missing_ok=True)
     limits = policy(os.environ)
     venue = Venue(os.environ)
+    require(all(os.environ[k] for k in ("DEMO_UID", "DEMO_KEY", "DEMO_SECRET", "DEMO_PASSPHRASE", "DEMO_CHAT")))
+    if any(k.startswith("OKX_") for k in os.environ):
+        require(all(os.environ[k] for k in ("OKX_UID", "OKX_CLIENT_ID", "OKX_CLIENT_SECRET", "OKX_REDIRECT",
+                                            "OKX_AUTH_PATH", "OKX_TOKEN_PATH", "OKX_READ_SCOPE")))
+        require(os.environ["OKX_REDIRECT"].startswith("https://"))
     venue.account()
     service = Service(db, venue, limits)
 

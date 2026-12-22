@@ -1,6 +1,6 @@
 # OKX demo copy
 
-[Acceptance contract](https://github.com/0xda-market/docs/blob/main/trading-lab/00-okx-single-trade-demo.md).
+Acceptance contract in `0xda-market/docs` under `trading-lab/00-okx-single-trade-demo.md`.
 Market owns this standalone Python 3.12 process in telegram-bot/demo.
 Rack only sees a private Unix socket. The worker must run even when chat delivery is down.
 No workload, live mode, credential provisioning or deployment is enabled by this PR.
@@ -34,7 +34,8 @@ the database or replay an unknown write. A blocked copy retains its slot.
 Confirm actual positions and pending orders independently before recovery.
 
 Set OKX_DEMO_SOCKET and OKX_DEMO_CHAT on the bot only for the pilot.
-Use /login for native AIS sign-in or registration, then /okx for explicit pairing.
+Use /okx to start native AIS sign-in or registration, then /okx for explicit pairing.
+Use /okx_status for a fresh copy of the last card if the original was deleted.
 The bot supplies a digest of the verified pairwise subject only after Core accepts
 the Telegram binding. The worker binds it to a single preconfigured chat, opaque
 Market owner and verified demo account. No email matching, password import or

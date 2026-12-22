@@ -56,7 +56,8 @@ class Engine:
         p = dict(id=token(), owner=owner, margin=str(margin), symbol=self.v.inst,
                  trader=signal["unique_code"], lead=str(signal["sub_position_id"]),
                  account=self.v.env["DEMO_UID"], side=signal["side"], policy=self.limits,
-                 observed=signal["observed_at"], mode="demo", state="preview")
+                 observed=signal["observed_at"], opened=signal["opened"], mode="demo", state="preview")
+        require(p["observed"] and p["opened"] and p["lead"].isdigit(), "missing")
         p.update(self.v.preview(p, self.limits))
         p.update(free=self.budget(p), expires=now() + self.limits["ttl_ms"])
         with self.db:
@@ -157,8 +158,10 @@ class Engine:
         p.update(filled=str(filled), average=entry["avgPx"])
         if entry["state"] not in ("filled", "canceled"):
             self.v.cancel(entry)
-            p["state"] = "cancelling"
-            return
+            entry = self.v.order(p["entry"])
+            require(entry["state"] in ("canceled", "filled") and entry["ordId"] == p["ord"])
+            filled = D(entry["accFillSz"])
+            p.update(filled=str(filled), average=entry["avgPx"])
         require(0 <= filled <= D(p["size"]))
         positions = self.v.positions()
         stops = self.v.stops()
@@ -199,6 +202,8 @@ class Engine:
             p.setdefault("reason", "protection_or_partial")
         else:
             p["algo"] = stops[0]["algoId"]
+        if self.row("SELECT manual FROM copies WHERE id=?", p["id"])[0]:
+            p.setdefault("reason", "manual")
         if not p.get("reason"):
             self.leader(p)
         if p.get("reason"):
@@ -241,6 +246,8 @@ class Engine:
                            begin=str(p["submitted"] - 1000), limit="100")
         require(len(bills) < 100 and all(t["billId"] in {b["billId"] for b in bills} for t in p["fills"].values()))
         funding = sum(D(b["balChg"]) for b in bills if b["type"] == "8" and b["ccy"] == "USDT")
+        p["exit_price"] = str(sum(D(t["fillPx"]) * D(t["fillSz"]) for t in p["fills"].values()
+                                  if t["ordId"] != p["ord"]) / D(p["filled"]))
         p.update(net=str(total + fees + funding), fees=str(fees), gross=str(total), funding=str(funding),
                  state="flat", reserved="0", finished=now(), protected=False)
         p.setdefault("reason", "stop")

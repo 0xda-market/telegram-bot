@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 # © 2026 aiaiaiai · aiaiaiai.org
 
+require "time"
 require "socket"
 require "timeout"
 require "json"
@@ -59,6 +60,7 @@ module ZeroXDA::Market::TelegramBot
       else
         rows << "Виконано #{p['filled'] || '…'} за #{p['average'] || '…'} · залишок #{p['remaining'] || '…'}"
         rows << "Захист стопом #{p['protected'] ? 'підтверджено' : 'не підтверджено'}" unless p["state"] == "flat"
+        rows << "Вихід #{p['exit_price']}" if p["exit_price"]
         rows << "Причина · #{p['reason']}" if p["reason"]
         rows << "Виконання потребує перевірки на OKX" if p["state"] == "blocked"
         rows << "Комісії #{p['fees'] || 0} · funding #{p['funding'] || 0} · нетто #{p['net']} USDT" if p["net"]
@@ -102,7 +104,7 @@ module ZeroXDA::Market::TelegramBot
         cb = update["callback_query"]
         msg = cb ? cb["message"] : update["message"]
         data = cb ? cb["data"].to_s : msg&.fetch("text", "").to_s
-        return super unless cb ? data.start_with?("od:") : data == "/okx"
+        return super unless cb ? data.start_with?("od:") : %w[/okx /okx_status].include?(data)
 
         sender = cb || msg
         chat = msg&.dig("chat", "id")
@@ -114,6 +116,14 @@ module ZeroXDA::Market::TelegramBot
 
         owner = @demo_lab.watch_owner_reference(user.fetch("id"))
         args = { owner: owner, chat: chat }
+        if data == "/okx_status"
+          rows = OkxDemo.rpc("history", owner: owner)
+          return send_message(chat, "OKX DEMO · немає угод") if rows.empty?
+
+          last = rows.first
+          keys = last["state"] == "flat" ? [] : [[OkxDemo.button("Закрити зараз", "exit:#{last['id']}")]]
+          return send_message(chat, OkxDemo.card(last), reply_markup: { inline_keyboard: keys })
+        end
         _, action, key, margin = data.split(":")
         case action
         when nil
@@ -136,7 +146,10 @@ module ZeroXDA::Market::TelegramBot
 
           event = Array(row["timeline"]).find { |e| e["kind"] == "opened" }
           signal = row.slice("unique_code", "sub_position_id", "instrument", "side")
-          signal["observed_at"] = event&.fetch("observed_at", nil)
+          raise Failure, "missing" unless event && event["at"] && event["observed_at"]
+
+          signal["opened"] = (Time.iso8601(event["at"]).to_r * 1000).to_i.to_s
+          signal["observed_at"] = event["observed_at"]
           p = OkxDemo.rpc("preview", **args, margin: margin, signal: signal)
           keys = [OkxDemo.button("Підтвердити демовхід", "approve:#{p['id']}"),
                   OkxDemo.button("Скасувати", "dismiss:#{p['id']}")]
@@ -146,6 +159,8 @@ module ZeroXDA::Market::TelegramBot
           send_message(chat, "Демовхід скасовано.") if action == "dismiss"
         end
       rescue Failure => e
+        return dispatch_command("/login", msg, nil) if e.message == "login" && !cb && @aiaiaiai_login
+
         hint = { "login" => "/login", "connect" => "/okx" }.fetch(e.message, e.message)
         send_message(chat, "OKX DEMO · #{hint}")
       end
