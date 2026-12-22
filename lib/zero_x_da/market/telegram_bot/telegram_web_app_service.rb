@@ -196,6 +196,15 @@ module ZeroXDA::Market::TelegramBot
         { "data" => data }
       end
 
+      def demo_history(init_data:)
+        owner = paper_lab_owner(init_data)
+        return { "data" => [] } unless defined?(OkxDemo) && OkxDemo.enabled?
+
+        { "data" => OkxDemo.rpc("history", owner: owner) }
+      rescue OkxDemo::Failure
+        { "data" => [] }
+      end
+
       def paper_activity(init_data:)
         owner = paper_lab_owner(init_data)
         result = @trading_lab_api.paper_activity(owner: owner)

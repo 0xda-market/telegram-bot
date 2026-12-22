@@ -122,6 +122,35 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
     });
     trading.root.insertBefore(signals, lists);
     document.body.append(trading.root);
+    if (transport.demoHistory) {
+      const demo = document.createElement("section");
+      const refresh = async () => {
+        try {
+          const rows = await transport.demoHistory();
+          demo.replaceChildren();
+          if (!rows.length) return;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = "OKX DEMO · ↻";
+          button.onclick = refresh;
+          demo.append(button);
+          for (const row of rows) {
+            const line = document.createElement("p");
+            line.textContent = [
+              row.symbol, row.side, row.state, row.margin + " USDT · 1×",
+              (row.filled ?? "…") + " @ " + (row.average || "…"),
+              row.net != null ? "Net " + row.net + " USDT" : "Stop " + row.stop + (row.protected ? " ✓" : " ?"),
+              row.reason
+            ].filter(Boolean).join(" · ");
+            demo.append(line);
+          }
+          trading.root.insertBefore(demo, signals);
+        } catch {
+          demo.textContent = "OKX DEMO · unavailable";
+        }
+      };
+      void refresh();
+    }
   }
   const sections = [
     { id: "market", root: marketRoot },
