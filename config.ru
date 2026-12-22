@@ -3,6 +3,7 @@
 
 require "bundler/setup"
 require "securerandom"
+require_relative "lib/zero_x_da/market/telegram_bot/okx_demo"
 require "rack/common_logger"
 require_relative "lib/zero_x_da/market/telegram_bot/bot"
 require_relative "lib/zero_x_da/market/telegram_bot/position_cards"
@@ -159,6 +160,11 @@ bot = ZeroXDA::Market::TelegramBot::Bot.new(
   payment_terms: payment_terms,
   payment_support_text: payment_support_text
 )
+if trading_lab_api && ZeroXDA::Market::TelegramBot::OkxDemo.enabled?
+  bot.instance_variable_set(:@demo_lab, trading_lab_api)
+  bot.extend(ZeroXDA::Market::TelegramBot::OkxDemo::Commands)
+  ZeroXDA::Market::TelegramBot::OkxDemo.poll(telegram_api)
+end
 bot.extend(ZeroXDA::Market::TelegramBot::PersistentRuntime)
 web_app_auth = ZeroXDA::Market::TelegramBot::TelegramWebAppAuth.new(
   bot_token: bot_token,
@@ -199,6 +205,7 @@ mini_app = ZeroXDA::Market::TelegramBot::RuntimeEventMiniApp.new(
   environment: deploy_environment
 )
 
+use ZeroXDA::Market::TelegramBot::OkxCallback
 use Rack::CommonLogger, $stdout
 
 bot_app = ZeroXDA::Market::TelegramBot::TelegramBotHTTPApp.new(

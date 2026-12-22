@@ -92,6 +92,7 @@ module ZeroXDA::Market::TelegramBot
         telegram_user_id: record.telegram_user_id, provider: PROVIDER,
         provider_user_id: result.claims.fetch("sub"), provider_data: result.claims.slice("pub_dress")
       )
+      OkxDemo.login(record.telegram_user_id, result.claims.fetch("sub")) if defined?(OkxDemo)
       finish(record, user.dig("meta", "linked") == false ? :already_linked : :linked,
              dress: result.claims["pub_dress"])
     rescue AiaiaiaiSignIn::Error => error

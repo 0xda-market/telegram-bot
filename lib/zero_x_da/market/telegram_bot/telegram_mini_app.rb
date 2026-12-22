@@ -64,6 +64,9 @@ module ZeroXDA::Market::TelegramBot
           return json_document(200, @service.trader_history(init_data: init_data(request),
             code: profile[1], before: request.GET["before"]))
         end
+        if request.get? && request.path_info == "/webapp/trading/demo"
+          return json_document(200, @service.demo_history(init_data: init_data(request)))
+        end
         if request.get? && request.path_info == "/webapp/trading/activity"
           return json_document(200, @service.paper_activity(init_data: init_data(request)))
         end

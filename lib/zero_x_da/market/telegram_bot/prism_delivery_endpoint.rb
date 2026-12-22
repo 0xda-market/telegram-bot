@@ -239,6 +239,9 @@ module ZeroXDA::Market::TelegramBot
           # The language is the one the person last used on a card in this chat; a first card has none yet.
           locale = @cards.locale_of(chat_id)
           buttons = PositionCardLabels.opening_keyboard(locale, ref)
+          if defined?(OkxDemo) && OkxDemo.allowed?(chat_id)
+            buttons = { inline_keyboard: buttons.fetch(:inline_keyboard) + [[OkxDemo.button("Увійти · OKX DEMO", "choose:#{ref}")]] }
+          end
           message = @telegram.send_message(chat_id: chat_id, text: text, reply_markup: buttons, **preview_option(preview))
           card = @cards.remember(chat_id: chat_id, ref: ref, message_id: message.fetch("message_id"))
           # The card is refreshed later with updates above this text, so it keeps the opening as delivered.

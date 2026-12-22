@@ -307,6 +307,7 @@ export function createTelegramTransport({
       const cursor = before ? "?before=" + encodeURIComponent(before) : "";
       return requestResource("/trading/watch/traders/" + encodeURIComponent(code) + "/trades" + cursor);
     },
+    demoHistory() { return requestResource("/trading/demo"); },
     paperActivity() { return requestResource("/trading/activity"); },
     paperSignal(id) { return requestResource("/trading/openings/" + encodeURIComponent(id)); },
     changePaperSignal(id, action) {
