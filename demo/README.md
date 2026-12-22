@@ -10,6 +10,17 @@ No workload, live mode, credential provisioning or deployment is enabled by this
 Run python3 -m unittest discover -s demo from the repository root.
 The synthetic tests require no network or credentials. Run the existing bin/ci for Ruby and browser coverage.
 
+## Pilot environment
+
+Use the production Telegram bot (@zeroxda_market_bot) and production Trading Lab
+for the authorized pilot. With `DEPLOY_ENV=production`, config.ru enables
+`/login` through production 4x-ais. Pairing depends on that verified identity.
+Leave the demo socket and chat settings unset on other bot deployments.
+
+Only the designated private chat participates. Set `OKX_DEMO_CHAT` on the bot
+and `DEMO_CHAT` on the worker to the same chat ID. Execution stays on OKX Demo
+Trading with virtual funds throughout the pilot.
+
 ## Integration under review
 
 Use a dedicated empty OKX demo account, net mode, isolated 1×, one linear USDT swap.
@@ -64,6 +75,8 @@ one page of private fills/bills, conflicting positions or unknown order outcomes
 may require operator investigation. Credits outside USDT execution fees and
 funding are excluded. Verify late funding, stop-generated order identifiers,
 fee groups and attached stop support on the selected demo instrument. Test
-callback redelivery, deleted Telegram messages and server restarts in staging.
+callback redelivery and deleted messages in the designated production chat.
+Verify restart recovery locally with simulated responses. During an authorized
+pilot worker restart, verify that the same ledger resumes reconciliation.
 The Mini App shows read-only history on load and manual refresh. Confirm the
 pilot's account mapping and end-to-end results before enabling for anyone.
