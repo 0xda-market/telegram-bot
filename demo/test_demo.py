@@ -1,10 +1,12 @@
 # © 2026 aiaiaiai · aiaiaiai.org
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
 from decimal import Decimal as D
+from engine import MISSING_GRACE_MS
 from service import Service
-from venue import Venue, now
+from venue import Missing, Venue, now
 
 LIMITS = dict(quote_ms=3000, signal_ms=90000, drift_bps=100, stop_bps=200,
               slip_bps=50, loss=1, total_loss=5, alert_ms=2000, ttl_ms=60000)
@@ -23,6 +25,8 @@ class Fake(Venue):
         self.live = False
         self.protection = True
         self.lose = False
+        self.refuse = False
+        self.refused = 0
 
     def api(self, route, **kw):
         if route.endswith("public-current-subpositions"):
@@ -53,6 +57,9 @@ class Fake(Venue):
             return [dict(askPx="2000", ts=str(now()))]
         if route == "trade/order":
             if kw.get("post"):
+                if self.refuse:
+                    self.refused += 1
+                    raise ValueError("order_unknown")
                 self.writes.append(kw)
                 self.live = kw["side"] == "buy"
                 if self.live:
@@ -60,9 +67,16 @@ class Fake(Venue):
                 if self.lose:
                     self.lose = False
                     raise TimeoutError
-            index = [w["clOrdId"] for w in self.writes].index(kw["clOrdId"])
+            clients = [w["clOrdId"] for w in self.writes]
+            if kw["clOrdId"] not in clients:
+                raise Missing("order_missing")
+            index = clients.index(kw["clOrdId"])
             return [dict(ordId=str(index), state="filled", accFillSz="10", avgPx="2000")]
+        if route == "trade/order-algo":
+            return [dict(ordId="1", ordIdList=["1"])]
         if route == "trade/fills-history":
+            if not self.writes:
+                return []
             rows = [dict(ordId=str(i), tradeId=str(i), billId=str(i), fillSz="10",
                          side=s, fillPx=str(2000+i*20), fee="-0.01", feeCcy="USDT")
                     for i, s in enumerate(["buy", "sell"])]
@@ -216,6 +230,86 @@ class Demo(unittest.TestCase):
         self.assertEqual(D(self.state()["net"]), D("0.17"))
         self.assertEqual(self.state()["state"], "flat")
 
+    def later(self, ms=MISSING_GRACE_MS):
+        return patch("engine.now", side_effect=lambda: now() + ms)
+
+    def copy(self):
+        return json.loads(self.s.row("SELECT data FROM copies")[0])
+
+    def test_failed_exit_is_retried(self):
+        key = self.start()
+        self.s.tick()
+        self.s.tick()
+        self.v.refuse = True
+        self.s.manual("me", key)
+        self.s.tick()
+        self.s.tick()
+        self.assertEqual((self.state()["state"], self.v.refused), ("blocked", 1))
+        # An outage longer than the retry limit must not strand the position.
+        for step in range(1, 6):
+            with self.later(step * MISSING_GRACE_MS):
+                self.s.tick()
+        self.assertEqual(self.v.refused, 6)
+        self.assertTrue(self.v.live)
+        self.v.refuse = False
+        with self.later(6 * MISSING_GRACE_MS):
+            self.s.tick()
+        self.assertFalse(self.v.live)
+        self.assertTrue(self.v.writes[-1]["reduceOnly"])
+        self.s.tick()
+        self.assertEqual((self.state()["state"], len(self.v.writes)), ("flat", 2))
+        self.assertEqual(D(self.state()["net"]), D("0.17"))
+
+    def test_stop_fires_before_refused_exit(self):
+        key = self.start()
+        self.s.tick()
+        self.s.tick()
+        self.v.refuse = True
+        self.s.manual("me", key)
+        self.s.tick()
+        self.v.live = False
+        with self.later():
+            self.s.tick()
+        self.assertEqual((self.state()["state"], len(self.v.writes)), ("flat", 1))
+        self.assertEqual(D(self.state()["net"]), D("0.17"))
+
+    def test_unreadable_exit_is_not_retried(self):
+        key = self.start()
+        self.s.tick()
+        self.s.tick()
+        self.v.refuse = True
+        self.s.manual("me", key)
+        self.s.tick()
+        with self.later(), patch.object(self.v, "order", side_effect=TimeoutError):
+            self.s.tick()
+        self.assertEqual((self.state()["state"], self.v.refused), ("blocked", 1))
+
+    def test_rejected_entry_frees_slot(self):
+        self.start()
+        self.v.refuse = True
+        self.s.tick()
+        self.s.tick()
+        self.assertEqual(self.state()["state"], "blocked")
+        with self.later():
+            self.s.tick()
+        copy = self.copy()
+        self.assertEqual((copy["state"], copy["reason"], copy["net"]), ("flat", "rejected", "0"))
+        self.assertNotIn("error", copy)
+        self.assertFalse(self.s.row("SELECT 1 FROM copies WHERE active=1"))
+        self.assertEqual(self.v.refused, 1)
+
+    def test_missing_entry_with_other_evidence_keeps_slot(self):
+        self.start()
+        self.v.refuse = True
+        self.s.tick()
+        for method in ("positions", "stops"):
+            with self.later(), patch.object(self.v, method, return_value=[{}]):
+                self.s.tick()
+            self.assertEqual(self.state()["state"], "blocked")
+        with self.later(), patch.object(self.s, "trades", return_value=[{}]):
+            self.s.tick()
+        self.assertEqual(self.state()["state"], "blocked")
+
     def test_pause_after_fill(self):
         key = self.start()
         self.s.tick()
@@ -258,6 +352,20 @@ class Demo(unittest.TestCase):
             self.assertEqual(http.call_args.args[-1]["x-simulated-trading"], "1")
             v.api("market/ticker", private=False)
             self.assertNotIn("OK-ACCESS-KEY", http.call_args.args[-1])
+
+    def test_order_expiry_and_missing(self):
+        v = Venue(dict(self.v.env, DEMO_KEY="key", DEMO_SECRET="secret", DEMO_PASSPHRASE="pass"))
+        accepted = {"code": "0", "data": [dict(sCode="0", ordId="1")]}
+        with patch("venue.call", return_value=accepted) as http:
+            v.exit(dict(side="long"), D(1), "client")
+            self.assertLessEqual(int(http.call_args.args[-1]["expTime"]), now() + 5000)
+        with patch("venue.call", return_value={"code": "51603", "data": []}):
+            with self.assertRaises(Missing):
+                v.order("client")
+        with patch("venue.call", return_value={"code": "50001", "data": []}):
+            with self.assertRaises(ValueError) as failure:
+                v.order("client")
+            self.assertNotIsInstance(failure.exception, Missing)
 
 
 if __name__ == "__main__":
