@@ -26,6 +26,8 @@ module ZeroXDA::Market::TelegramBot
       return unless chat&.match?(/\A[1-9]\d{0,17}\z/)
       return if ENV.key?("OKX_DEMO_CHAT") && ENV["OKX_DEMO_CHAT"] != chat
 
+      # A killed worker leaves both files behind; only a live one accepts the connection.
+      UNIXSocket.open(socket).close
       chat
     rescue SystemCallError, IOError
       nil
@@ -167,7 +169,7 @@ module ZeroXDA::Market::TelegramBot
           OkxDemo.rpc("bind", id: key, **args)
           send_message(chat, "OKX DEMO під’єднано.")
         when "choose"
-          keys = %w[5 10 20 40].map { |v| OkxDemo.button(v, "preview:#{key}:#{v}") }
+          keys = %w[5 10 20].map { |v| OkxDemo.button(v, "preview:#{key}:#{v}") }
           send_message(chat, "OKX DEMO · маржа в USDT", reply_markup: { inline_keyboard: [keys] })
         when "preview"
           row = @demo_lab.opening_status(owner: owner, id: key)

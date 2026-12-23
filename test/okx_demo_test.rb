@@ -2,6 +2,8 @@
 # © 2026 aiaiaiai · aiaiaiai.org
 
 require "minitest/autorun"
+require "tmpdir"
+require "socket"
 require_relative "../lib/zero_x_da/market/telegram_bot/namespace"
 require_relative "../lib/zero_x_da/market/telegram_bot/okx_demo"
 
@@ -56,6 +58,23 @@ class OkxDemoTest < Minitest::Test
         })
         assert_equal "od:approve:test", keys[:inline_keyboard][0][0][:callback_data]
       end
+    end
+  end
+
+  def test_pilot_is_hidden_once_the_worker_stops_listening
+    Dir.mktmpdir do |dir|
+      socket = File.join(dir, "worker.sock")
+      server = UNIXServer.new(socket)
+      File.write("#{socket}.chat", "123")
+      env = { "DEPLOY_ENV" => "production", "OKX_DEMO_SOCKET" => socket, "OKX_DEMO_CHAT" => nil }
+      previous = env.keys.to_h { |key| [key, ENV[key]] }
+      env.each { |key, value| ENV[key] = value }
+      assert Demo.allowed?(123)
+      server.close # A killed worker: both files stay, nobody accepts.
+      assert File.socket?(socket)
+      refute Demo.enabled?
+    ensure
+      previous&.each { |key, value| ENV[key] = value }
     end
   end
 

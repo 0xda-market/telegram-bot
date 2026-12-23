@@ -48,5 +48,7 @@ bot '
   demo.rpc("bind", chat: 123, owner: "test", id: link.fetch("id"))
 '
 docker rm -f "$name"
+# The killed worker left its socket and chat files; the bot must still hide the pilot.
+bot 'abort if ZeroXDA::Market::TelegramBot::OkxDemo.enabled?'
 worker
 bot 'abort unless ZeroXDA::Market::TelegramBot::OkxDemo.rpc("history", owner: "test") == []'

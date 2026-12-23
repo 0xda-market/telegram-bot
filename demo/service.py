@@ -148,14 +148,30 @@ class Service(Engine):
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(4)
+        line = self.rfile.readline(16384)
+        if not line:
+            return  # The bot only checked that the worker is listening.
         try:
-            request = json.loads(self.rfile.readline(16384))
+            request = json.loads(line)
             reply = {"data": self.server.service.rpc(request)}
         except Exception as exc:
             safe = {"expired", "login", "connect", "identity", "instrument", "risk",
                     "minimum", "busy", "missing", "stale", "drift", "account", "leverage"}
             reply = {"error": str(exc) if str(exc) in safe else "unavailable"}
         self.wfile.write((json.dumps(reply) + "\n").encode())
+
+
+def bind_pilot(service, chat, uid, symbol):
+    """Pin the ledger to its first chat, account and instrument, and refuse any other."""
+    # A different chat must never inherit previously queued Telegram deliveries.
+    with service.db:
+        service.db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY, chat TEXT, uid TEXT, symbol TEXT)")
+        binding = (chat, uid, symbol)
+        service.db.execute("INSERT OR IGNORE INTO pilot VALUES(1,?,?,?)", binding)
+        require(tuple(service.row("SELECT chat,uid,symbol FROM pilot WHERE id=1")) == binding)
+        require(not service.row("SELECT 1 FROM identity WHERE chat<>? OR account<>?", chat, uid))
+        require(not service.row("SELECT 1 FROM copies WHERE CAST(json_extract(data,'$.chat') AS TEXT)<>? "
+                                "OR json_extract(data,'$.account')<>? OR json_extract(data,'$.symbol')<>?", *binding))
 
 
 def run():
@@ -179,15 +195,7 @@ def run():
         require(os.environ["OKX_REDIRECT"].startswith("https://"))
     venue.account()
     service = Service(db, venue, limits)
-    # A different chat must never inherit previously queued Telegram deliveries.
-    with service.db:
-        service.db.execute("CREATE TABLE IF NOT EXISTS pilot (id INTEGER PRIMARY KEY, chat TEXT, uid TEXT, symbol TEXT)")
-        binding = (os.environ["DEMO_CHAT"], os.environ["DEMO_UID"], venue.inst)
-        service.db.execute("INSERT OR IGNORE INTO pilot VALUES(1,?,?,?)", binding)
-        require(tuple(service.row("SELECT chat,uid,symbol FROM pilot WHERE id=1")) == binding)
-        require(not service.row("SELECT 1 FROM identity WHERE chat<>? OR account<>?", *binding[:2]))
-        require(not service.row("SELECT 1 FROM copies WHERE CAST(json_extract(data,'$.chat') AS TEXT)<>? "
-                                "OR json_extract(data,'$.account')<>? OR json_extract(data,'$.symbol')<>?", *binding))
+    bind_pilot(service, os.environ["DEMO_CHAT"], os.environ["DEMO_UID"], venue.inst)
 
     def monitor():
         engine = Engine(db, venue, limits)

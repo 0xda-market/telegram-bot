@@ -51,7 +51,7 @@ slot only with no position, pending order, stop or fill. Other errors stay block
 Keep the worker clock synchronized.
 Confirm actual positions and pending orders independently before recovery.
 
-Set OKX_DEMO_SOCKET on the production bot. The pilot remains hidden until the socket and chat file exist.
+Set OKX_DEMO_SOCKET on the production bot. The pilot stays hidden until the chat file exists and the worker accepts connections.
 Use /okx to start native AIS sign-in or registration, then /okx for explicit pairing.
 Use /okx_status for a fresh copy of the last card if the original was deleted.
 The bot supplies a digest of the verified pairwise subject only after Core accepts
