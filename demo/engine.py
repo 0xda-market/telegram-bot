@@ -55,7 +55,7 @@ class Engine:
 
     def preview(self, owner, signal, margin):
         require(signal["instrument"] == self.v.inst and signal["side"] in ("long", "short"), "instrument")
-        require(str(margin) in ("5", "10", "20", "40"), "margin")
+        require(str(margin) in ("5", "10", "20"), "margin")
         p = dict(id=token(), owner=owner, margin=str(margin), symbol=self.v.inst,
                  trader=signal["unique_code"], lead=str(signal["sub_position_id"]),
                  account=self.v.env["DEMO_UID"], side=signal["side"], policy=self.limits,

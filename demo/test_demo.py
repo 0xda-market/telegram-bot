@@ -1,11 +1,13 @@
 # © 2026 aiaiaiai · aiaiaiai.org
 import json
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
 from decimal import Decimal as D
+from pathlib import Path
 from engine import MISSING_GRACE_MS
-from service import Service
+from service import Service, bind_pilot, run
 from venue import Missing, Venue, now
 
 LIMITS = dict(quote_ms=3000, signal_ms=90000, drift_bps=100, stop_bps=200,
@@ -352,6 +354,26 @@ class Demo(unittest.TestCase):
             self.assertEqual(http.call_args.args[-1]["x-simulated-trading"], "1")
             v.api("market/ticker", private=False)
             self.assertNotIn("OK-ACCESS-KEY", http.call_args.args[-1])
+
+    def test_ledger_refuses_another_chat_account_or_instrument(self):
+        folder = self.path.rsplit("/", 1)[0]
+        self.s = Service(folder + "/ledger.sqlite", self.v, LIMITS)  # The file run() opens.
+        self.start()  # A queued copy and a signed-in identity belong to chat 1.
+        env = dict(DEMO_DIR=folder, DEMO_SOCKET=folder + "/worker.sock", DEMO_CHAT="1", DEMO_UID="10000",
+                   DEMO_SYMBOL=SIGNAL["instrument"], DEMO_KEY="k", DEMO_SECRET="s", DEMO_PASSPHRASE="p",
+                   **{"DEMO_" + name.upper(): str(value) for name, value in LIMITS.items()})
+        bind_pilot(self.s, "1", "10000", SIGNAL["instrument"])
+        pilot = Path(folder + "/worker.sock.chat")
+        for change in (dict(DEMO_CHAT="2"), dict(DEMO_UID="20000"), dict(DEMO_SYMBOL="BTC-USDT-SWAP")):
+            pilot.write_text("1")
+            with patch.dict(os.environ, {**env, **change}, clear=True), \
+                    patch.object(Venue, "account", lambda venue: venue.env["DEMO_UID"]), \
+                    patch("socketserver.UnixStreamServer", side_effect=AssertionError("worker started")):
+                with self.assertRaises(ValueError):
+                    run()
+            self.assertFalse(pilot.exists(), change)
+            self.assertFalse(Path(env["DEMO_SOCKET"]).exists(), change)
+        self.assertEqual(tuple(self.s.row("SELECT chat,uid FROM pilot")), ("1", "10000"))
 
     def test_order_expiry_and_missing(self):
         v = Venue(dict(self.v.env, DEMO_KEY="key", DEMO_SECRET="secret", DEMO_PASSPHRASE="pass"))

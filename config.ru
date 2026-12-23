@@ -160,7 +160,7 @@ bot = ZeroXDA::Market::TelegramBot::Bot.new(
   payment_terms: payment_terms,
   payment_support_text: payment_support_text
 )
-if trading_lab_api && ZeroXDA::Market::TelegramBot::OkxDemo.enabled?
+if trading_lab_api && ZeroXDA::Market::TelegramBot::OkxDemo.configured?
   bot.instance_variable_set(:@demo_lab, trading_lab_api)
   bot.extend(ZeroXDA::Market::TelegramBot::OkxDemo::Commands)
   ZeroXDA::Market::TelegramBot::OkxDemo.poll(telegram_api)

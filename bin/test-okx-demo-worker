@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# © 2026 aiaiaiai · aiaiaiai.org
+set -euo pipefail
+name="okx-demo-test-$$"
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || :
+  docker volume rm "$name-ipc" "$name-data" >/dev/null 2>&1 || :
+}
+trap cleanup EXIT
+docker build -t okx-demo-test demo
+docker volume create "$name-ipc"
+docker volume create "$name-data"
+bot() {
+  docker run --rm --network none -v "$name-ipc:/run/okx-demo:ro" \
+    -e DEPLOY_ENV=production -e OKX_DEMO_SOCKET=/run/okx-demo/worker.sock \
+    0xda-market-bot ruby -rlib/zero_x_da/market/telegram_bot/namespace -rlib/zero_x_da/market/telegram_bot/okx_demo -I. -e "$1"
+}
+bot 'abort if ZeroXDA::Market::TelegramBot::OkxDemo.enabled?'
+worker() {
+  docker run -d --network none --name "$name" --security-opt no-new-privileges:true \
+    -v "$name-ipc:/run/okx-demo" -v "$name-data:/var/lib/okx-demo" \
+    -e DEMO_DIR=/var/lib/okx-demo -e DEMO_SOCKET=/run/okx-demo/worker.sock \
+    -e DEMO_CHAT=123 -e DEMO_UID=12345 -e DEMO_SYMBOL=ETH-USDT-SWAP \
+    -e DEMO_KEY=fake -e DEMO_SECRET=fake -e DEMO_PASSPHRASE=fake \
+    -e DEMO_QUOTE_MS=3000 -e DEMO_SIGNAL_MS=90000 -e DEMO_DRIFT_BPS=100 \
+    -e DEMO_STOP_BPS=200 -e DEMO_SLIP_BPS=50 -e DEMO_LOSS=1 -e DEMO_TOTAL_LOSS=5 \
+    -e DEMO_ALERT_MS=20000 -e DEMO_TTL_MS=60000 okx-demo-test \
+    python3 -c 'import worker, venue; venue.Venue.account = lambda self: self.env["DEMO_UID"]; worker.main()'
+  for _ in {1..15}; do
+    if docker exec "$name" python3 probe.py; then return; fi
+    sleep 1
+  done
+  docker logs "$name"
+  exit 1
+}
+worker
+bot '
+  demo = ZeroXDA::Market::TelegramBot::OkxDemo
+  abort unless demo.allowed?(123) && !demo.allowed?(456)
+  abort if ENV["DEMO_KEY"] || File.exist?("/var/lib/okx-demo/ledger.sqlite")
+  begin
+    File.write("/run/okx-demo/write", "forbidden")
+    abort "bot has write access"
+  rescue Errno::EROFS, Errno::EACCES
+  end
+  demo.rpc("login", chat: 123, subject: "test")
+  link = demo.rpc("connect", chat: 123, owner: "test")
+  demo.rpc("bind", chat: 123, owner: "test", id: link.fetch("id"))
+'
+docker rm -f "$name"
+# The killed worker left its socket and chat files; the bot must still hide the pilot.
+bot 'abort if ZeroXDA::Market::TelegramBot::OkxDemo.enabled?'
+worker
+bot 'abort unless ZeroXDA::Market::TelegramBot::OkxDemo.rpc("history", owner: "test") == []'
