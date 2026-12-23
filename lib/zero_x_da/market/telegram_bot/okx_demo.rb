@@ -6,6 +6,7 @@ require "socket"
 require "timeout"
 require "json"
 require "digest"
+require_relative "namespace"
 
 module ZeroXDA::Market::TelegramBot
   module OkxDemo
