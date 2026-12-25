@@ -50,7 +50,7 @@ module ZeroXDA::Market::TelegramBot
       expires = @clock.call + TTL
       tag = "#{@route}:#{ref}:#{expires}"
       { text: "#{text}\n\n[#{tag}:#{signature(actor, tag)}]",
-        reply_markup: { force_reply: true, selective: true, input_field_placeholder: placeholder } }
+        reply_markup: { force_reply: true, input_field_placeholder: placeholder } }
     end
 
     # Only a private reply to a bot prompt can match. The HMAC binds the

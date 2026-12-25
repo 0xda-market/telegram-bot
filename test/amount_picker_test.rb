@@ -13,7 +13,7 @@ class AmountPickerTest < Minitest::Test
                secret: secret, clock: -> { time })
   end
 
-  def message(prompt, actor: 12, chat: 12, type: "private", bot: true)
+  def reply_message(prompt, actor: 12, chat: 12, type: "private", bot: true)
     { "from" => { "id" => actor }, "chat" => { "id" => chat, "type" => type }, "text" => "7,50",
       "reply_to_message" => { "from" => { "is_bot" => bot }, "text" => prompt[:text] } }
   end
@@ -37,14 +37,14 @@ class AmountPickerTest < Minitest::Test
   def test_prompt_survives_restart_but_not_expiry_or_tampering
     prompt = picker.request(ref: "19", actor: 12, text: "Amount", placeholder: "7.50")
     assert prompt.dig(:reply_markup, :force_reply)
-    assert_equal "19", picker(time: 1001).reply_reference(message(prompt))
-    assert_nil picker(time: 1601).reply_reference(message(prompt))
-    assert_nil picker.reply_reference(message(prompt, actor: 13, chat: 13))
-    assert_nil picker.reply_reference(message(prompt, chat: 13))
-    assert_nil picker.reply_reference(message(prompt, type: "group"))
-    assert_nil picker.reply_reference(message(prompt, bot: false))
-    assert_nil picker(secret: "different").reply_reference(message(prompt))
-    assert_nil picker(route: "other").reply_reference(message(prompt))
-    assert_nil picker.reply_reference(message(prompt.merge(text: prompt[:text].sub(":19:", ":20:"))))
+    assert_equal "19", picker(time: 1001).reply_reference(reply_message(prompt))
+    assert_nil picker(time: 1601).reply_reference(reply_message(prompt))
+    assert_nil picker.reply_reference(reply_message(prompt, actor: 13, chat: 13))
+    assert_nil picker.reply_reference(reply_message(prompt, chat: 13))
+    assert_nil picker.reply_reference(reply_message(prompt, type: "group"))
+    assert_nil picker.reply_reference(reply_message(prompt, bot: false))
+    assert_nil picker(secret: "different").reply_reference(reply_message(prompt))
+    assert_nil picker(route: "other").reply_reference(reply_message(prompt))
+    assert_nil picker.reply_reference(reply_message(prompt.merge(text: prompt[:text].sub(":19:", ":20:"))))
   end
 end
