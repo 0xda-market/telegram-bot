@@ -107,7 +107,9 @@ module ZeroXDA::Market::TelegramBot
         card_exit_reminder: "🔔 %<side>s %<asset>s · час закрити паперову копію. OKX підтвердила закриття трейдера.",
         card_exit_price: "Ціна виходу трейдера: %<exit>s.",
         card_closed: "🔀 Трейдер закрив · закрийте копію\n%<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
-        card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до комісій",
+        card_result: "Гіпотетично, якби ви вийшли разом із трейдером: ≈ %<result>s USDT до врахування витрат",
+        paper_estimate: "Паперова копія ≈ %<net>s USDT (%<roi>s на маржу)\nВхід %<entry>s → вихід трейдера %<exit>s · маржа %<margin>s USDT · %<leverage>s×\nКомісії ≈ %<fees>s USDT · прослизання ≈ %<slip>s USDT · без фандингу",
+        paper_unknown: "Паперова копія: бракує даних для розрахунку.",
         card_observed: "🔀 Трейдер закрив · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)%<outcome>s\nКомісії трейдера: даних немає",
         card_done: "✅ Копію закрито · %<side>s %<asset>s · вхід %<entry>s → вихід %<exit>s (%<move>s)",
         card_closed_button: "✅ Я закрив",
@@ -265,6 +267,8 @@ module ZeroXDA::Market::TelegramBot
         card_exit_price: "Trader's exit price: %<exit>s.",
         card_closed: "🔀 The trader closed · close your copy\n%<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_result: "Hypothetically, exiting with the trader: ≈ %<result>s USDT before costs",
+        paper_estimate: "Paper copy ≈ %<net>s USDT (%<roi>s on margin)\nEntry %<entry>s → trader exit %<exit>s · margin %<margin>s USDT · %<leverage>s×\nFees ≈ %<fees>s USDT · slippage ≈ %<slip>s USDT · excludes funding",
+        paper_unknown: "Paper copy: insufficient data to estimate the result.",
         card_observed: "🔀 The trader closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)%<outcome>s\nTrader fees: unknown",
         card_done: "✅ Copy closed · %<side>s %<asset>s · entry %<entry>s → exit %<exit>s (%<move>s)",
         card_closed_button: "✅ I closed it",
@@ -2392,13 +2396,14 @@ module ZeroXDA::Market::TelegramBot
       lasted = lasted_line(locale, status)
       help = legend_keyboard(locale, keys: %w[pnl fees])
       if card[:copying]
-        header = [format(text(locale, :card_closed), **words), result_line(locale, status), lasted].compact.join("\n")
+        report = result_line(locale, status)
+        header = [format(text(locale, :card_closed), **words), report, lasted].compact.join("\n")
         body = position_card_text(locale, status, header: header)
         keyboard = { inline_keyboard: [[{ text: text(locale, :card_closed_button), callback_data: "k:#{ref}" }], *Array(help&.dig(:inline_keyboard))] }
         edit_message(chat_id, message_id, body, keyboard)
         pin_closed_card(chat_id, ref, card)
-        notify_card_close(chat_id, ref, card, status, locale, words)
-        summary = [format(text(locale, :card_done), **words), result_line(locale, status)].compact.join("\n")
+        notify_card_close(chat_id, ref, card, status, locale, words, report)
+        summary = [format(text(locale, :card_done), **words), report].compact.join("\n")
         @cards.advance(chat_id, ref, from: "closing", to: "closed", summary: summary)
       else
         unpin_observation(chat_id, message_id) if card[:observing]
@@ -2411,13 +2416,13 @@ module ZeroXDA::Market::TelegramBot
       true
     end
 
-    def notify_card_close(chat_id, ref, card, status, locale, words)
+    def notify_card_close(chat_id, ref, card, status, locale, words, report = nil)
       announce_timeline(chat_id, ref, card, status)
       closed = Array(status["timeline"]).reverse.find { |entry| entry["kind"] == "closed" }
       notice = if card[:copying]
                  reminder = format(text(locale, :card_exit_reminder), **words)
                  reminder += " #{format(text(locale, :card_exit_price), **words)}" if words[:exit] != "—"
-                 reminder
+                 [reminder, report].join("\n")
                elsif closed
                  "#{words[:side]} #{words[:asset]} · #{timeline_line(locale, status, closed)}"
                else
@@ -2589,8 +2594,12 @@ module ZeroXDA::Market::TelegramBot
       "#{hours} #{units[0]} #{minutes} #{units[1]}"
     end
 
+    def trader_exit(status)
+      status["close_price"] || Array(status["timeline"]).reverse.find { |event| event["kind"] == "closed" }&.fetch("close_price", nil)
+    end
+
     def card_words(status)
-      exit_price = status["close_price"] || Array(status["timeline"]).reverse.find { |event| event["kind"] == "closed" }&.fetch("close_price", nil)
+      exit_price = trader_exit(status)
       entry = status["open_price"]
       move = signed_move(status, exit_price) if entry && exit_price
       result = move && BigDecimal(move)
@@ -2599,16 +2608,29 @@ module ZeroXDA::Market::TelegramBot
         entry: plain(entry), exit: plain(exit_price), move: percent(move), outcome: outcome }
     end
 
-    # What the person's own plan came to at the trader's exit, from the price they could enter at; costs are
-    # not in it, and the card says so.
+    # Estimate the accepted paper plan at the leader's confirmed exit. No exchange fills are implied.
     def result_line(locale, status)
       plan = status["plan"]
-      return unless plan.is_a?(Hash) && %w[go reduced].include?(plan["verdict"]) && status["close_price"]
+      unknown = text(locale, :paper_unknown)
+      return unknown unless actionable_plan?(plan) && %w[long short].include?(plan["side"]) && plan["side"] == status["side"]
 
-      side = plan.fetch("side") == "long" ? 1 : -1
-      move = (BigDecimal(status["close_price"]) / BigDecimal(plan.fetch("price")) - 1) * side
-      result = (BigDecimal(plan.fetch("margin")) * BigDecimal(plan.fetch("leverage")) * move).round(2)
-      format(text(locale, :card_result), result: format("%+.2f", result))
+      inputs = [plan["price"], trader_exit(status), plan["margin"], plan["leverage"]]
+      entry, exit_price, margin, leverage = inputs.map { |value| BigDecimal(value.to_s, exception: false) }
+      return unknown unless [entry, exit_price, margin, leverage].all? { |n| n&.finite? && n.positive? }
+
+      notional = margin * leverage
+      exit_notional = notional * exit_price / entry
+      gross = (exit_notional - notional) * (plan["side"] == "long" ? 1 : -1)
+      rates = plan.values_at("fee_bps_per_side", "slippage_bps_per_side").map { |v| BigDecimal(v.to_s, exception: false) }
+      unless rates.all? { |rate| rate&.finite? && rate.between?(0, 10_000) }
+        return format(text(locale, :card_result), result: format("%+.2f", gross.round(2)))
+      end
+
+      fees, slip = rates.map { |rate| (notional + exit_notional) * rate / 10_000 }
+      net = gross - fees - slip
+      format(text(locale, :paper_estimate), net: format("%+.2f", net.round(2)), roi: percent((net / margin).to_s("F")),
+             entry: plain(plan["price"]), exit: plain(trader_exit(status)), margin: plain(plan["margin"]),
+             leverage: plain(plan["leverage"]), fees: plain(fees.to_s("F"), places: 4), slip: plain(slip.to_s("F"), places: 4))
     end
 
     # The price's move from the trader's entry, in the trader's direction.

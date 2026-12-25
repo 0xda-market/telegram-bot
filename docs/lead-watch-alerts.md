@@ -156,8 +156,10 @@ For an opening, as before:
 The opening card offers **Enter** (uk: «Зайти»), **Follow**, and **Hide**. Enter accepts the
 Trading Lab plan, reserves its paper margin, and pins the same card. Follow pins an observation.
 When Trading Lab confirms the trader's close, the accepted card shows the exit and the bot sends a
-short reply asking the user to close the paper copy. The reply includes the trader's exit price when
-reported by OKX. A pin Telegram refuses at close does not hold back that reply. **I closed it** acknowledges the reminder and unpins the card.
+short reply asking the user to close the paper copy. The reply, card and acknowledged summary share a paper estimate using the accepted
+entry, margin and leverage at the trader's confirmed exit. Fees and slippage use the plan's per-side
+rates on entry and exit notionals. Return is relative to margin. Funding and actual fills are unknown.
+Missing rates yield a before-cost figure only. Missing exit or plan data yields no estimate. A pin Telegram refuses at close does not hold back that reply. **I closed it** acknowledges the reminder and unpins the card.
 
 Every opening becomes such a card, even when Hub refuses its record (the refusal is logged and only
 the record is skipped). Until someone acts on it, the card refreshes every minute from Trading Lab's
