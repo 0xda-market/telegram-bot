@@ -142,6 +142,15 @@ class Demo(unittest.TestCase):
         rpc("bind", id=link["id"])
         self.assertEqual(self.s.row("SELECT uid FROM identity")[0], "4321")
 
+    def test_custom_margin_keeps_pilot_bounds_and_does_not_execute(self):
+        preview = self.s.preview("me", SIGNAL, "7.50")
+        self.assertEqual(D(preview["margin"]), D("7.50"))
+        self.assertLessEqual(D(preview["notional"]), D("7.50"))
+        for amount in ["4.99", "20.01", "7.123", "NaN", "Infinity", "1e1", -5, 7.5, True]:
+            with self.subTest(amount=amount), self.assertRaises(ValueError):
+                self.s.preview("me", SIGNAL, amount)
+        self.assertFalse(self.v.writes)
+
     def test_mismatched_open_time(self):
         self.v.current = [dict(self.v.lead, openTime="1")]
         with self.assertRaises(ValueError):

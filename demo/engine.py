@@ -1,6 +1,7 @@
 # © 2026 aiaiaiai · aiaiaiai.org
 """One writer process per dedicated demo account. Commit intent before I/O."""
 import json
+import re
 import secrets
 import sqlite3
 from decimal import Decimal as D
@@ -55,7 +56,9 @@ class Engine:
 
     def preview(self, owner, signal, margin):
         require(signal["instrument"] == self.v.inst and signal["side"] in ("long", "short"), "instrument")
-        require(str(margin) in ("5", "10", "20"), "margin")
+        # Keep the pilot's existing minimum/maximum, accepting exact cents between them.
+        require(type(margin) in (str, int) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,2})?", str(margin)), "margin")
+        require(D(5) <= D(margin) <= D(20), "margin")
         p = dict(id=token(), owner=owner, margin=str(margin), symbol=self.v.inst,
                  trader=signal["unique_code"], lead=str(signal["sub_position_id"]),
                  account=self.v.env["DEMO_UID"], side=signal["side"], policy=self.limits,

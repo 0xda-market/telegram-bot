@@ -72,7 +72,7 @@ standalone AIS sign-in provider. Changing account mappings requires a reviewed m
 
 ## Demo acceptance still required
 
-Select the separate OKX DEMO button on a fresh opening. Confirm the preview.
+Select the separate OKX DEMO button on a fresh opening. Choose 5, 10 or 20 USDT,\nor enter a custom margin from 5 to 20 USDT (up to two decimal places). The bot\naccepts a private reply to its signed amount prompt for ten minutes. The worker\nindependently checks the same bounds, minimum order size and risk budget.\nReview the actual preview and explicitly confirm it; amount selection alone\nnever queues an entry. Back discards the preview and returns to amount selection.\nPublish the matching worker before activating the bot's custom amount flow.
 Record the leader ID, observation, approval, order/fill timestamps, stop evidence,
 leader history close and final account snapshot privately. Verify no residuals.
 The entry uses fill-or-kill. A changed price invalidates terms. Leader reductions

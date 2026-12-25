@@ -43,11 +43,13 @@ class OkxDemoTest < Minitest::Test
     def bot.authenticate_callback_user(_) = { "id" => "me", "attributes" => { "status" => "active" } }
     def bot.send_message(_chat, _text, reply_markup:) = reply_markup
     bot.extend(Demo::Commands)
+    def bot.demo_amount_picker = ZeroXDA::Market::TelegramBot::AmountPicker.new(route: "od", presets: %w[5 10 20], minimum: 500, maximum: 2000, secret: "test")
+    expected_margins = %w[20 7.5]
     capture = lambda do |action, **req|
       assert_equal "preview", action
       assert_equal "778", req[:signal]["sub_position_id"]
       assert_equal "1767225600123", req[:signal]["opened"]
-      assert_equal "20", req[:margin]
+      assert_equal expected_margins.shift, req[:margin]
       { "id" => "test", "opened" => "1767225600123" }
     end
     Demo.stub(:allowed?, true) do
@@ -57,6 +59,14 @@ class OkxDemoTest < Minitest::Test
           "message" => { "chat" => { "id" => 1, "type" => "private" } }
         })
         assert_equal "od:approve:test", keys[:inline_keyboard][0][0][:callback_data]
+        prompt = bot.demo_amount_picker.request(ref: "19", actor: 1, text: "Amount", placeholder: "7.50")
+        def bot.authenticate_user(msg) = authenticate_callback_user(msg)
+        keys = bot.handle("message" => {
+          "from" => { "id" => 1 }, "chat" => { "id" => 1, "type" => "private" }, "text" => "7,50",
+          "reply_to_message" => { "from" => { "is_bot" => true }, "text" => prompt[:text] }
+        })
+        assert_equal "od:approve:test", keys[:inline_keyboard][0][0][:callback_data]
+        assert_empty expected_margins
       end
     end
   end

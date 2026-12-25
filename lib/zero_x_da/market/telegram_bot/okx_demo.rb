@@ -7,6 +7,7 @@ require "timeout"
 require "json"
 require "digest"
 require_relative "namespace"
+require_relative "amount_picker"
 
 module ZeroXDA::Market::TelegramBot
   module OkxDemo
@@ -132,11 +133,19 @@ module ZeroXDA::Market::TelegramBot
     end
 
     module Commands
+      def demo_amount_picker
+        AmountPicker.new(route: "od", presets: %w[5 10 20], minimum: 500, maximum: 2000,
+                         secret: ENV.fetch("TELEGRAM_BOT_TOKEN"))
+      end
+
       def handle(update)
         cb = update["callback_query"]
         msg = cb ? cb["message"] : update["message"]
         data = cb ? cb["data"].to_s : msg&.fetch("text", "").to_s
-        return super unless cb ? data.start_with?("od:") : %w[/okx /okx_status].include?(data)
+        amount_reply = !cb && !data.start_with?("/") && msg &&
+                       msg.dig("reply_to_message", "from", "is_bot") == true &&
+                       msg.dig("reply_to_message", "text").to_s.include?("[od:")
+        return super unless cb ? data.start_with?("od:") : (amount_reply || %w[/okx /okx_status].include?(data))
 
         sender = cb || msg
         chat = msg&.dig("chat", "id")
@@ -145,6 +154,11 @@ module ZeroXDA::Market::TelegramBot
         answer_callback(cb) if cb
         user = cb ? authenticate_callback_user(cb) : authenticate_user(msg)
         return unless user.dig("attributes", "status") == "active"
+
+        custom_ref = demo_amount_picker.reply_reference(msg) if amount_reply
+        if amount_reply && !custom_ref
+          return send_message(chat, "OKX DEMO · запит суми застарів. Відкрийте вибір знову.")
+        end
 
         owner = @demo_lab.watch_owner_reference(user.fetch("id"))
         args = { owner: owner, chat: chat }
@@ -157,6 +171,7 @@ module ZeroXDA::Market::TelegramBot
           return send_message(chat, OkxDemo.card(last), reply_markup: { inline_keyboard: keys })
         end
         _, action, key, margin = data.split(":")
+        action, key, margin = "preview", custom_ref, data if custom_ref
         case action
         when nil
           link = OkxDemo.rpc("connect", **args)
@@ -170,9 +185,23 @@ module ZeroXDA::Market::TelegramBot
           OkxDemo.rpc("bind", id: key, **args)
           send_message(chat, "OKX DEMO під’єднано.")
         when "choose"
-          keys = %w[5 10 20].map { |v| OkxDemo.button(v, "preview:#{key}:#{v}") }
-          send_message(chat, "OKX DEMO · маржа в USDT", reply_markup: { inline_keyboard: [keys] })
+          return unless AmountPicker::REFERENCE.match?(key.to_s)
+          markup = demo_amount_picker.keyboard(ref: key, other: "Інша сума", cancel: "Скасувати")
+          send_message(chat, "OKX DEMO · оберіть маржу (5–20 USDT, 1×)", reply_markup: markup)
+        when "amount"
+          return unless AmountPicker::REFERENCE.match?(key.to_s)
+          prompt = demo_amount_picker.request(ref: key, actor: chat, text: "OKX DEMO · введіть суму від 5 до 20 USDT (до двох знаків після коми).", placeholder: "7.50")
+          send_message(chat, prompt.fetch(:text), reply_markup: prompt.fetch(:reply_markup))
+        when "cancel_amount"
+          replace_callback_message(cb, "OKX DEMO · вибір суми скасовано.", reply_markup: { inline_keyboard: [] })
         when "preview"
+          return unless AmountPicker::REFERENCE.match?(key.to_s)
+          margin = demo_amount_picker.normalize(margin)
+          unless margin
+            return send_message(chat, "OKX DEMO · сума має бути в межах 5–20 USDT.",
+                                reply_markup: demo_amount_picker.keyboard(ref: key, other: "Інша сума", cancel: "Скасувати"))
+          end
+
           row = @demo_lab.opening_status(owner: owner, id: key)
           raise Failure, "missing" unless row && %w[open opened active].include?(row["status"])
 
@@ -184,8 +213,15 @@ module ZeroXDA::Market::TelegramBot
           signal["observed_at"] = event["observed_at"]
           p = OkxDemo.rpc("preview", **args, margin: margin, signal: signal)
           keys = [OkxDemo.button("Підтвердити демовхід", "approve:#{p['id']}"),
+                  OkxDemo.button("Назад", "revise:#{p['id']}:#{key}"),
                   OkxDemo.button("Скасувати", "dismiss:#{p['id']}")]
           send_message(chat, OkxDemo.card(p), reply_markup: { inline_keyboard: [keys] })
+        when "revise"
+          return unless AmountPicker::REFERENCE.match?(margin.to_s)
+
+          OkxDemo.rpc("dismiss", **args, id: key, message: msg.fetch("message_id"))
+          markup = demo_amount_picker.keyboard(ref: margin, other: "Інша сума", cancel: "Скасувати")
+          replace_callback_message(cb, "OKX DEMO · оберіть маржу (5–20 USDT, 1×)", reply_markup: markup)
         when "approve", "dismiss", "exit"
           OkxDemo.rpc(action, **args, id: key, message: msg.fetch("message_id"))
           send_message(chat, "Демовхід скасовано.") if action == "dismiss"
