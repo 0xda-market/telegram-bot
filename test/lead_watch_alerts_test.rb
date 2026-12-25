@@ -2703,7 +2703,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert service.close_living_card(1, "42")
     assert service.close_living_card(1, "42")
-    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103."],
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103.\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до врахування витрат"],
                  telegram.sent.map { |message| message[:text] }
     assert_equal :sent, cards.find(chat_id: 1, ref: "42")[:close_notice]
   end
@@ -2894,7 +2894,7 @@ class LeadWatchAlertsTest < Minitest::Test
       🔀 Трейдер закрив · закрийте копію
       LONG ETH · вхід 100 → вихід 103 (+3%) · ✅
       Комісії трейдера: даних немає
-      Гіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій
+      Гіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до врахування витрат
     TEXT
     assert_equal [{ text: "✅ Я закрив", callback_data: "k:42" }], closed[:reply_markup][:inline_keyboard].first
     assert_equal "https://t.me/#{BOT}?start=legend_fees", closed.dig(:reply_markup, :inline_keyboard, 1, 1, :url)
@@ -2904,8 +2904,42 @@ class LeadWatchAlertsTest < Minitest::Test
     service.refresh_cards
     assert_equal 1, telegram.sent.size
     assert_equal 55, telegram.sent.first[:reply_to]
-    assert_equal "🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103.",
+    assert_equal "🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103.\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до врахування витрат",
                  telegram.sent.first[:text]
+  end
+
+  def test_paper_entry_reports_the_followers_short_once_using_both_notionals
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    plan = CARD_PLAN.merge("side" => "short", "margin" => "20", "fee_bps_per_side" => 5, "slippage_bps_per_side" => 10)
+    status = card_status(side: "short", open_price: "99", plan: plan)
+    lab = card_lab(-> { status })
+    lab.define_singleton_method(:accept_opening) do |owner:, id:|
+      { "accepted" => true, "instrument" => "ETH-USDT-SWAP", "plan" => plan }
+    end
+    service, telegram = card_service(lab, cards)
+    service.take_offer(callback("o:paper_entry:42"), "paper_entry", "42")
+    status = status.merge("status" => "closed", "timeline" => [{ "kind" => "closed", "close_price" => "90", "at" => Time.now.utc.iso8601 }])
+    2.times { service.refresh_cards }
+
+    report = <<~TEXT.chomp
+      Паперова копія ≈ +9.72 USDT (+48.58% на маржу)
+      Вхід 100 → вихід трейдера 90 · маржа 20 USDT · 5×
+      Комісії ≈ 0.095 USDT · прослизання ≈ 0.19 USDT · без фандингу
+    TEXT
+    assert_equal 1, telegram.sent.size
+    assert_includes telegram.sent.first[:text], report
+    assert_includes telegram.edits.last[:text], report
+    assert_includes cards.find(chat_id: 1, ref: "42")[:summary], report
+  end
+
+  def test_flat_paper_trade_loses_costs_and_missing_rates_do_not_mean_zero
+    service, = card_service(card_lab(-> { card_status }), Bot::PositionCards.new)
+    plan = CARD_PLAN.merge("verdict" => "reduced", "margin" => "20", "fee_bps_per_side" => 5, "slippage_bps_per_side" => 10)
+    status = card_status(status: "closed", close_price: "100", plan: plan)
+    assert_includes service.send(:result_line, "en", status), "Paper copy ≈ -0.30 USDT (−1.5% on margin)"
+    plan.delete("fee_bps_per_side")
+    assert_includes service.send(:result_line, "en", status), "before costs"
   end
 
   def test_a_refused_pin_at_close_still_sends_the_exit_reminder_once
@@ -2925,7 +2959,7 @@ class LeadWatchAlertsTest < Minitest::Test
     2.times { service.refresh_cards }
 
     assert_includes telegram.edits.last[:text], "🔀 Трейдер закрив · закрийте копію"
-    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103."],
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера. Ціна виходу трейдера: 103.\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до врахування витрат"],
                  telegram.sent.map { |message| message[:text] }
     assert_equal "closed", cards.find(chat_id: 1, ref: "42")[:state]
   end
@@ -2939,7 +2973,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     assert_includes telegram.edits.last[:text], "вихід —"
     refute_includes telegram.edits.last[:text], "107"
-    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера."],
+    assert_equal ["🔔 LONG ETH · час закрити паперову копію. OKX підтвердила закриття трейдера.\nПаперова копія: бракує даних для розрахунку."],
                  telegram.sent.map { |message| message[:text] }
   end
 
@@ -3115,7 +3149,7 @@ class LeadWatchAlertsTest < Minitest::Test
 
     service.copy_closed(callback("k:42"), "42")
 
-    assert_equal "✅ Копію закрито · LONG ETH · вхід 100 → вихід 103 (+3%)\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до комісій",
+    assert_equal "✅ Копію закрито · LONG ETH · вхід 100 → вихід 103 (+3%)\nГіпотетично, якби ви вийшли разом із трейдером: ≈ +11.32 USDT до врахування витрат",
                  telegram.edits.last[:text]
     assert_equal [[:pin, 1, 55], [:unpin, 1, 55]], telegram.pins
     assert_empty telegram.deleted
