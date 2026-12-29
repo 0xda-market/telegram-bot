@@ -12,6 +12,8 @@ require_relative "trading_lab_api"
 module ZeroXDA::Market::TelegramBot
     class TelegramWebAppService
       PAPER_TRADING_ROLES = %w[client broker admin].freeze
+      QUANT_FIELDS = %w[complete main start_balance shares min_edge min_trades rejected_reasons curve].freeze
+      QUANT_SUMMARY = %w[trades wins break_even_wins net_pnl luck].freeze
       PAPER_BUDGET_AMOUNT = /\A\d{1,7}(?:\.\d{1,2})?\z/
 
       def initialize(
@@ -105,6 +107,26 @@ module ZeroXDA::Market::TelegramBot
           result["entry_filter"]["skipped"] = filter["skipped"].slice("adverse_entry", "no_leader_entry") if filter["skipped"].is_a?(Hash)
         end
         { "data" => result }
+      end
+
+      # The BTC paper experiment, for administrators while its first weeks run.
+      def quant_board(init_data:)
+        raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
+        _session, user = authenticate(init_data)
+        authorize_paper_trading!(user)
+        raise PurchaseFlow::AccessDenied, "administrator access required" unless user.dig("attributes", "role") == "admin"
+        board = @trading_lab_api.quant_board
+        raise TradingLabAPI::Error, "invalid quant board" unless board["windows"].is_a?(Hash)
+        data = board.slice(*QUANT_FIELDS)
+        data["windows"] = board["windows"].slice("first", "last", "due", "recorded", "rejected", "lost_in_a_row", "mismatches")
+        return { "data" => data } unless board["models"]
+
+        data["week"] = board["week"].slice("number", "ends_at")
+        data["models"] = board["models"].transform_values { |model| model.slice(*QUANT_SUMMARY) }
+        data["weeks"] = board["weeks"].map { |week| week.slice("number", "ended_at", "verdict", *QUANT_SUMMARY) }
+        data["gaps"] = board["gaps"].map { |gap| gap.slice("from", "windows", "reason") }
+        data["trades"] = board["trades"].map { |trade| trade.slice("start", "side", "price", "fee", "pnl", "p_up", "outcome") }
+        { "data" => data }
       end
 
       def paper_budget(init_data:)

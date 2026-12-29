@@ -203,7 +203,8 @@ class WebAppAdapterContractTest < Minitest::Test
     "orb-controls.css" => "circular controls and progress",
     "fluid-controls.css" => "material",
     "fluid-core-markup.css" => "core-owned elements",
-    "recipient-picker.css" => "recipient picker presentation"
+    "recipient-picker.css" => "recipient picker presentation",
+    "quant-board.css" => "BTC paper experiment"
   }.freeze
 
   def test_no_two_adapter_stylesheets_declare_the_same_property

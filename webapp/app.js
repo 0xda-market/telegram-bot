@@ -7,6 +7,7 @@ import { createStartupController } from "./adapter/startup-controller.js";
 import { mountWatchLists } from "./adapter/watch-lists.js";
 import { mountSignals } from "./adapter/paper-signals.js";
 import { mountPaperBank } from "./adapter/paper-bank.js";
+import { mountQuantBoard } from "./adapter/quant-board.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
 const WEBAPP_CORE_REVISION = "93543d9928b4e215a024a7ac5ddb72fbe941e63c";
@@ -121,6 +122,12 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
       }
     });
     trading.root.insertBefore(signals, lists);
+    // The server refuses anyone else too.
+    if (context.session.role === "admin") {
+      const quant = mountQuantBoard({ document, transport, locale: context.locale, host });
+      trading.root.insertBefore(quant.root, trading.root.children[1] || null);
+      document.body.append(quant.dialog);
+    }
     document.body.append(trading.root);
     if (transport.demoHistory) {
       const demo = document.createElement("section");

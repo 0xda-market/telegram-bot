@@ -24,6 +24,17 @@ export function createTelegramHost(
     },
     selectionFeedback() {
       telegram?.HapticFeedback?.selectionChanged?.();
+    },
+    // Telegram's own back control for a screen above the workspace. Returns the function that removes it.
+    showBack(callback) {
+      const back = telegram?.BackButton;
+      if (!back?.show) return () => {};
+      back.onClick(callback);
+      back.show();
+      return () => {
+        back.offClick(callback);
+        back.hide();
+      };
     }
   };
 

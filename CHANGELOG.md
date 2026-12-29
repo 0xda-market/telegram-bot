@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mini App, administrators only: the BTC five-minute paper experiment. A card in Trading Lab shows the paper result
+  against the reach of luck; its screen adds the line over time, trades, models and the recording's gaps. Needs
+  Trading Lab's `GET /v1/paper/quant`.
 - A watched or followed position card is a living timeline. On top: the contract's public OKX ticker price, its move
   from the trader's entry and from the price at the signal, and when OKX last updated it. Below: what happened to the
   position, newest first, always starting from "position opened". Every new status (size change, reveal,

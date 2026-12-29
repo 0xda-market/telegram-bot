@@ -428,6 +428,35 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal [[:set_budget, "owner-reference", "325.25"]], lab.calls.select { |call| call.first == :set_budget }
   end
 
+  def test_quant_board_is_for_administrators_and_exposes_only_documented_fields
+    summary = { "trades" => 1, "wins" => 1, "break_even_wins" => 1, "net_pnl" => "1.0", "luck" => 4.9 }
+    lab = TradingLab.new
+    board = { "complete" => true, "main" => "kalman_twap", "private" => 1, "curve" => [["2026-12-28T14:25:00Z", "1.0", 4.9, 1]],
+              "windows" => { "recorded" => 1, "private" => 1 }, "week" => { "number" => 1, "private" => 1 },
+              "models" => { "kalman_twap" => summary.merge("private" => 1) }, "weeks" => [summary.merge("number" => 1, "private" => 1)],
+              "gaps" => [{ "from" => "2026-12-28T14:30:00Z", "windows" => 1, "reason" => nil, "private" => 1 }],
+              "trades" => [{ "side" => "up", "private" => 1 }] }
+    lab.define_singleton_method(:quant_board) do
+      calls << :quant
+      board
+    end
+    [Market, ClientMarket, InactiveMarket].each do |market|
+      assert_raises(ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied) { trading_service(market: market.new, lab: lab).quant_board(init_data: "signed") }
+    end
+    assert_empty lab.calls
+
+    service = trading_service(market: AdminMarket.new, lab: lab)
+    data = service.quant_board(init_data: "signed").fetch("data")
+    refute_includes JSON.generate(data), "private"
+    assert_equal summary, data.dig("models", "kalman_twap")
+    assert_equal board["curve"], data["curve"]
+
+    board = { "complete" => true, "windows" => { "recorded" => 0, "rejected" => 2 }, "rejected_reasons" => { "late book" => 2 } }
+    assert_equal board, service.quant_board(init_data: "signed").fetch("data")
+    board = {}
+    assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::Error) { service.quant_board(init_data: "signed") }
+  end
+
   def test_paper_budget_denies_invalid_and_inactive_sessions_before_accessing_lab
     assert_raises(ZeroXDA::Market::TelegramBot::TelegramWebAppAuth::Invalid) do
       trading_service(authentication: RejectingAuthentication.new).paper_budget(init_data: "")
