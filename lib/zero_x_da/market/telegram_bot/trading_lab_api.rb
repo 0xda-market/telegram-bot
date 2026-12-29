@@ -318,6 +318,12 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "paper bank")
     end
 
+    # The BTC five-minute paper experiment: accounts, the reach of luck and what the recording lost.
+    def quant_board
+      uri = endpoint("/v1/paper/quant")
+      perform(uri, Net::HTTP::Get.new(uri.request_uri), "quant board")
+    end
+
     # The latest screening of lead traders, the ones that passed first by rank; nil before the first.
     def screening(limit: 10)
       raise ArgumentError, "limit must be 1..100" unless limit.is_a?(Integer) && (1..100).cover?(limit)

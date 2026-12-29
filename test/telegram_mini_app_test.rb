@@ -70,6 +70,11 @@ class TelegramMiniAppTest < Minitest::Test
       { "data" => { "equity" => "105" } }
     end
 
+    def quant_board(init_data:)
+      @requests << [:quant, init_data]
+      { "data" => { "complete" => true } }
+    end
+
     def paper_budget(init_data:)
       @requests << [:budget, init_data]
       { "data" => { "budget" => nil } }
@@ -420,6 +425,13 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal "250.5", JSON.parse(saved.body).dig("data", "budget")
     assert_equal 422, @client.put("/webapp/trading/paper-budget", headers.merge(input: '{"budget":"250.5","owner":"other"}')).status
     assert_equal [[:bank, "signed-init-data"], [:budget, "signed-init-data"], [:set_budget, "signed-init-data", "250.5"]], @service.requests
+  end
+
+  def test_quant_board_route_is_read_only_and_signed
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed-init-data" }
+    assert_equal true, JSON.parse(@client.get("/webapp/trading/quant", headers).body).dig("data", "complete")
+    assert_equal 404, @client.post("/webapp/trading/quant", headers).status
+    assert_equal [[:quant, "signed-init-data"]], @service.requests
   end
 
   def test_trading_leaders_uses_signed_session_and_query

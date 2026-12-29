@@ -43,6 +43,9 @@ module ZeroXDA::Market::TelegramBot
         if request.get? && request.path_info == "/webapp/trading/paper-bank"
           return json_document(200, @service.paper_bank(init_data: init_data(request)))
         end
+        if request.get? && request.path_info == "/webapp/trading/quant"
+          return json_document(200, @service.quant_board(init_data: init_data(request)))
+        end
         if request.path_info == "/webapp/trading/paper-budget"
           return json_document(200, @service.paper_budget(init_data: init_data(request))) if request.get?
           if request.put?

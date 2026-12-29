@@ -376,6 +376,13 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { build("http://market-trading-lab:1927").screening(limit: 0) }
   end
 
+  def test_quant_board
+    with_lab(200, JSON.generate(status: "ok", data: { complete: true })) do |client, seen|
+      assert_equal true, client.quant_board["complete"]
+      assert_equal "GET /v1/paper/quant HTTP/1.1", seen.first
+    end
+  end
+
   def test_the_prism_feed_asks_for_schema_2_only_when_told_to
     feed = JSON.generate(status: "ok", data: { notifications: [] })
     with_lab(200, feed) do |client, seen|
