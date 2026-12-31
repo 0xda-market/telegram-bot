@@ -75,6 +75,13 @@ class TelegramMiniAppTest < Minitest::Test
       { "data" => { "complete" => true } }
     end
 
+    def set_quant_alerts(init_data:, enabled:)
+      raise ArgumentError unless [true, false].include?(enabled)
+
+      @requests << [:set_alerts, init_data, enabled]
+      { "data" => { "enabled" => enabled } }
+    end
+
     def paper_budget(init_data:)
       @requests << [:budget, init_data]
       { "data" => { "budget" => nil } }
@@ -432,6 +439,19 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal true, JSON.parse(@client.get("/webapp/trading/quant", headers).body).dig("data", "complete")
     assert_equal 404, @client.post("/webapp/trading/quant", headers).status
     assert_equal [[:quant, "signed-init-data"]], @service.requests
+  end
+
+  def test_quant_alerts_route_takes_the_choice_alone
+    headers = { "HTTP_X_TELEGRAM_INIT_DATA" => "signed-init-data" }
+    path = "/webapp/trading/quant/alerts"
+    saved = @client.put(path, headers.merge(input: '{"enabled":true}'))
+    assert_equal 200, saved.status
+    assert_equal({ "data" => { "enabled" => true } }, JSON.parse(saved.body))
+    ['{"enabled":true,"telegram_id":1}', '{"enabled":"yes"}', "{}"].each do |input|
+      assert_equal 422, @client.put(path, headers.merge(input: input)).status, input
+    end
+    assert_equal 404, @client.get(path, headers).status
+    assert_equal [[:set_alerts, "signed-init-data", true]], @service.requests
   end
 
   def test_trading_leaders_uses_signed_session_and_query

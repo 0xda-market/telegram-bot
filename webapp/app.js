@@ -35,9 +35,13 @@ async function loadCoreModules() {
   return { webappCore, brokerOrdersModule, checkoutModule, revision };
 }
 
+// A button in the chat can ask for one screen. It opens once the application is visible.
+let openScreen = null;
+
 function revealApplication() {
   document.body.classList.remove("app-booting");
   document.body.removeAttribute("aria-busy");
+  openScreen?.();
 }
 
 function shellMessage(message, error = false) {
@@ -127,6 +131,7 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
       const quant = mountQuantBoard({ document, transport, locale: context.locale, host });
       trading.root.insertBefore(quant.root, trading.root.children[1] || null);
       document.body.append(quant.dialog);
+      if (new URLSearchParams(location.search).get("screen") === "quant") openScreen = quant.open;
     }
     document.body.append(trading.root);
     if (transport.demoHistory) {
@@ -180,7 +185,7 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
       session: context.session,
       sections,
       centerHome: true,
-      initialSection: savedSection,
+      initialSection: openScreen ? "trading" : savedSection,
       onSelectionChange: (section) => {
         try {
           localStorage.setItem(storageKey, section);

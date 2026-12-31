@@ -14,6 +14,7 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener(name, callback) { this.events[name] = callback; }
   showModal() { this.open = true; }
+  focus() { this.focused = true; }
   close() { this.open = false; this.events.close?.(); }
   getBoundingClientRect() { return { left: 0, width: 334 }; }
   all() { return [this, ...this.children.flatMap((child) => child.all?.() || [])]; }
@@ -37,11 +38,11 @@ function board(changes = {}) {
 }
 const main = (changes) => ({ models: { kalman_twap: { ...summary, ...changes } } });
 const nextWeek = { windows: { ...board().windows, last: "2027-01-04T16:20:00Z", due: 2040 }, week: { number: 2, ends_at: "2027-01-11T14:25:00Z" } };
-async function mount(answers, options = {}) {
+async function mount(answers, { setQuantAlerts, ...options } = {}) {
   const events = {};
   const document = { visibilityState: "visible", createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     addEventListener: (name, callback) => { events[name] = callback; } };
-  const transport = { async quantBoard() { const next = answers.length > 1 ? answers.shift() : answers[0]; if (next instanceof Error) throw next; return next; } };
+  const transport = { setQuantAlerts, async quantBoard() { const next = await (answers.length > 1 ? answers.shift() : answers[0]); if (next instanceof Error) throw next; return next; } };
   const app = mountQuantBoard({ document, transport, locale: "en", now: () => Date.parse("2026-12-31T14:30:00Z"), ...options });
   await settle();
   return { ...app, document, again: async () => { events.visibilitychange(); await settle(); } };
@@ -120,6 +121,100 @@ test("the detail screen opens with Telegram's back control and explains a trade"
   back();
   assert.equal(dialog.open, false);
   assert.equal(back, null);
+});
+
+test("a button in the chat opens the screen before the figures are there", async (context) => {
+  context.mock.method(console, "error", () => {});
+  let answer;
+  const { root, dialog, open } = await mount([new Promise((resolve) => { answer = resolve; }), new Error("down"), board()]);
+  open();
+  const screen = dialog.find("quant-screen");
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.focused, true);
+  assert.equal(screen.attributes["aria-busy"], "true");
+  assert.match(screen.text(), /What you would have earned/);
+  assert.equal(screen.find("quant-bone").attributes["aria-label"], "Loading");
+
+  answer(new Error("down"));
+  await settle();
+  assert.equal(screen.attributes["aria-busy"], "false");
+  assert.match(dialog.text(), /temporarily unavailable\. Try again/);
+  assert.equal(screen.children.length, 0);
+  await dialog.find("quant-refresh").find("trading-copy-action").events.click();
+  await dialog.find("quant-refresh").find("trading-copy-action").events.click();
+  assert.match(screen.text(), /What you would have earned Within luck \+4\.85/);
+  assert.equal(dialog.find("quant-refresh").children.length, 0);
+  assert.match(root.text(), /\+4\.85/);
+});
+
+test("the switch asks the bot to write, and an older answer does not turn it back", async () => {
+  const saves = [];
+  const setQuantAlerts = (enabled) => new Promise((resolve) => { saves.push([enabled, async () => { resolve({ enabled }); await settle(); }]); });
+  const [older, slow] = [Promise.withResolvers(), Promise.withResolvers()];
+  const { dialog, again } = await mount([board({ alerts: false }), older.promise, board({ alerts: true }), slow.promise, board({ alerts: false })], { setQuantAlerts });
+  const toggle = dialog.find("quant-switch");
+  const isOn = () => toggle.attributes["aria-checked"] === "true";
+  assert.match(dialog.text(), /Message me in the chat When the recording stops or comes back and when a week ends\. Nothing else\. How it works/);
+  assert.deepEqual([toggle.attributes.role, toggle.attributes["aria-label"], isOn()], ["switch", "Message me in the chat", false]);
+
+  // The document was asked for before the press and answers after the choice is saved.
+  await again();
+  toggle.events.click();
+  toggle.events.click();
+  assert.equal(isOn(), true);
+  await saves[0][1]();
+  older.resolve(board({ alerts: false }));
+  await settle();
+  assert.equal(isOn(), true);
+
+  // Both are asked for while the choice is being saved, and the second one answers after that.
+  toggle.events.click();
+  await again();
+  assert.equal(isOn(), false);
+  await again();
+  await saves[1][1]();
+  slow.resolve(board({ alerts: true }));
+  await settle();
+  assert.equal(isOn(), false);
+  assert.deepEqual(saves.map(([enabled]) => enabled), [true, false]);
+
+  // The next document says the same, so it does not rebuild the screen.
+  const section = dialog.find("quant-screen").children[0];
+  await again();
+  assert.equal(dialog.find("quant-screen").children[0], section);
+});
+
+test("a choice that was not saved goes back and says so", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const answers = [new Error("down"), { enabled: false }];
+  const { dialog } = await mount([board({ alerts: true })], { setQuantAlerts: async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next; } });
+  const toggle = dialog.find("quant-switch");
+  toggle.events.click();
+  await settle();
+  assert.equal(toggle.attributes["aria-checked"], "true");
+  assert.match(dialog.find("is-chat").text(), /Could not save it\. Try again\./);
+  toggle.events.click();
+  await settle();
+  assert.equal(toggle.attributes["aria-checked"], "false");
+  assert.doesNotMatch(dialog.text(), /Could not save/);
+});
+
+test("a refusal while the choice is on its way clears the screen", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const denied = () => Object.assign(new Error("denied"), { httpStatus: 403 });
+  let fail;
+  const { dialog, again } = await mount([board({ alerts: false }), denied(), denied()], { setQuantAlerts: () => new Promise((_, reject) => { fail = reject; }) });
+  dialog.find("quant-switch").events.click();
+  await again();
+  fail(denied());
+  await settle();
+  assert.equal(dialog.find("quant-screen").children.length, 0);
+});
+
+test("without alerts on the server or a recorded window there is no switch", async () => {
+  assert.equal((await mount([board()])).dialog.find("quant-switch"), undefined);
+  const empty = { ...board({ alerts: false }), models: {}, windows: { recorded: 0, rejected: 0 }, rejected_reasons: {} };
+  assert.equal((await mount([empty])).dialog.find("quant-switch"), undefined);
 });
 
 test("the slider and a pointer read the line hour by hour and let go of it", async () => {

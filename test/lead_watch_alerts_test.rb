@@ -485,6 +485,77 @@ class LeadWatchAlertsTest < Minitest::Test
     assert_empty client_telegram.pins
   end
 
+  def quant_document(net: "5.24", lost: 0)
+    { "complete" => true, "main" => "kalman_twap", "start_balance" => "100.0", "shares" => 5, "min_trades" => 30, "weeks" => [], "gaps" => [],
+      "windows" => { "first" => "2026-12-28T14:25:00Z", "last" => "2026-12-31T14:20:00Z", "due" => 864, "recorded" => 860, "lost_in_a_row" => lost },
+      "week" => { "number" => 1, "ends_at" => "2027-01-04T14:25:00Z" },
+      "models" => { "kalman_twap" => { "trades" => 101, "wins" => 76, "net_pnl" => net, "luck" => 33.4 } } }
+  end
+
+  def test_bank_shows_the_btc_experiment_to_administrators_alone
+    lab = FakeLab.new
+    lab.budgets = { owner(1) => "300" }
+    lab.define_singleton_method(:quant_board) { raise "only administrators see it" }
+    service, telegram = alerts(lab, [user(1)])
+    service.show_bank(bank_message)
+    broker = telegram.sent.last
+    assert_nil broker[:parse_mode]
+    assert_equal 2, broker.dig(:reply_markup, :inline_keyboard).size
+
+    document = quant_document
+    lab.define_singleton_method(:quant_board) { document }
+    service, telegram = alerts(lab, [user(1, role: "admin", chat: "1")])
+    service.show_bank(bank_message)
+    panel = telegram.sent.last
+    assert_equal "HTML", panel[:parse_mode]
+    title, *report, budget = CGI.escapeHTML(broker[:text]).split("\n")
+    assert_equal ["<b>#{title}</b>", *report, "<b>BTC · 5 хвилин: +5.24 USDT зі 100</b>", "У межах везіння (±33), день 3 із 7", "", budget], panel[:text].split("\n")
+    rows = panel.dig(:reply_markup, :inline_keyboard)
+    assert_equal [{ text: "BTC · 5 хвилин", web_app: { url: "https://market.example/webapp/?screen=quant" }, style: "primary" }], rows.first
+    assert_equal broker.dig(:reply_markup, :inline_keyboard), rows.drop(1)
+
+    # A trader's own name must not become markup.
+    lab.bank = lab.paper_bank.merge("by_trader" => [{ "unique_code" => CODE, "nickname" => "<b>&", "trades" => 1, "pnl" => "1" }])
+    document = quant_document(net: "-1.5")
+    service.refresh_bank_messages
+    assert_includes telegram.edits.last[:text], "−1.50 USDT"
+    refute_includes telegram.edits.last[:text], "<b>&"
+    assert_equal "HTML", telegram.edits.last[:parse_mode]
+
+    # Without the experiment, or before its first window, the panel is the one of a broker.
+    [-> { raise Bot::TradingLabAPI::Error, "down" }, -> { {} }, -> { { "complete" => true, "windows" => { "recorded" => 0 } } }].each do |answer|
+      lab.bank = nil
+      lab.define_singleton_method(:quant_board) { answer.call }
+      service, telegram = alerts(lab, [user(1, role: "admin")])
+      service.show_bank(bank_message)
+      assert_equal broker, telegram.sent.last
+    end
+  end
+
+  def test_bank_refresh_reads_the_btc_experiment_once_for_all_administrators_of_a_language
+    lab = FakeLab.new
+    reads = 0
+    document = quant_document
+    lab.define_singleton_method(:quant_board) { (reads += 1) && document }
+    users = [user(1, role: "admin", chat: "1"), user(2, role: "admin", chat: "2"), user(3, chat: "3")]
+    service, telegram = alerts(lab, users)
+    (1..3).each { |id| service.show_bank(bank_message(from: id)) }
+    reads = 0
+    document = quant_document(lost: 3)
+    service.refresh_bank_messages
+    assert_equal 1, reads
+    assert_equal [1, 2], telegram.edits.map { |edit| edit[:chat_id] }
+    assert(telegram.edits.all? { |edit| edit[:text].include?("У межах везіння (±33), запис мовчить") })
+
+    # A person who is no longer an administrator loses the lines and the button.
+    users[1] = user(2, chat: "2")
+    service.refresh_bank_messages
+    assert_equal 2, telegram.edits.last[:chat_id]
+    assert_nil telegram.edits.last[:parse_mode]
+    refute_includes telegram.edits.last[:text], "BTC · 5 хвилин"
+    assert_equal 2, telegram.edits.last.dig(:reply_markup, :inline_keyboard).size
+  end
+
   def test_bank_edits_after_restart_and_skips_an_unchanged_snapshot
     lab = FakeLab.new
     users = [user(1, chat: "1")]

@@ -354,8 +354,8 @@ class TelegramWebAppServiceTest < Minitest::Test
     end
   end
 
-  def trading_service(market: Market.new, authentication: Authentication.new, lab: TradingLab.new)
-    ZeroXDA::Market::TelegramBot::TelegramWebAppService.new(market_api: market, authentication: authentication, trading_lab_api: lab)
+  def trading_service(market: Market.new, authentication: Authentication.new, lab: TradingLab.new, **options)
+    ZeroXDA::Market::TelegramBot::TelegramWebAppService.new(market_api: market, authentication: authentication, trading_lab_api: lab, **options)
   end
 
   def test_trading_leaders_for_active_verified_account
@@ -455,6 +455,31 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal board, service.quant_board(init_data: "signed").fetch("data")
     board = {}
     assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::Error) { service.quant_board(init_data: "signed") }
+  end
+
+  def test_quant_alerts_are_the_choice_of_the_verified_administrator
+    denied = ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied
+    chosen = {}
+    alerts = Object.new
+    alerts.define_singleton_method(:enabled?) { |id| chosen.fetch(id, false) }
+    alerts.define_singleton_method(:choose) { |id, enabled| chosen[id] = enabled }
+    [Market, ClientMarket, InactiveMarket].each do |market|
+      assert_raises(denied) { trading_service(market: market.new, quant_alerts: alerts).set_quant_alerts(init_data: "signed", enabled: true) }
+    end
+    assert_raises(denied) { trading_service(market: AdminMarket.new).set_quant_alerts(init_data: "signed", enabled: true) }
+    assert_raises(denied) { trading_service(market: AdminMarket.new, lab: nil, quant_alerts: alerts).set_quant_alerts(init_data: "signed", enabled: true) }
+
+    lab = TradingLab.new
+    lab.define_singleton_method(:quant_board) { { "windows" => { "recorded" => 0 } } }
+    service = trading_service(market: AdminMarket.new, lab: lab, quant_alerts: alerts)
+    [nil, "true", 1].each { |enabled| assert_raises(ArgumentError) { service.set_quant_alerts(init_data: "signed", enabled: enabled) } }
+    assert_empty chosen
+
+    assert_equal false, service.quant_board(init_data: "signed").dig("data", "alerts")
+    assert_equal({ "data" => { "enabled" => true } }, service.set_quant_alerts(init_data: "signed", enabled: true))
+    # The Telegram ID of the signed session, not the market's own user ID.
+    assert_equal({ 99 => true }, chosen)
+    assert_equal true, service.quant_board(init_data: "signed").dig("data", "alerts")
   end
 
   def test_paper_budget_denies_invalid_and_inactive_sessions_before_accessing_lab

@@ -32,6 +32,11 @@ access, the bot checks it every minute and edits the same message when the displ
 message disappears, the chat is deleted or the user blocks the bot, automatic edits stop after Telegram
 reports the failure. Running `/bank` in an accessible chat creates a fresh card.
 
+An active admin also sees the BTC five-minute paper experiment there (`GET /v1/paper/quant`): one line with its
+result, one with how that compares with luck and which day of the week it is, or that the recording is silent. A
+first button opens the experiment's screen in the Mini App. When Trading Lab cannot give the experiment, or nothing
+is recorded yet, the admin sees the card of a broker.
+
 `/watch` and `/watch_list` share one other card. Each command sends a new card at the bottom of the chat,
 then tries to delete the previous card. Telegram limits message deletion to within 48 hours of sending.
 Buttons on the active list edit it in place. The bot also removes the user's `/bank`, `/watch` and `/watch_list`

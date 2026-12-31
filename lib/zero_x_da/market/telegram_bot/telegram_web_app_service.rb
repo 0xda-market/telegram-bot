@@ -25,7 +25,8 @@ module ZeroXDA::Market::TelegramBot
         payments: nil,
         payment_terms: nil,
         special_checkout: nil,
-        trading_lab_api: nil
+        trading_lab_api: nil,
+        quant_alerts: nil
       )
         @market_api = market_api
         @authentication = authentication
@@ -36,6 +37,7 @@ module ZeroXDA::Market::TelegramBot
         @payment_terms = payment_terms
         @special_checkout = special_checkout
         @trading_lab_api = trading_lab_api
+        @quant_alerts = quant_alerts
         if @payments && !@payment_terms
           raise ArgumentError, "payment_terms is required when real payments are enabled"
         end
@@ -109,16 +111,15 @@ module ZeroXDA::Market::TelegramBot
         { "data" => result }
       end
 
-      # The BTC paper experiment, for administrators while its first weeks run.
+      # The BTC paper experiment, for administrators while its first weeks run. `alerts` says whether the
+      # bot writes to this person about it.
       def quant_board(init_data:)
-        raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
-        _session, user = authenticate(init_data)
-        authorize_paper_trading!(user)
-        raise PurchaseFlow::AccessDenied, "administrator access required" unless user.dig("attributes", "role") == "admin"
+        telegram_id = quant_administrator(init_data)
         board = @trading_lab_api.quant_board
         raise TradingLabAPI::Error, "invalid quant board" unless board["windows"].is_a?(Hash)
         data = board.slice(*QUANT_FIELDS)
         data["windows"] = board["windows"].slice("first", "last", "due", "recorded", "rejected", "lost_in_a_row", "mismatches")
+        data["alerts"] = @quant_alerts.enabled?(telegram_id) if @quant_alerts
         return { "data" => data } unless board["models"]
 
         data["week"] = board["week"].slice("number", "ends_at")
@@ -127,6 +128,13 @@ module ZeroXDA::Market::TelegramBot
         data["gaps"] = board["gaps"].map { |gap| gap.slice("from", "windows", "reason") }
         data["trades"] = board["trades"].map { |trade| trade.slice("start", "side", "price", "fee", "pnl", "p_up", "outcome") }
         { "data" => data }
+      end
+
+      def set_quant_alerts(init_data:, enabled:)
+        telegram_id = quant_administrator(init_data)
+        raise PurchaseFlow::AccessDenied, "alerts unavailable" unless @quant_alerts
+        raise ArgumentError, "enabled must be true or false" unless [true, false].include?(enabled)
+        { "data" => { "enabled" => @quant_alerts.choose(telegram_id, enabled) } }
       end
 
       def paper_budget(init_data:)
@@ -449,6 +457,15 @@ module ZeroXDA::Market::TelegramBot
         _session, user = authenticate(init_data)
         authorize_paper_trading!(user)
         @trading_lab_api.watch_owner_reference(user.fetch("id"))
+      end
+
+      # The Telegram ID of the administrator who asks about the BTC experiment.
+      def quant_administrator(init_data)
+        raise PurchaseFlow::AccessDenied, "paper trading unavailable" unless @trading_lab_api
+        session, user = authenticate(init_data)
+        authorize_paper_trading!(user)
+        raise PurchaseFlow::AccessDenied, "administrator access required" unless user.dig("attributes", "role") == "admin"
+        session.user.fetch("id")
       end
 
       def paper_trading_user?(user)
