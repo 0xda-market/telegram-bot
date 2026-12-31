@@ -46,6 +46,11 @@ module ZeroXDA::Market::TelegramBot
         if request.get? && request.path_info == "/webapp/trading/quant"
           return json_document(200, @service.quant_board(init_data: init_data(request)))
         end
+        if request.put? && request.path_info == "/webapp/trading/quant/alerts"
+          body = request_document(request)
+          raise ArgumentError, "invalid alerts request" unless body.keys == ["enabled"]
+          return json_document(200, @service.set_quant_alerts(init_data: init_data(request), enabled: body["enabled"]))
+        end
         if request.path_info == "/webapp/trading/paper-budget"
           return json_document(200, @service.paper_budget(init_data: init_data(request))) if request.get?
           if request.put?

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says in plain words when there are too few trades, the recorder is silent, nothing is recorded, the balance is
   low or a week is over. It refreshes every five minutes while visible and keeps offline data only in memory. The line reads hour by hour under a
   finger, a mouse or the keyboard. Needs Trading Lab's `GET /v1/paper/quant`.
+- The bot writes to an administrator about the BTC paper experiment when asked to. A switch on its screen turns on
+  a message when the recording goes silent, when it is back and when a week is recorded, each sent once. `/bank`
+  shows administrators the experiment in two lines. Buttons in the chat open its screen.
 - A watched or followed position card is a living timeline. On top: the contract's public OKX ticker price, its move
   from the trader's entry and from the price at the signal, and when OKX last updated it. Below: what happened to the
   position, newest first, always starting from "position opened". Every new status (size change, reveal,

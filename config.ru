@@ -132,6 +132,15 @@ lead_watch = if trading_lab_api
              end
 lead_watch&.start_bank_refresh
 lead_watch&.start_card_refresh
+# News of the BTC paper experiment for administrators who turned them on in the Mini App.
+require_relative "lib/zero_x_da/market/telegram_bot/quant_alerts"
+quant_alerts = if trading_lab_api
+                 ZeroXDA::Market::TelegramBot::QuantAlerts.new(
+                   trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: trading_telegram,
+                   web_app_url: "#{public_url}/webapp/",
+                   directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "quant")
+                 ).start
+               end
 # Sign in with aiaiaiai from the chat (/login): it connects the person's aiaiaiai account to their
 # market user. AIS registers its callback, market.nilx.one/bot?provider=telegram, for the production
 # bot alone. Its one-time transactions keep to the bot's state volume beside the watch lists.
@@ -182,6 +191,7 @@ web_app_service = ZeroXDA::Market::TelegramBot::TelegramWebAppService.new(
   authentication: web_app_auth,
   environment: deploy_environment,
   trading_lab_api: trading_lab_api,
+  quant_alerts: quant_alerts,
   special_checkout: special_checkout,
   recipient_picker: recipient_picker,
   broker_order_notifier: broker_order_notifier,

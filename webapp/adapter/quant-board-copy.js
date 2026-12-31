@@ -107,6 +107,8 @@ const uk = {
     absent: "Схоже, він зупинився: перевірте його на сервері.",
     other: "Збирач пробує знову щоп’ять хвилин."
   },
+  chat: "Писати мені в чат", chatText: "Коли запис зупиниться чи відновиться і коли добіжить тиждень. Більше ні про що.",
+  chatFailed: "Не вдалося зберегти. Спробуйте ще раз.",
   how: "Як це працює",
   steps: (edge, shares) => [
     "Щоп’ять хвилин на Polymarket відкривається ринок: BTC буде вище чи нижче за п’ять хвилин.",
@@ -202,6 +204,8 @@ const en = {
     absent: "It seems to have stopped: check it on the server.",
     other: "The recorder tries again every five minutes."
   },
+  chat: "Message me in the chat", chatText: "When the recording stops or comes back and when a week ends. Nothing else.",
+  chatFailed: "Could not save it. Try again.",
   how: "How it works",
   steps: (edge, shares) => [
     "Every five minutes Polymarket opens a market: will BTC be higher or lower in five minutes.",

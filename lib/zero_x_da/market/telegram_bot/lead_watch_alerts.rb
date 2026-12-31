@@ -19,6 +19,7 @@ require_relative "position_offer"
 require_relative "position_card_labels"
 require_relative "position_cards"
 require_relative "position_close_notice"
+require_relative "quant_messages"
 require_relative "trading_legend"
 # Prism Bot lifecycle source: aiaiaiai-org/prism-bot@8872106ee9f936b60500916afcadd9daab9cf3e5.
 require_relative "../../../vendor/prism_bot/message_lifecycle"
@@ -889,7 +890,7 @@ module ZeroXDA::Market::TelegramBot
 
         @lab.set_watch_budget(owner: owner, amount: amount)
       end
-      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale)
+      show_bank_panel(chat.fetch("id"), user, locale)
     rescue ArgumentError
       @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :budget_invalid))
     rescue TradingLabAPI::Error
@@ -905,7 +906,7 @@ module ZeroXDA::Market::TelegramBot
       user = @market.authenticate_telegram(user: from, chat: chat)
       return @telegram.send_message(chat_id: chat.fetch("id"), text: text(locale, :brokers_only)) unless broker?(user)
 
-      show_bank_panel(chat.fetch("id"), user.fetch("id"), locale, replace: replace)
+      show_bank_panel(chat.fetch("id"), user, locale, replace: replace)
     end
 
     def clear_command(message)
@@ -976,6 +977,7 @@ module ZeroXDA::Market::TelegramBot
 
       brokers = nil
       reports = {}
+      experiments = {}
       chat_ids.each do |chat_id|
         with_bank_lock(chat_id) do
           binding = read_bank_binding(chat_id)
@@ -992,10 +994,11 @@ module ZeroXDA::Market::TelegramBot
 
           locale = binding.fetch(:locale)
           report = reports[locale] ||= bank_report(locale)
-          body = bank_text(locale, binding.fetch(:owner), report: report, refresh: true)
+          experiment = experiments[[locale, admin?(broker)]] ||= experiment_lines(locale, broker)
+          body = bank_text(locale, broker, report: report, experiment: experiment, refresh: true)
           next unless body
 
-          drive_bank_slot(chat_id, binding, PrismBotCore::Request.refresh(Digest::SHA256.hexdigest(body)), body, bank_keyboard(locale))
+          drive_bank_slot(chat_id, binding, PrismBotCore::Request.refresh(Digest::SHA256.hexdigest(body)), body, bank_keyboard(locale, body))
         end
       rescue TelegramAPI::Error => error
         warn "Paper bank message edit failed (#{error.class})"
@@ -1447,15 +1450,16 @@ module ZeroXDA::Market::TelegramBot
     # class only renders it, performs those actions and stores the slot. `replace` is the explicit
     # reset: a visible new card that is pinned before the previous one is removed. Returns the ID of
     # an earlier panel that was shown again, so the caller can point to it.
-    def show_bank_panel(chat_id, user_id, locale, replace: false)
+    def show_bank_panel(chat_id, user, locale, replace: false)
+      user_id = user.fetch("id")
       with_bank_lock(chat_id) do
         stored = read_bank_binding(chat_id)
         stored = nil unless stored && stored[:owner] == user_id
         before = bank_slot(stored).current
-        body = bank_text(locale, user_id)
+        body = bank_text(locale, user)
         fingerprint = Digest::SHA256.hexdigest(body)
         request = replace ? PrismBotCore::Request.reset(fingerprint) : PrismBotCore::Request.open(fingerprint)
-        step = drive_bank_slot(chat_id, stored || { owner: user_id }, request, body, bank_keyboard(locale), locale: locale)
+        step = drive_bank_slot(chat_id, stored || { owner: user_id }, request, body, bank_keyboard(locale, body), locale: locale)
         if step.action.type == :needs_reset
           @telegram.send_message(chat_id: chat_id, text: text(locale, :bank_needs_reset))
           next nil
@@ -1481,12 +1485,13 @@ module ZeroXDA::Market::TelegramBot
     # Performs one engine action and reports what Telegram answered. The engine, not this method,
     # decides what follows a failure.
     def perform_bank_action(chat_id, action, body, markup)
+      html = body.is_a?(HtmlList) ? { parse_mode: "HTML" } : {}
       case action.type
       when :send
-        sent = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup)
+        sent = @telegram.send_message(chat_id: chat_id, text: body, reply_markup: markup, **html)
         bank_outcome(:sent, sent.fetch("message_id"))
       when :edit
-        @telegram.edit_message_text(chat_id: chat_id, message_id: action.message_id, text: body, reply_markup: markup)
+        @telegram.edit_message_text(chat_id: chat_id, message_id: action.message_id, text: body, reply_markup: markup, **html)
         bank_outcome(:edited)
       when :pin
         pinned = @telegram.pin_chat_message(chat_id: chat_id, message_id: action.message_id) == true
@@ -1612,25 +1617,39 @@ module ZeroXDA::Market::TelegramBot
 
     def bank_store(chat_id) = PStore.new(File.join(@list_state_dir, "bank-#{Integer(chat_id)}.pstore"))
 
-    def bank_keyboard(locale)
-      keyboard([[{ text: text(locale, :budget_subscriptions), callback_data: "wl" },
-                 { text: text(locale, :bank_positions_label), callback_data: "bank:positions" }],
-                [{ text: text(locale, :bank_traders), callback_data: "bank:traders" },
-                 { text: text(locale, :bank_settings), callback_data: "bank:settings" }]])
+    def bank_keyboard(locale, body)
+      rows = [[{ text: text(locale, :budget_subscriptions), callback_data: "wl" },
+               { text: text(locale, :bank_positions_label), callback_data: "bank:positions" }],
+              [{ text: text(locale, :bank_traders), callback_data: "bank:traders" },
+               { text: text(locale, :bank_settings), callback_data: "bank:settings" }]]
+      rows.unshift([QuantMessages.button(@web_app_url, locale, :title)]) if body.is_a?(HtmlList) && @web_app_url
+      keyboard(rows)
     end
 
     def bank_report(locale)
       [text(locale, :bank_title)] + bank_lines(locale)
     end
 
-    def bank_text(locale, user_id, report: bank_report(locale), refresh: false)
-      snapshot = bank_budget(locale, user_id, refresh: refresh)
+    def bank_text(locale, user, report: bank_report(locale), experiment: experiment_lines(locale, user), refresh: false)
+      snapshot = bank_budget(locale, user.fetch("id"), refresh: refresh)
       return unless snapshot
 
       budget, positions = snapshot
-      lines = [*report, "", budget]
+      lines = ["", budget]
       lines.concat(["", *positions]) unless positions.empty?
-      lines.join("\n")
+      return [*report, *lines].join("\n") if experiment.empty?
+
+      title, *report = report.map { |line| CGI.escapeHTML(line) }
+      HtmlList.new(["<b>#{title}</b>", *report, "", *experiment, *lines.map { |line| CGI.escapeHTML(line) }].join("\n"))
+    end
+
+    # The BTC paper experiment in two lines, for administrators like its screen in the Mini App.
+    def experiment_lines(locale, user)
+      return [] unless admin?(user)
+
+      QuantMessages.bank(QuantReading.new(@lab.quant_board), locale)
+    rescue TradingLabAPI::Error, KeyError, NoMethodError, TypeError, ArgumentError
+      []
     end
 
     def bank_budget(locale, user_id, refresh:)
@@ -2078,6 +2097,8 @@ module ZeroXDA::Market::TelegramBot
       attributes = user&.fetch("attributes", {}) || {}
       attributes["status"] == "active" && ROLES.include?(attributes["role"])
     end
+
+    def admin?(user) = broker?(user) && user.dig("attributes", "role") == "admin"
 
     def result_text(locale, title, hint, label, unique_code)
       lines = [labelled(text(locale, title), label), ""]

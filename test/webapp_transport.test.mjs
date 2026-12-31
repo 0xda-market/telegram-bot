@@ -269,15 +269,18 @@ test("paper bank and personal budget use signed paper-only routes without a call
   });
   await transport.paperBank();
   await transport.quantBoard();
+  await transport.setQuantAlerts(true);
   await transport.paperBudget();
   await transport.setPaperBudget("125.25");
   assert.deepEqual(calls.map(([url, options]) => [url, options.method || "GET", options.headers["x-telegram-init-data"]]), [
     ["./trading/paper-bank", "GET", "signed"],
     ["./trading/quant", "GET", "signed"],
+    ["./trading/quant/alerts", "PUT", "signed"],
     ["./trading/paper-budget", "GET", "signed"],
     ["./trading/paper-budget", "PUT", "signed"]
   ]);
-  assert.deepEqual(JSON.parse(calls[3][1].body), { budget: "125.25" });
+  assert.deepEqual(JSON.parse(calls[2][1].body), { enabled: true });
+  assert.deepEqual(JSON.parse(calls[4][1].body), { budget: "125.25" });
 });
 
 test("watch list reads carry signed init data and no client owner", async () => {

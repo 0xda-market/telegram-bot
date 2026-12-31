@@ -66,7 +66,9 @@ The Trading Lab tab is available to active client, broker and admin accounts whe
 
 The Mini App uses signed Telegram sessions for `GET /webapp/trading/paper-bank` and `GET /webapp/trading/paper-budget`. `PUT /webapp/trading/paper-budget` changes the same budget as `/budget` in the bot, using the verified Market account for ownership. The browser never supplies an owner or receives raw lab records. Telegram-only card actions, pinning and exit notifications stay in the bot in this slice. No exchange connection or order placement is added.
 
-`GET /webapp/trading/quant` shows administrators the BTC five-minute paper experiment: the running account of each model, the reach of luck, weekly verdicts and what the recording lost. It is read-only and never places an order.
+`GET /webapp/trading/quant` shows administrators the BTC five-minute paper experiment: the running account of each model, the reach of luck, weekly verdicts and what the recording lost. It never places an order.
+
+An administrator can turn on messages about that experiment on its screen: `PUT /webapp/trading/quant/alerts` accepts only a boolean `enabled`, and the document above repeats the choice as `alerts`. Every five minutes the bot reads the same document and writes in the private chat when the recording went silent, is back or has filled a week. Alerts require both `complete` and `scan_fresh` from Trading Lab. Older or unavailable scorers pause delivery. After a pause, completed weeks are reported in order. Each message is sent once, in the person's language, and only while the person is an active administrator. The choice and what was told are kept in `$WATCH_LIST_STATE_DIR/quant` and never leave the bot. Buttons in the chat open the screen with `/webapp/?screen=quant`.
 
 See the [Trading Lab Mini App implementation handoff](docs/README-trading-lab-mini-app.md) for the current contract, remaining parity work and acceptance checks.
 

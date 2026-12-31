@@ -319,6 +319,9 @@ export function createTelegramTransport({
     watchedPositions() { return requestResource("/trading/watch/positions"); },
     paperBank() { return requestResource("/trading/paper-bank"); },
     quantBoard() { return requestResource("/trading/quant"); },
+    setQuantAlerts(enabled) {
+      return requestResource("/trading/quant/alerts", { method: "PUT", body: JSON.stringify({ enabled }) });
+    },
     paperBudget() { return requestResource("/trading/paper-budget"); },
     setPaperBudget(budget) {
       return requestResource("/trading/paper-budget", { method: "PUT", body: JSON.stringify({ budget }) });

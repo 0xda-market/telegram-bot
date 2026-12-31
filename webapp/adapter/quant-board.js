@@ -203,12 +203,12 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   // The shape of a loaded card, so nothing jumps when the figures arrive.
-  function skeleton() {
+  function skeleton(title) {
     const bones = (kind, count) => el("div", `quant-bones is-${kind}`, ...Array.from({ length: count }, () => el("i")));
     const waiting = el("i", "quant-bone");
     waiting.setAttribute("role", "img");
     waiting.setAttribute("aria-label", t.loading);
-    return [head(t.title, waiting), bones("hero", 2), bones("scale", 1), bones("verdict", 3), bones("progress", 2)];
+    return [head(title, waiting), bones("hero", 2), bones("scale", 1), bones("verdict", 3), bones("progress", 2)];
   }
 
   // ---- Detail screen ----------------------------------------------------------------------
@@ -471,20 +471,62 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   // ---- State ------------------------------------------------------------------------------
-  const state = { view: null, at: null, failed: false, busy: false };
+  const state = { view: null, at: null, failed: false, busy: false, saving: false, choices: 0 };
   const root = el("section", "trading-leaders quant-card");
   const dialog = el("dialog", "quant-dialog");
   const screen = el("div", "quant-screen");
   const refresh = el("div", "quant-refresh");
   refresh.setAttribute("role", "status");
   dialog.setAttribute("aria-label", t.title);
+  dialog.tabIndex = -1;
   dialog.append(el("div", "quant-page",
     el("header", "trading-header", button([icon("back"), t.trading], () => dialog.close(), "quant-back"), el("h2", "", t.title), el("p", "", t.subtitle)), refresh, screen));
+
+  // Whether the bot writes about the recording. This section outlives a redrawing of the screen, so a
+  // press that is still on its way keeps its place.
+  const toggle = button(el("span", "", el("i")), flip, "quant-switch");
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", t.chat);
+  const chatStatus = el("p", "quant-caption");
+  chatStatus.setAttribute("role", "status");
+  const chatSection = section("chat", el("div", "quant-chat", el("div", "", el("p", "", el("b", "", t.chat)), el("p", "quant-caption", t.chatText)), toggle), chatStatus);
+
+  function choose(alerts) {
+    // A denied answer may have cleared the screen while the choice was on its way.
+    if (!state.view) return;
+    const { data } = state.view;
+    data.alerts = alerts;
+    state.choices++;
+    toggle.setAttribute("aria-checked", String(alerts));
+    shown = JSON.stringify(data);
+  }
+
+  async function flip() {
+    if (state.saving || !state.view) return;
+    const access = generation;
+    const { alerts } = state.view.data;
+    state.saving = true;
+    host?.selectionFeedback?.();
+    chatStatus.textContent = "";
+    choose(!alerts);
+    try {
+      const result = await transport.setQuantAlerts(!alerts);
+      if (access === generation) choose(result.enabled);
+    } catch (error) {
+      console.error("[0xda-market quant]", error);
+      if (access !== generation) return;
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) return deny();
+      choose(alerts);
+      chatStatus.textContent = t.chatFailed;
+    } finally { state.saving = false; }
+  }
 
   let hideBack = null;
   function open() {
     if (dialog.open) return;
     dialog.showModal();
+    // Without a press before it, the browser would ring the first button.
+    dialog.focus();
     dialog.scrollTop = 0;
     hideBack = host?.showBack?.(() => dialog.close()) || null;
     void load();
@@ -497,24 +539,47 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   function render() {
     const { view, failed } = state;
     const stale = failed ? state.at : null;
-    root.setAttribute("aria-busy", String(!view && !failed));
+    for (const place of [root, screen]) place.setAttribute("aria-busy", String(!view && !failed));
     root.replaceChildren();
-    if (!view) return void add(root, failed ? [head(t.title), text(t.unavailable), button(t.retry, load)] : skeleton());
+    // A button in the chat opens the screen before the first answer.
+    refresh.replaceChildren(...(failed ? [note("warn", view ? t.stale : t.unavailable), button(t.retry, load)] : []));
+    if (!view) {
+      screen.replaceChildren(...(failed ? [] : [section("result", ...skeleton(t.earned))]));
+      return void add(root, failed ? [head(t.title), text(t.unavailable), button(t.retry, load)] : skeleton(t.title));
+    }
     add(root, [head(stale ? t.title : button([t.title, icon("next")], open, "quant-open"), cardStatus(view, stale)), ...cardBody(view, stale)]);
-    refresh.replaceChildren(...(stale ? [note("warn", t.stale), button(t.retry, load)] : []));
-    screen.replaceChildren(...(view.empty ? [emptySection(view, stale)] : [resultSection(view), tradesSection(view), modelsSection(view), recordingSection(view, stale)]), aboutSection(view));
+    const { alerts } = view.data;
+    toggle.setAttribute("aria-checked", String(alerts));
+    screen.replaceChildren(...(view.empty ? [emptySection(view, stale)] : [resultSection(view), tradesSection(view), modelsSection(view), recordingSection(view, stale)]),
+      ...(typeof alerts === "boolean" && !view.empty ? [chatSection] : []), aboutSection(view));
   }
 
   // Remove the old shared admin snapshot. Only this mount holds a fallback.
   try { globalThis.localStorage?.removeItem(SAVED); } catch { /* Storage may be disabled. */ }
 
   let shown = null;
+  let generation = 0;
+  function deny() {
+    // Neither a pending refresh nor its offline fallback may restore revoked data.
+    generation++;
+    shown = null;
+    Object.assign(state, { view: null, at: null, failed: true });
+    screen.replaceChildren();
+    refresh.replaceChildren();
+    if (dialog.open) dialog.close();
+    render();
+  }
+
   async function load() {
     if (state.busy) return;
     state.busy = true;
-    const { view, at, failed } = state;
+    const access = generation;
+    const { view, at, failed, choices } = state;
     try {
       const data = await transport.quantBoard();
+      if (access !== generation) return;
+      // A press of the switch while this answer was on its way is newer than the answer.
+      if (state.view && (state.saving || state.choices !== choices)) data.alerts = state.view.data.alerts;
       Object.assign(state, { view: read(data), at: now(), failed: false });
       // An unchanged document keeps the screen as the reader left it: open rows, the slider, focus.
       const current = JSON.stringify(data);
@@ -523,15 +588,9 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     } catch (error) {
       // No answer, or a document this version cannot draw. The reader sees the last good state.
       console.error("[0xda-market quant]", error);
-      if (error?.httpStatus === 401 || error?.httpStatus === 403) {
-        shown = null;
-        Object.assign(state, { view: null, at: null, failed: true });
-        screen.replaceChildren();
-        refresh.replaceChildren();
-        if (dialog.open) dialog.close();
-      } else {
-        Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
-      }
+      if (access !== generation) return;
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) return deny();
+      Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
       render();
     } finally {
       state.busy = false;
@@ -554,5 +613,5 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
 
   render();
   void load();
-  return { root, dialog };
+  return { root, dialog, open };
 }

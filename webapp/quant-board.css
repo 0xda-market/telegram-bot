@@ -147,6 +147,7 @@
 
 /* Detail screen. */
 .quant-dialog { width: 100%; max-width: none; height: 100%; max-height: none; border-radius: 0; background: var(--surface-base); overscroll-behavior: contain; }
+.quant-dialog:focus-visible { outline: 0; }
 .quant-page {
   display: grid;
   gap: var(--space-4);
@@ -211,6 +212,19 @@
 .quant-gap small { display: block; font-size: 0.8125rem; color: var(--text-secondary); }
 .quant-gap > span { white-space: nowrap; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 
+/* The switch is as large as a finger, its track is smaller. */
+.quant-chat { display: flex; align-items: center; gap: var(--space-3); }
+.quant-chat > div { flex: 1; }
+.quant-chat b { font-weight: 600; }
+.quant-chat .quant-caption { margin-top: 2px; }
+.quant-section.is-chat > .quant-caption { color: var(--quant-loss); }
+.quant-section.is-chat > .quant-caption:empty { display: none; }
+.quant-switch { flex: none; width: 56px; height: var(--target-min); padding: 6px 0; border: 0; background: none; }
+.quant-switch > span { display: block; height: 32px; padding: 3px; border-radius: var(--radius-pill); background: rgb(255 255 255 / 0.24); transition: background-color var(--motion-state) var(--ease-viscous); }
+.quant-switch i { display: block; width: 26px; height: 26px; border-radius: var(--radius-pill); background: #fff; transition: transform var(--motion-state) var(--ease-viscous); }
+.quant-switch[aria-checked="true"] > span { background: var(--accent); }
+.quant-switch[aria-checked="true"] i { transform: translateX(24px); }
+
 .quant-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .quant-steps > li { position: relative; padding-left: 32px; counter-increment: step; }
 .quant-steps > li::before {
@@ -234,5 +248,7 @@
 .quant-table tbody tr { border-top: 1px solid var(--edge-hairline); }
 
 @media (prefers-reduced-motion: reduce) {
-  .quant-fold > summary > .quant-icon { transition: none; }
+  .quant-fold > summary > .quant-icon,
+  .quant-switch > span,
+  .quant-switch i { transition: none; }
 }
