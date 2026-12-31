@@ -186,12 +186,20 @@ broker_order_notifier = ZeroXDA::Market::TelegramBot::BrokerOrderNotifier.new(
   market_api: market_api,
   telegram_api: telegram_api
 )
+require_relative "lib/zero_x_da/market/telegram_bot/live_spot"
+live_spot = if deploy_environment == "production" && trading_lab_api && ENV["OKX_LIVE_ENABLED"] == "yes"
+              ZeroXDA::Market::TelegramBot::LiveSpot.new(
+                chat: ENV.fetch("OKX_LIVE_CHAT"), socket: ENV.fetch("OKX_LIVE_SOCKET"),
+                telegram: trading_telegram, market: market_api
+              ).start
+            end
 web_app_service = ZeroXDA::Market::TelegramBot::TelegramWebAppService.new(
   market_api: market_api,
   authentication: web_app_auth,
   environment: deploy_environment,
   trading_lab_api: trading_lab_api,
   quant_alerts: quant_alerts,
+  live_spot: live_spot,
   special_checkout: special_checkout,
   recipient_picker: recipient_picker,
   broker_order_notifier: broker_order_notifier,

@@ -26,7 +26,8 @@ module ZeroXDA::Market::TelegramBot
         payment_terms: nil,
         special_checkout: nil,
         trading_lab_api: nil,
-        quant_alerts: nil
+        quant_alerts: nil,
+        live_spot: nil
       )
         @market_api = market_api
         @authentication = authentication
@@ -38,9 +39,20 @@ module ZeroXDA::Market::TelegramBot
         @special_checkout = special_checkout
         @trading_lab_api = trading_lab_api
         @quant_alerts = quant_alerts
+        @live_spot = live_spot
         if @payments && !@payment_terms
           raise ArgumentError, "payment_terms is required when real payments are enabled"
         end
+      end
+
+      def live_spot(init_data:, body:)
+        raise PurchaseFlow::AccessDenied, "live unavailable" unless @environment == "production" && @live_spot
+        session, user = authenticate(init_data)
+        authorize_paper_trading!(user)
+        unless user.dig("attributes", "role") == "admin" && (0..600).cover?(Time.now.to_i - session.auth_date.to_i)
+          raise PurchaseFlow::AccessDenied, "fresh administrator session required"
+        end
+        { "data" => @live_spot.request(session.user.fetch("id"), body) }
       end
 
       def bootstrap(init_data:, locale:)
@@ -54,6 +66,9 @@ module ZeroXDA::Market::TelegramBot
           "environment" => @environment,
           "paper_trading_enabled" => !!@trading_lab_api && paper_trading_user?(user)
         }
+        if @environment == "production" && public_session["role"] == "admin" && @live_spot&.owner?(session.user.fetch("id"))
+          public_session["live_spot"] = true
+        end
         if @special_checkout && @environment == "development" && user.dig("attributes", "status") == "active"
           public_session["special_account"] = special_account(session.user.fetch("id"))
         end

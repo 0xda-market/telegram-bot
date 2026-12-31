@@ -7,6 +7,7 @@ import { createStartupController } from "./adapter/startup-controller.js";
 import { mountWatchLists } from "./adapter/watch-lists.js";
 import { mountSignals } from "./adapter/paper-signals.js";
 import { mountPaperBank } from "./adapter/paper-bank.js";
+import { mountLiveSpot } from "./adapter/live-spot.js";
 import { mountQuantBoard } from "./adapter/quant-board.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
@@ -131,6 +132,7 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
       const quant = mountQuantBoard({ document, transport, locale: context.locale, host });
       trading.root.insertBefore(quant.root, trading.root.children[1] || null);
       document.body.append(quant.dialog);
+      if (context.session.live_spot && transport.liveSpot) trading.root.insertBefore(mountLiveSpot(document, transport, context.locale), paperBank);
       if (new URLSearchParams(location.search).get("screen") === "quant") openScreen = quant.open;
     }
     document.body.append(trading.root);

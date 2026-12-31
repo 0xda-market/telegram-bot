@@ -16,6 +16,11 @@ class TelegramMiniAppTest < Minitest::Test
       @requests = []
     end
 
+    def live_spot(init_data:, body:)
+      @requests << [:live, init_data, body]
+      { "data" => { "btc" => "0" } }
+    end
+
     def bootstrap(init_data:, locale:)
       raise failure if failure
 
@@ -432,6 +437,16 @@ class TelegramMiniAppTest < Minitest::Test
     assert_equal "250.5", JSON.parse(saved.body).dig("data", "budget")
     assert_equal 422, @client.put("/webapp/trading/paper-budget", headers.merge(input: '{"budget":"250.5","owner":"other"}')).status
     assert_equal [[:bank, "signed-init-data"], [:budget, "signed-init-data"], [:set_budget, "signed-init-data", "250.5"]], @service.requests
+  end
+
+  def test_live_route_only_posts_and_never_caches_balances
+    path = "/webapp/trading/live"
+    response = @client.post(path, "HTTP_X_TELEGRAM_INIT_DATA" => "signed", input: '{"action":"wallet"}')
+    assert_equal 200, response.status
+    assert_equal "ok", JSON.parse(response.body)["status"]
+    assert_equal "no-store", response["cache-control"]
+    assert_equal 404, @client.get(path).status
+    assert_equal [[:live, "signed", { "action" => "wallet" }]], @service.requests
   end
 
   def test_quant_board_route_is_read_only_and_signed
