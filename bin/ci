@@ -4,6 +4,7 @@ set -euo pipefail
 bundle config set --local path vendor/bundle
 bundle install
 python3 -m unittest discover -s demo
+python3 -m unittest discover -s live
 node --test test/*.test.mjs
 
 set +e
