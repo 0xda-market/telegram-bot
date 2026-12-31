@@ -26,7 +26,7 @@ module ZeroXDA::Market::TelegramBot
     Result = Struct.new(:week, :net, :luck, :trades, :kind, keyword_init: true)
 
     # `missed` leaves out the windows of the present silence. `finished` is the last recorded week.
-    attr_reader :first, :recorded, :missed, :lost_in_a_row, :silent_since, :reason, :start_balance, :week, :day, :finished
+    attr_reader :first, :recorded, :missed, :lost_in_a_row, :silent_since, :reason, :start_balance, :week, :day, :weeks, :finished
 
     def initialize(board)
       windows = board.fetch("windows")
@@ -44,7 +44,8 @@ module ZeroXDA::Market::TelegramBot
       due = Time.iso8601(@first) + (windows.fetch("due") - 1) * STEP
       @day = ((due - Time.iso8601(board.fetch("week").fetch("ends_at"))) / DAY).floor + 8
       @current = judge(board)
-      @finished = board.fetch("weeks").last&.then { |last| result(last, VERDICTS.fetch(last.fetch("verdict"), :early)) }
+      @weeks = board.fetch("weeks").map { |row| result(row, VERDICTS.fetch(row.fetch("verdict"), :early)) }
+      @finished = @weeks.last
     end
 
     def recorded? = @recorded.positive?

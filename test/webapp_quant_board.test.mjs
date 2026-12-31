@@ -211,6 +211,29 @@ test("a refusal while the choice is on its way clears the screen", async (contex
   assert.equal(dialog.find("quant-screen").children.length, 0);
 });
 
+test("a denied switch clears the screen even during a pending refresh", async () => {
+  for (const httpStatus of [401, 403]) {
+    for (const response of [board(), new Error("offline")]) {
+      const older = Promise.withResolvers();
+      const app = await mount([board({ alerts: false }), older.promise], {
+        setQuantAlerts: async () => { throw Object.assign(new Error("denied"), { httpStatus }); }
+      });
+      app.root.find("quant-open").events.click();
+      app.dialog.find("quant-switch").events.click();
+      await settle();
+      const cleared = () => {
+        assert.equal(app.dialog.open, false);
+        assert.equal(app.dialog.find("quant-screen").text(), "");
+        assert.doesNotMatch(app.root.text(), /4.85/);
+      };
+      cleared();
+      older.resolve(response);
+      await settle();
+      cleared();
+    }
+  }
+});
+
 test("without alerts on the server or a recorded window there is no switch", async () => {
   assert.equal((await mount([board()])).dialog.find("quant-switch"), undefined);
   const empty = { ...board({ alerts: false }), models: {}, windows: { recorded: 0, rejected: 0 }, rejected_reasons: {} };

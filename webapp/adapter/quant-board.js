@@ -502,20 +502,22 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   async function flip() {
-    if (state.saving) return;
+    if (state.saving || !state.view) return;
+    const access = generation;
     const { alerts } = state.view.data;
     state.saving = true;
     host?.selectionFeedback?.();
     chatStatus.textContent = "";
     choose(!alerts);
     try {
-      choose((await transport.setQuantAlerts(!alerts)).enabled);
+      const result = await transport.setQuantAlerts(!alerts);
+      if (access === generation) choose(result.enabled);
     } catch (error) {
       console.error("[0xda-market quant]", error);
+      if (access !== generation) return;
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) return deny();
       choose(alerts);
       chatStatus.textContent = t.chatFailed;
-      // The same refusal of the document clears the figures.
-      if (error?.httpStatus === 401 || error?.httpStatus === 403) void load();
     } finally { state.saving = false; }
   }
 
@@ -556,12 +558,26 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   try { globalThis.localStorage?.removeItem(SAVED); } catch { /* Storage may be disabled. */ }
 
   let shown = null;
+  let generation = 0;
+  function deny() {
+    // Neither a pending refresh nor its offline fallback may restore revoked data.
+    generation++;
+    shown = null;
+    Object.assign(state, { view: null, at: null, failed: true });
+    screen.replaceChildren();
+    refresh.replaceChildren();
+    if (dialog.open) dialog.close();
+    render();
+  }
+
   async function load() {
     if (state.busy) return;
     state.busy = true;
+    const access = generation;
     const { view, at, failed, choices } = state;
     try {
       const data = await transport.quantBoard();
+      if (access !== generation) return;
       // A press of the switch while this answer was on its way is newer than the answer.
       if (state.view && (state.saving || state.choices !== choices)) data.alerts = state.view.data.alerts;
       Object.assign(state, { view: read(data), at: now(), failed: false });
@@ -572,15 +588,9 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     } catch (error) {
       // No answer, or a document this version cannot draw. The reader sees the last good state.
       console.error("[0xda-market quant]", error);
-      if (error?.httpStatus === 401 || error?.httpStatus === 403) {
-        shown = null;
-        Object.assign(state, { view: null, at: null, failed: true });
-        screen.replaceChildren();
-        refresh.replaceChildren();
-        if (dialog.open) dialog.close();
-      } else {
-        Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
-      }
+      if (access !== generation) return;
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) return deny();
+      Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
       render();
     } finally {
       state.busy = false;

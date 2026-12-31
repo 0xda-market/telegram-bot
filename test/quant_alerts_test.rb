@@ -42,7 +42,7 @@ class QuantAlertsTest < Minitest::Test
   # Trading Lab's document once `due` windows are over: `missed` of them are lost, then the last `lost` ones too.
   def board(due: 865, missed: 0, lost: 0, reason: "relay disconnected", first: FIRST, weeks: [], main: {}, **changes)
     week = (due - 1) / 2016 + 1
-    { "complete" => true, "main" => "kalman_twap", "start_balance" => "100.0", "shares" => 5, "min_trades" => 30,
+    { "scan_fresh" => true, "complete" => true, "main" => "kalman_twap", "start_balance" => "100.0", "shares" => 5, "min_trades" => 30,
       "windows" => { "first" => first.iso8601, "last" => (first + (due - lost - 1) * 300).iso8601, "due" => due,
                      "recorded" => due - missed - lost, "lost_in_a_row" => lost },
       "week" => { "number" => week, "ends_at" => (first + week * 7 * 86_400).iso8601 }, "weeks" => weeks,
@@ -107,7 +107,7 @@ class QuantAlertsTest < Minitest::Test
     back = [*silent, [1, "запис відновився"]]
     assert_equal back, pass(due: 186, missed: 12)
     assert_equal back, pass(due: 187, missed: 12)
-    assert_includes @telegram.sent.last[:text], "Пропущено 10 вікон із 2\u00A0016"
+    assert_includes @telegram.sent.last[:text], "Пропущено 10 вікон"
 
     week = [*back, [1, "тиждень записано"]]
     assert_equal week, pass(due: 2016, missed: 12, weeks: [finished(1)])
@@ -157,6 +157,55 @@ class QuantAlertsTest < Minitest::Test
     assert_equal false, @alerts.choose(1, false)
     refute @alerts.enabled?(1)
     assert_equal 1, pass(due: 180, missed: 3).size
+  end
+
+  def test_an_old_or_failed_scorer_cannot_announce_silence
+    @alerts.choose(1, true)
+    @lab.board = board(lost: 3).reject { |key, _| key == "scan_fresh" }
+    @alerts.tick
+    assert_empty pass(lost: 3, scan_fresh: false)
+    assert_equal [[1, "запис мовчить"]], pass(lost: 3)
+  end
+
+  def test_opt_out_during_admin_lookup_invalidates_the_pending_delivery
+    service = @alerts
+    service.choose(1, true)
+    @market.define_singleton_method(:active_users) do
+      service.choose(1, false)
+      users
+    end
+    assert_empty pass(lost: 3)
+    refute service.enabled?(1)
+  end
+
+  def test_reenabling_during_delivery_preserves_the_new_baseline
+    service = @alerts
+    service.choose(1, true)
+    calls = []
+    @telegram.define_singleton_method(:send_message) do |**message|
+      calls << message
+      service.choose(1, false)
+      service.choose(1, true)
+    end
+    2.times { pass(due: 4032, weeks: [finished(1), finished(2)]) }
+    assert_equal 1, calls.size
+    assert service.enabled?(1)
+  end
+
+  def test_catch_up_retries_weeks_in_order_with_their_own_results
+    @alerts.choose(1, true)
+    weeks = [finished(1), finished(2, net_pnl: "11.25")]
+    @telegram.failures << refusal("Too Many Requests", 429)
+    capture_io { assert_empty pass(due: 4032, weeks: weeks) }
+    2.times { pass(due: 4032, weeks: weeks) }
+    assert_equal [[1, "тиждень записано"], [1, "тиждень 2 записано"]], @telegram.news
+    assert_includes @telegram.sent.first[:text], "+4.47"
+    assert_includes @telegram.sent.last[:text], "+11.25"
+  end
+
+  def test_long_outages_have_no_single_week_denominator
+    refute_includes Bot::QuantMessages.resumed(2020, "en"), "2,016"
+    refute_includes Bot::QuantMessages.resumed(2020, "uk"), "із"
   end
 
   def test_a_choice_taken_back_during_a_pass_stays_taken_back
@@ -239,8 +288,8 @@ class QuantAlertsTest < Minitest::Test
     # A clock alone would name the wrong day.
     assert_includes Bot::QuantMessages.silent(silent, "uk", now: now + 2 * 86_400), 'format="dt">29.12 04:50 UTC</tg-time>'
 
-    assert_equal "<b>BTC · 5 хвилин: запис відновився</b>\nПропущено 9 вікон із 2\u00A0016, рахунку це не змінює.", Bot::QuantMessages.resumed(9, "uk")
-    assert_equal "<b>BTC · 5 minutes: the recording is back</b>\n1 window of 2,016 missed, which does not change the balance.", Bot::QuantMessages.resumed(1, "en")
+    assert_equal "<b>BTC · 5 хвилин: запис відновився</b>\nПропущено 9 вікон, рахунку це не змінює.", Bot::QuantMessages.resumed(9, "uk")
+    assert_equal "<b>BTC · 5 minutes: the recording is back</b>\n1 window missed, which does not change the balance.", Bot::QuantMessages.resumed(1, "en")
 
     week = reading(due: 2016, weeks: [finished(1)])
     assert_equal "<b>BTC · 5 хвилин: тиждень записано</b>\n+4.47 USDT зі 100, 231 угода.\n" \

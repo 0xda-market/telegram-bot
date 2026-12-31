@@ -3,7 +3,9 @@
 
 require "cgi"
 require "fileutils"
+require "monitor"
 require "net/http"
+require "securerandom"
 require "openssl"
 require "pstore"
 require_relative "namespace"
@@ -35,6 +37,7 @@ module ZeroXDA::Market::TelegramBot
       @web_app_url = web_app_url
       @clock = clock
       @lock = Mutex.new
+      @recipients = {}
       @memory = {}
       return unless directory
 
@@ -61,11 +64,14 @@ module ZeroXDA::Market::TelegramBot
     # takes this starting point.
     def choose(id, enabled)
       id = Integer(id)
-      if enabled
-        reading = current
-        people { |known| known[id] ||= reading ? starting_point(reading) : {} }
-      else
-        people { |known| known.delete(id) }
+      recipient(id).synchronize do
+        if enabled
+          reading = current
+          baseline = reading ? starting_point(reading) : {}
+          people { |known| known[id] ||= baseline.merge(subscription: SecureRandom.uuid) }
+        else
+          people { |known| known.delete(id) }
+        end
       end
       enabled
     end
@@ -76,15 +82,25 @@ module ZeroXDA::Market::TelegramBot
 
       admins = nil
       known.each do |id, person|
-        next learn(id, starting_point(reading)) unless person[:first] == reading.first
+        unless person[:first] == reading.first
+          learn(id, person, starting_point(reading))
+          next
+        end
 
-        news(reading, person).each do |kind, lesson|
+        news(reading, person).each do |kind, lesson, summary|
           admins ||= active_admins
-          # Only a person who is still an administrator is told. Anyone else keeps the choice.
-          next unless (admin = admins[id])
+          break unless (admin = admins[id])
 
-          text, markup = compose(kind, reading, person, QuantMessages.locale_of(admin.dig("attributes", "language_code")))
-          learn(id, lesson) if tell(id, text, markup)
+          locale = QuantMessages.locale_of(admin.dig("attributes", "language_code"))
+          text, markup = compose(kind, reading, person, locale, summary)
+          # Serialize only this recipient with opt-out. A new subscription has its own baseline.
+          person = recipient(id).synchronize do
+            next unless people { |live| live[id] == person }
+            next unless tell(id, text, markup)
+
+            learn(id, person, lesson)
+          end
+          break unless person
         end
       rescue StandardError => error
         warn "BTC experiment alert failed (#{error.class})"
@@ -95,7 +111,10 @@ module ZeroXDA::Market::TelegramBot
 
     # Trading Lab's document, or nil while it proves nothing.
     def current
-      reading = QuantReading.new(@lab.quant_board)
+      board = @lab.quant_board
+      return unless board.fetch("scan_fresh", false) == true
+
+      reading = QuantReading.new(board)
       reading if reading.recorded? && reading.complete?
     rescue TradingLabAPI::Error, KeyError, TypeError, NoMethodError, ArgumentError => error
       warn "BTC experiment document failed (#{error.class})"
@@ -113,18 +132,21 @@ module ZeroXDA::Market::TelegramBot
       told = person[:silent]
       # As many windows are recorded again as it takes to call a silence, so an unsteady link does not chatter.
       back = told && !reading.silent? && reading.recorded - told[:recorded] >= QuantReading::SILENT
-      week = reading.finished&.week.to_i
-      { silent: ({ silent: silence(reading) } if reading.silent? && !told),
-        resumed: ({ silent: nil } if back),
-        week: ({ week: week } if week > person[:week]) }.compact
+      events = []
+      events << [:silent, { silent: silence(reading) }] if reading.silent? && !told
+      events << [:resumed, { silent: nil }] if back
+      reading.weeks.each do |summary|
+        events << [:week, { week: summary.week }, summary] if summary.week > person[:week]
+      end
+      events
     end
 
-    def compose(kind, reading, person, locale)
+    def compose(kind, reading, person, locale, summary)
       case kind
       when :silent then QuantMessages.silent(reading, locale, now: @clock.call)
       when :resumed then QuantMessages.resumed(reading.missed - person[:silent][:missed], locale)
       when :week
-        [QuantMessages.week(reading, locale), { inline_keyboard: [[QuantMessages.button(@web_app_url, locale, :open)]] }]
+        [QuantMessages.week(reading, locale, last: summary), { inline_keyboard: [[QuantMessages.button(@web_app_url, locale, :open)]] }]
       end
     end
 
@@ -159,8 +181,12 @@ module ZeroXDA::Market::TelegramBot
     end
 
     # A choice taken back in the meantime stays taken back.
-    def learn(id, lesson)
-      people { |known| known[id] = known[id].merge(lesson) if known.key?(id) }
+    def learn(id, person, lesson)
+      people { |known| known[id] = person.merge(lesson) if known[id] == person }
+    end
+
+    def recipient(id)
+      @lock.synchronize { @recipients[id] ||= Monitor.new }
     end
 
     def people

@@ -26,7 +26,7 @@ module ZeroXDA::Market::TelegramBot
           absent: "Схоже, він зупинився: перевірте його на сервері. Напишу, коли відновиться.",
           other: "Збирач пробує знову щоп’ять хвилин. Напишу, коли відновиться."
         },
-        missed: "Пропущено %<windows>s із 2\u00A0016, рахунку це не змінює.",
+        missed: "Пропущено %<windows>s, рахунку це не змінює.",
         result: "%<net>s USDT зі %<start>s", over_weeks: " за %<weeks>s",
         kinds: {
           early: "Ще рано судити", within: "У межах везіння", over: "Поки вище за везіння", under: "Поки нижче за везіння",
@@ -58,7 +58,7 @@ module ZeroXDA::Market::TelegramBot
           absent: "It seems to have stopped: check it on the server. I will write when it is back.",
           other: "The recorder tries again every five minutes. I will write when it is back."
         },
-        missed: "%<windows>s of 2,016 missed, which does not change the balance.",
+        missed: "%<windows>s missed, which does not change the balance.",
         result: "%<net>s USDT on %<start>s", over_weeks: " over %<weeks>s",
         kinds: {
           early: "Too early to judge", within: "Within luck", over: "Beyond luck for now", under: "Worse than luck for now",
@@ -91,9 +91,8 @@ module ZeroXDA::Market::TelegramBot
       message(locale, COPY.fetch(locale)[:resumed], format(COPY.fetch(locale)[:missed], windows: count(locale, :windows, missed)))
     end
 
-    def week(reading, locale)
+    def week(reading, locale, last: reading.finished)
       copy = COPY.fetch(locale)
-      last = reading.finished
       first_week = last.week == 1
       message(locale, first_week ? copy[:week] : format(copy[:later_week], week: last.week),
               "#{result(reading, last, locale)}#{format(copy[:over_weeks], weeks: count(locale, :weeks, last.week)) unless first_week}, #{count(locale, :trades, last.trades)}.",
