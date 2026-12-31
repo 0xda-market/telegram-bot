@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Mini App, administrators only: the BTC five-minute paper experiment. A card in Trading Lab shows the paper result
   against the reach of luck; its screen adds the line over time, trades, models and the recording's gaps. The card
-  says in plain words when there are too few trades, the recorder is silent, nothing is recorded, the paper money is
-  gone or a week is over, and keeps the last state through a lost connection. The line reads hour by hour under a
+  says in plain words when there are too few trades, the recorder is silent, nothing is recorded, the balance is
+  low or a week is over. It refreshes every five minutes while visible and keeps offline data only in memory. The line reads hour by hour under a
   finger, a mouse or the keyboard. Needs Trading Lab's `GET /v1/paper/quant`.
 - A watched or followed position card is a living timeline. On top: the contract's public OKX ticker price, its move
   from the trader's entry and from the price at the signal, and when OKX last updated it. Below: what happened to the

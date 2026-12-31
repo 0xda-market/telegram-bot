@@ -44,7 +44,7 @@ async function mount(answers, options = {}) {
   const transport = { async quantBoard() { const next = answers.length > 1 ? answers.shift() : answers[0]; if (next instanceof Error) throw next; return next; } };
   const app = mountQuantBoard({ document, transport, locale: "en", now: () => Date.parse("2026-12-31T14:30:00Z"), ...options });
   await settle();
-  return { ...app, again: async () => { events.visibilitychange(); await settle(); } };
+  return { ...app, document, again: async () => { events.visibilitychange(); await settle(); } };
 }
 
 test("the card puts the result next to the reach of luck and gives no verdict inside a week", async () => {
@@ -74,8 +74,14 @@ test("few trades, silence, no record and an empty balance are named", async () =
   assert.match(scoring.root.text(), /Still scoring.*The numbers will still grow/);
   assert.doesNotMatch(scoring.root.text(), /Silent|missed/);
 
-  assert.match((await mount([board(main({ net_pnl: "-99.3" }))])).root.text(), /The result is clear −99\.30.*Worse than luck An ordinary trade can no longer be paid for.*Day 3 of 7 recording, hardly any trades/);
-  assert.match((await mount([board(main({ net_pnl: "-97.2", luck: 120 }))])).root.text(), /Out of money.*Within luck.*the balance hardly moves\. No verdict yet/);
+  const low = await mount([board(main({ net_pnl: "-98", trades: 100, wins: 40 })),
+    board(main({ net_pnl: "-94", trades: 101, wins: 41 }))]);
+  assert.match(low.root.text(), /Low balance.*Below the zone for now.*Cheaper trades/);
+  assert.doesNotMatch(low.dialog.text(), /Worse than luck|result is clear/);
+  // A winning five-share fill costing 1 USDT fits the remaining 2 and returns 5.
+  await low.again();
+  assert.match(low.root.text(), /−94.00.*101 trades/);
+  assert.doesNotMatch(low.root.text(), /Low balance/);
 });
 
 test("without a recorded window the card and its screen give the reasons", async () => {
@@ -91,7 +97,7 @@ test("without a recorded window the card and its screen give the reasons", async
   assert.match((await mount([empty({})])).root.text(), /No records 0 windows recorded waiting for the first one Week not started/);
 });
 
-test("the verdict of a finished week shows on the first day of the next one, on both screens", async () => {
+test("the verdict of a finished week stays until the next trade, on both screens", async () => {
   const weeks = [{ ...summary, number: 1, trades: 90, net_pnl: "40", luck: 30, verdict: "above zero" }];
   const { root, dialog } = await mount([board({ ...nextWeek, weeks, ...main({ trades: 90, net_pnl: "40", luck: 30 }) })]);
   assert.match(root.text(), /Week 1 recorded \+40\.00 USDT on 100 USDT in 1 week, 90 trades.*Beyond luck.*Now week 2 has to repeat it.*7 of 7 week 2 is next/);
@@ -99,7 +105,7 @@ test("the verdict of a finished week shows on the first day of the next one, on 
 
   // The first trade of the new week makes the state now an ordinary mid-week state again.
   const further = await mount([board({ ...nextWeek, weeks, ...main({ trades: 91, net_pnl: "41", luck: 30 }) })]);
-  assert.match(further.root.text(), /\+40\.00.*90 trades.*Beyond luck/);
+  assert.match(further.root.text(), /\+41\.00.*91 trades.*Above the zone for now/);
   assert.match(further.dialog.text(), /What you would have earned Above the zone for now \+41\.00/);
 });
 
@@ -172,17 +178,68 @@ test("a failed refresh keeps the last state and says so; a first failure offers 
   assert.ok(report.mock.calls.at(-1).arguments[1] instanceof TypeError);
 });
 
-test("the next start without a connection shows the saved state", async (context) => {
+test("denial clears admin data and no new mount restores a shared snapshot", async (context) => {
   context.mock.method(console, "error", () => {});
+  const key = "0xda-market:quant";
   const saved = new Map();
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key) => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) } });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    removeItem: (name) => saved.delete(name), getItem: (name) => saved.get(name), setItem: (name, value) => saved.set(name, value)
+  } });
   context.after(() => delete globalThis.localStorage);
+  for (const httpStatus of [401, 403]) {
+    const denied = Object.assign(new Error("denied"), { httpStatus });
+    saved.set(key, JSON.stringify({ at: 1, data: board() }));
+    const first = await mount([denied]);
+    assert.equal(saved.size, 0);
+    assert.doesNotMatch(first.root.text(), /4.85/);
+    const app = await mount([board(), board(), denied, new Error("offline")]);
+    app.root.find("quant-open").events.click();
+    await settle();
+    assert.match(app.dialog.text(), /4.85/);
+    await app.again();
+    assert.equal(app.dialog.open, false);
+    assert.equal(app.dialog.find("quant-screen").text(), "");
+    await app.again();
+    assert.doesNotMatch(app.root.text(), /4.85/);
+    assert.equal(saved.size, 0);
+  }
+});
 
-  await mount([board()]);
-  const later = () => mount([new Error("down")], { now: () => Date.parse("2027-01-01T09:00:00Z") });
-  assert.match((await later()).root.text(), /Data as of Thu, 14:30 \+4\.85.*Try again/);
-  for (const [key] of saved) saved.set(key, JSON.stringify({ at: 1, data: { ...board(), curve: null } }));
-  assert.match((await later()).root.text(), /temporarily unavailable/);
+test("partial and offline week summaries cannot present verdicts", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const weeks = [{ ...summary, number: 1, verdict: "above zero" }];
+  const data = board({ ...nextWeek, weeks });
+  const app = await mount([{ ...data, complete: false }, data, new Error("offline")]);
+  function pending() {
+    for (const node of [app.root, app.dialog]) {
+      assert.doesNotMatch(node.text(), /beyond luck|weekly verdicts|week 1 recorded/i);
+      assert.equal(node.named("quant-chip").length, 0);
+    }
+  }
+  pending();
+  await app.again();
+  assert.match(app.root.text(), /Beyond luck/);
+  await app.again();
+  pending();
+});
+
+test("refresh every five minutes only while visible", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const app = await mount([], { transport: { quantBoard: async () => { calls++; return board(); } } });
+  app.root.isConnected = true;
+  context.mock.timers.tick(299_999);
+  assert.equal(calls, 1);
+  context.mock.timers.tick(1);
+  await settle();
+  assert.equal(calls, 2);
+  app.document.visibilityState = "hidden";
+  await app.again();
+  context.mock.timers.tick(600_000);
+  assert.equal(calls, 2);
+  app.document.visibilityState = "visible";
+  await app.again();
+  assert.equal(calls, 3);
 });
 
 test("an unchanged document does not rebuild the screen under the reader", async () => {

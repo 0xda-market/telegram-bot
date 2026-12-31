@@ -82,7 +82,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   const judge = (net, luck, trades, enough) => trades < enough ? "early" : net > luck ? "over" : net < -luck ? "under" : "within";
 
   // What the document says, in the terms both screens use.
-  function read(data) {
+  function read(data, stale = false) {
     const { windows } = data;
     if (!windows.recorded) {
       const causes = new Map();
@@ -101,15 +101,14 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     const cost = trades ? (data.shares * main.wins - net) / trades : 0;
     const broke = Number(data.start_balance) + net < cost;
     const kind = judge(net, luck, trades, data.min_trades);
-    // Such a balance cannot climb back into the zone, so the week's end would not change the verdict.
-    const lost = broke && kind === "under";
-    // The verdict of a finished week stays on the card for the first day of the next one.
-    const week = day === 1 && !lost && data.weeks.at(-1);
+    const scored = data.complete === true && !stale;
+    const latest = data.weeks.at(-1);
+    const week = scored && latest?.trades === trades ? latest : null;
     const finished = week ? { number: week.number, net: Number(week.net_pnl), luck: week.luck, trades: week.trades, kind: VERDICTS[week.verdict] || "early" } : null;
     return {
-      data, main, net, luck, trades, first, due, ends, from, day, cost, broke, lost, finished,
+      data, main, net, luck, trades, first, due, ends, from, day, cost, broke, scored, finished,
       // Until the next trade the state now is that verdict too.
-      kind: lost ? "below" : finished?.trades === trades ? finished.kind : kind,
+      kind: finished?.kind || kind,
       last: Date.parse(windows.last), elapsed: windows.due * STEP / DAY,
       // A gap means nothing until the service has scored everything the recorder finished.
       silent: data.complete && windows.lost_in_a_row >= SILENT
@@ -165,7 +164,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   const cause = (view) => note("bad", t.cause(view.causes[0][0], view.causes.length === 1));
 
   function cardStatus(view, stale) {
-    return trouble(view, stale) || (view.lost ? status("done", t.settled) : view.broke ? status("bad", t.brokeStatus)
+    return trouble(view, stale) || (view.broke ? status("bad", t.brokeStatus)
       : view.finished ? status("done", t.weekDone(view.finished.number)) : status("ok", t.running));
   }
 
@@ -183,7 +182,6 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   function meaning(view) {
     if (!view.data.complete) return t.countingText;
     if (view.finished) return t.verdicts[view.finished.kind](view.finished.number + 1);
-    if (view.lost) return t.lost;
     if (view.broke) return t.broke;
     if (!view.trades) return t.noTrades;
     if (view.kind === "early") return t.early(signed(view.net));
@@ -196,12 +194,12 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     if (view.empty) {
       return [figures(view), view.data.complete ? view.causes.length > 0 && cause(view) : text(t.countingText), progress(0, t.notStarted, t.fromFirst)];
     }
-    const { data: { windows, gaps, week }, finished, lost, silent } = view;
+    const { data: { windows, gaps, week }, finished, scored, silent } = view;
     return [figures(view),
-      (finished || lost || !silent) && el("div", "quant-verdict", chip(finished?.kind || view.kind), text(meaning(view))),
+      (finished || !silent) && el("div", "quant-verdict", scored && chip(view.kind), text(meaning(view))),
       silent && note("warn", t.silent(t.windows(windows.lost_in_a_row), reasonKey(gaps.at(-1)?.reason))),
       finished ? progress(7, t.fullWeek, t.nextWeek(week.number))
-        : progress((view.due + STEP - view.from) / DAY, t.day(view.day), lost ? t.idle : t.ends(week.number, dayName(view.ends)))];
+        : progress((view.due + STEP - view.from) / DAY, t.day(view.day), t.ends(week.number, dayName(view.ends)))];
   }
 
   // The shape of a loaded card, so nothing jumps when the figures arrive.
@@ -273,8 +271,8 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
       if (view.luck && height) drawing.append(label(at, height, value, anchor));
     };
     const [side, far] = [x0 + (x1 - x0) / 28, x0 + (x1 - x0) * 41 / 42];
-    words(t.better, round1(side), "start", [y(tick) + 16, y(tick) - 8]);
-    words(t.worse, round1(side), "start", [y(-tick) - 8, y(-tick) + 16]);
+    if (view.scored) words(t.better, round1(side), "start", [y(tick) + 16, y(tick) - 8]);
+    if (view.scored) words(t.worse, round1(side), "start", [y(-tick) - 8, y(-tick) + 16]);
     words(t.luckZone, round1(far), "end", view.net < 0 ? [y(0) - 12, y(0) + 20.5] : [y(0) + 20.5, y(0) - 12]);
 
     const cursor = line(x(end.time), y0, x(end.time), y1, "quant-cursor");
@@ -336,7 +334,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   function resultSection(view) {
-    const { data, net, luck, kind, lost } = view;
+    const { data, net, luck, kind, scored } = view;
     const all = samples(view);
     const caption = muted("");
     const verdict = el("span", "quant-chips");
@@ -345,22 +343,22 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     const plot = chart(view, all, (point, latest) => {
       const at = latest ? kind : judge(point.net, point.luck, point.trades, data.min_trades);
       caption.textContent = latest ? t.earned : `${dayName(point.time)}, ${clock(point.time)}`;
-      verdict.replaceChildren(chip(at));
+      if (scored) verdict.replaceChildren(chip(at));
       value.className = `quant-amount is-large is-${at}`;
       value.replaceChildren(signed(point.net), " ", el("span", "", "USDT"));
       under.textContent = t.stakeShort(whole.format(data.start_balance), t.trades(point.trades), whole.format(point.luck));
     });
-    const week = data.weeks.at(-1);
+    const week = scored && data.weeks.at(-1);
     // The reach of luck grows with the square root of the trades, a steady result with their number.
     const wait = kind === "within" && net > 0 ? view.elapsed * ((luck / net) ** 2 - 1) : 0;
     const weekLine = ({ number, verdict: result }) => t.verdictOf(number, t.chips[VERDICTS[result] || "early"]);
     const weekRow = ({ number, net_pnl: result, verdict: end }) => el("div", "quant-head", el("span", "", t.weekRow(number), " · ", signed(result)), chip(VERDICTS[end] || "early"));
     return section("result", el("div", "quant-hero", el("div", "quant-head", caption, verdict), value, under), plot,
-      el("div", "quant-text", el("p", "quant-strong", lost ? t.settled : week ? weekLine(week) : t.noVerdict),
-        view.trades > 0 && text(t.withoutEdge(t.tradesFor(view.trades), whole.format(luck), Math.abs(net) <= luck)),
-        lost ? text(t.lost) : muted(t.weekly(t.weekday(view.ends))),
-        wait > 0 && wait < 3650 && muted(t.pace(signed(net / view.trades), duration(wait)))),
-      el("div", "", data.weeks.length > 0 && fold(t.pastWeeks, ...data.weeks.map(weekRow).reverse()), dayFold(all)));
+      el("div", "quant-text", el("p", "quant-strong", !scored ? (data.complete ? t.noVerdict : t.counting) : week ? weekLine(week) : t.noVerdict),
+        scored && view.trades > 0 && text(t.withoutEdge(t.tradesFor(view.trades), whole.format(luck), Math.abs(net) <= luck)),
+        scored && muted(t.weekly(t.weekday(view.ends))),
+        scored && wait > 0 && wait < 3650 && muted(t.pace(signed(net / view.trades), duration(wait)))),
+      el("div", "", scored && data.weeks.length > 0 && fold(t.pastWeeks, ...data.weeks.map(weekRow).reverse()), dayFold(all)));
   }
 
   function trade(view, row) {
@@ -507,26 +505,8 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     screen.replaceChildren(...(view.empty ? [emptySection(view, stale)] : [resultSection(view), tradesSection(view), modelsSection(view), recordingSection(view, stale)]), aboutSection(view));
   }
 
-  // The last document outlives the app, so a lost connection still shows a state and its time.
-  function save(data) {
-    try {
-      localStorage.setItem(SAVED, JSON.stringify({ at: state.at, data }));
-    } catch {
-      // The Telegram WebView can restrict access to browser storage.
-    }
-  }
-  function restore() {
-    try {
-      const { at, data } = JSON.parse(localStorage.getItem(SAVED));
-      Object.assign(state, { view: read(data), at });
-      render();
-      return true;
-    } catch {
-      // Nothing is saved, or another version of this screen saved it.
-      state.view = null;
-      return false;
-    }
-  }
+  // Remove the old shared admin snapshot. Only this mount holds a fallback.
+  try { globalThis.localStorage?.removeItem(SAVED); } catch { /* Storage may be disabled. */ }
 
   let shown = null;
   async function load() {
@@ -540,15 +520,35 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
       const current = JSON.stringify(data);
       if (failed || current !== shown) render();
       shown = current;
-      save(data);
     } catch (error) {
       // No answer, or a document this version cannot draw. The reader sees the last good state.
       console.error("[0xda-market quant]", error);
-      Object.assign(state, { view, at, failed: true });
-      if (view || !restore()) render();
-    } finally { state.busy = false; }
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) {
+        shown = null;
+        Object.assign(state, { view: null, at: null, failed: true });
+        screen.replaceChildren();
+        refresh.replaceChildren();
+        if (dialog.open) dialog.close();
+      } else {
+        Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
+      }
+      render();
+    } finally {
+      state.busy = false;
+      schedule();
+    }
+  }
+  let timer;
+  function schedule() {
+    clearTimeout(timer);
+    if (document.visibilityState !== "visible") return;
+    timer = setTimeout(() => {
+      if (document.visibilityState === "visible" && root.isConnected) void load();
+    }, STEP);
+    timer.unref?.();
   }
   document.addEventListener?.("visibilitychange", () => {
+    clearTimeout(timer);
     if (document.visibilityState === "visible") void load();
   });
 
