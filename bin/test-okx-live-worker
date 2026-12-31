@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# © 2026 aiaiaiai · aiaiaiai.org
+# Runs the live worker's image beside the bot's image with a stand-in for OKX and no network.
+set -euo pipefail
+name="okx-live-test-$$"
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || :
+  docker volume rm "$name-ipc" "$name-state" >/dev/null 2>&1 || :
+}
+trap cleanup EXIT
+docker build -t okx-live-test live
+docker volume create "$name-ipc"
+docker volume create "$name-state"
+stand_in='
+import http.client, io, json, runpy
+REPLIES = {
+    "/api/v5/account/config": [dict(uid="12345", acctLv="1", perm="read_only,trade", enableSpotBorrow=False)],
+    "/api/v5/asset/balances": [dict(ccy="USDT", availBal="20")],
+    "/api/v5/account/balance": [dict(details=[])],
+}
+class Okx:
+    def __init__(self, *args, **kwargs): pass
+    def request(self, method, path, *args): self.path = path.split("?")[0]
+    def getresponse(self):
+        reply = io.BytesIO(json.dumps(dict(code="0", data=REPLIES[self.path])).encode())
+        reply.status = 200
+        return reply
+    def close(self): pass
+http.client.HTTPSConnection = Okx
+runpy.run_path("/app/worker.py", run_name="__main__")
+'
+worker() {
+  docker run -d --network none --name "$name" --security-opt no-new-privileges:true \
+    -v "$name-ipc:/run/live" -v "$name-state:/state" \
+    -e LIVE_ENABLED=yes -e LIVE_CHAT=123 -e LIVE_UID=12345 -e LIVE_CAP_USDT=50 \
+    -e LIVE_KEY=fake -e LIVE_SECRET=fake -e LIVE_PASSPHRASE=fake \
+    okx-live-test python3 -c "$stand_in"
+  for _ in {1..15}; do
+    if docker exec "$name" python3 probe.py; then return; fi
+    sleep 1
+  done
+  docker logs "$name"
+  exit 1
+}
+bot() {
+  docker run --rm --network none -v "$name-ipc:/run/live:ro" 0xda-market-bot \
+    ruby -Ilib -rzero_x_da/market/telegram_bot/live_spot -e '
+      live = ZeroXDA::Market::TelegramBot::LiveSpot.new(chat: "123", socket: "/run/live/worker.sock", telegram: nil, market: nil)
+      abort "wrong wallet" unless live.request(123, { "action" => "wallet" }).fetch("funding") == "20"
+      abort "the bot holds a key or the state" if ENV["LIVE_KEY"] || File.exist?("/state/live.db")
+      begin
+        File.write("/run/live/write", "forbidden")
+        abort "bot has write access"
+      rescue Errno::EROFS, Errno::EACCES
+      end
+    '
+}
+worker
+bot
+# A killed worker leaves its socket behind; the next one must replace it and keep its state.
+docker rm -f "$name"
+worker
+bot

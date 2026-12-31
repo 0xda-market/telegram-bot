@@ -34,3 +34,5 @@ RELEASE_SHA="${RELEASE_SHA:-0000000000000000000000000000000000000000}" \
 docker build --tag 0xda-market-bot .
 
 bash bin/test-okx-demo-worker
+
+bash bin/test-okx-live-worker
