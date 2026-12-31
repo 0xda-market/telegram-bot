@@ -12,7 +12,7 @@ require_relative "trading_lab_api"
 module ZeroXDA::Market::TelegramBot
   class LiveSpot
     FIELDS = { "wallet" => [], "fund" => ["amount"], "buy" => ["amount"],
-               "sell" => ["amount"], "confirm" => %w[code id] }.freeze
+               "sell" => ["amount"], "stop" => [], "confirm" => %w[code id] }.freeze
 
     def initialize(chat:, socket:, telegram:, market:)
       raise ArgumentError unless chat.match?(/\A[1-9]\d{1,17}\z/) && socket.start_with?("/")
@@ -32,7 +32,7 @@ module ZeroXDA::Market::TelegramBot
       end
       begin
         result = rpc(body)
-        if %w[fund buy sell].include?(action)
+        if %w[fund buy sell stop].include?(action)
           code = result.delete("code")
           notify("#{result.fetch('summary')}\nКод на 60 с · #{code}\nВведіть лише в Mini App, якщо ви створили запит.")
         end
@@ -43,14 +43,12 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def deliver
-      event = rpc("action" => "poll")
-      return if event.empty?
-
       authorized = @market.active_users.any? do |user|
         attrs = user.fetch("attributes")
         attrs["role"] == "admin" && attrs["status"] == "active" && attrs["telegram_user_id"].to_s == @chat
       end
-      return unless authorized
+      event = rpc("action" => "poll", "authorized" => authorized)
+      return if !authorized || event.empty?
 
       notify(event.fetch("message"))
       rpc("action" => "ack", "id" => event.fetch("id"))

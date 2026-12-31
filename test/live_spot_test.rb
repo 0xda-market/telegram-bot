@@ -35,12 +35,20 @@ class LiveSpotTest < Minitest::Test
     assert_includes @messages.first[:text], "014567"
   end
 
+  def test_stop_takes_no_amount_and_its_code_stays_in_chat
+    assert_raises(ArgumentError) { @live.request(34, { "action" => "stop", "amount" => "10" }) }
+    assert_empty @calls
+    refute @live.request(34, { "action" => "stop" }).key?("code")
+    assert_includes @messages.first[:text], "014567"
+  end
+
   def test_ack_only_after_delivery_to_active_admin
     @live.deliver
     assert_empty @messages
-    assert_equal ["poll"], @calls.map { |c| c["action"] }
+    assert_equal [{ "action" => "poll", "authorized" => false }], @calls
     @users << { "attributes" => { "telegram_user_id" => 34, "role" => "admin", "status" => "active" } }
     @live.deliver
+    assert_equal true, @calls[1]["authorized"]
     assert_includes @messages.first[:text], "filled"
     assert_equal({ "action" => "ack", "id" => "order" }, @calls.last)
   end

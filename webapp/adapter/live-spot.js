@@ -26,6 +26,13 @@ export function mountLiveSpot(document, transport, locale) {
     content.replaceChildren(node("p", `Funding · ${data.funding} USDT`),
       node("p", `Trading · ${data.usdt} USDT · ${data.btc} BTC`),
       node("p", t("Залишок ліміту за 24 год", "Remaining 24h allowance") + ` · ${data.remaining} USDT`), reload());
+    if (data.stopping) {
+      content.append(node("p", t("Зупиняємо: продаємо BTC і повертаємо USDT у Funding. Результат надійде в бот.",
+        "Stopping: selling BTC and returning USDT to Funding. Watch the bot for the result.")));
+      return;
+    }
+    content.append(button(t("Стоп: продати BTC і повернути все у Funding", "Stop: sell BTC and return all to Funding"),
+      () => run({ action: "stop" })));
     if (data.last) {
       const [id, result] = data.last;
       content.append(node("p", result || t("Очікуємо OKX · ", "Waiting for OKX · ") + id));
@@ -53,8 +60,8 @@ export function mountLiveSpot(document, transport, locale) {
         return run({ action, amount: value });
       }));
     }
-    content.append(node("p", t("Перекази, купівлі й продажі мають спільний ліміт. Якщо його вичерпано, продати можна в OKX.",
-      "Transfers, buys and sells share the limit. If exhausted, sell directly in OKX.")), form);
+    content.append(node("p", t("Перекази, купівлі й продажі мають спільний ліміт. Стоп працює і без ліміту.",
+      "Transfers, buys and sells share the limit. Stop works without it.")), form);
   }
 
   function review(data) {
