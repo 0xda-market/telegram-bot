@@ -12,6 +12,27 @@ function createElement(tag) {
   };
 }
 
+test("stop stays available while an order is unresolved and hides entries while it runs", async () => {
+  const calls = [];
+  let stopping = false;
+  const root = mountLiveSpot({ createElement }, { async liveSpot(body) {
+    calls.push(body);
+    return body.action === "stop" ? { id: "fixed", summary: "STOP" }
+      : { remaining: "0", btc: "1", usdt: "0", funding: "0", last: ["key", null], stopping };
+  } }, "en");
+  const find = text => root.all().find(el => el.textContent === text);
+  const stop = "Stop: sell BTC and return all to Funding";
+  await find("Refresh balance").onclick();
+  assert.equal(find("Buy BTC"), undefined);
+  await find(stop).onclick();
+  assert.ok(find("Confirm with real funds"));
+  assert.deepEqual(calls.at(-1), { action: "stop" });
+  stopping = true;
+  await find("Back").onclick();
+  assert.equal(find(stop), undefined);
+  assert.equal(find("Buy BTC"), undefined);
+});
+
 test("live review requires a code and a lost response never retries", async () => {
   const calls = [];
   const root = mountLiveSpot({ createElement }, { async liveSpot(body) {

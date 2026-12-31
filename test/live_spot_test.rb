@@ -35,6 +35,13 @@ class LiveSpotTest < Minitest::Test
     assert_includes @messages.first[:text], "014567"
   end
 
+  def test_stop_takes_no_amount_and_its_code_stays_in_chat
+    assert_raises(ArgumentError) { @live.request(34, { "action" => "stop", "amount" => "10" }) }
+    assert_empty @calls
+    refute @live.request(34, { "action" => "stop" }).key?("code")
+    assert_includes @messages.first[:text], "014567"
+  end
+
   def test_ack_only_after_delivery_to_active_admin
     @live.deliver
     assert_empty @messages
