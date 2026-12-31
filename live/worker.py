@@ -26,8 +26,8 @@ ORDER_REJECTIONS = REFUSED_AT_ENTRY | {
     "51000", "51005", "51006", "51007", "51008", "51010", "51015", "51020", "51021", "51022", "51024", "51116",
     "51120", "51121", "51122", "51127", "51131", "51136", "51137", "51138", "51155", "51203"}
 TRANSFER_REJECTIONS = REFUSED_AT_ENTRY | {"58101", "58116", "58129", "58350"}
-# OKX refuses a request signed over 30 s ago, so an older one can no longer arrive.
-SETTLED = 60
+# Manual recovery window, deliberately shorter than the order and transfer history windows.
+SETTLED, RELEASE_LIMIT = 60, 6 * 86400
 # A stop gives up after this many requests or seconds and says what is left.
 STEPS, PATIENCE = 20, 3600
 
@@ -86,15 +86,17 @@ def api(route, params=None, write=False, public=False):
                     and row["sCode"] in ORDER_REJECTIONS):
                 raise Rejected(row["sCode"])
         refusals = {"asset/transfer": TRANSFER_REJECTIONS, "trade/order": REFUSED_AT_ENTRY}
-        if write and data["code"] in refusals.get(route, ()) and not data.get("data"):
+        if write and data["code"] in refusals.get(route, ()) and data.get("data") == []:
             raise Rejected(data["code"])
         check(response.status == 200)
-        if not write and route == "trade/order" and data["code"] == "51603":
-            raise Unknown(data["code"])
-        if route == "asset/transfer-state" and (data["code"].startswith("58") and data["code"] != "58102"
-                                                or data["code"] == "0" and not data["data"]):
-            raise Unknown(data["code"])
-        check(data["code"] == "0")
+        # An empty successful transfer lookup is only a candidate for owner review.
+        # 58xxx errors include service failures and bad parameters.
+        if not write and data.get("data") == []:
+            if route == "trade/order" and data["code"] == "51603":
+                raise Unknown("51603")
+            if route == "asset/transfer-state" and data["code"] == "0":
+                raise Unknown("empty")
+        check(data["code"] == "0" and isinstance(data["data"], list))
         return data["data"]
     finally:
         conn.close()
@@ -110,6 +112,7 @@ class Pilot:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS owner(uid,chat,started);
             CREATE TABLE IF NOT EXISTS orders(id PRIMARY KEY,created,amount,request,result);
+            CREATE TABLE IF NOT EXISTS release_candidates(id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS stops(id PRIMARY KEY,created,steps DEFAULT 0,result);
             CREATE TABLE IF NOT EXISTS events(id PRIMARY KEY,message,sent DEFAULT 0);
         """)
@@ -156,12 +159,12 @@ class Pilot:
                      sz=plain(size), px=plain(price), clOrdId=key),
                 f"{side.upper()} {plain(size)} BTC · IOC @ {plain(price)} · {plain(size*price)} USDT")
 
-    def prepare(self, action, amount=None):
+    def prepare(self, action, amount=None, id=None):
         check(time.monotonic() >= self.next_quote)
         self.next_quote = time.monotonic() + 5
         self.quote = None
         if action == "release":
-            key, summary = self.releasable()
+            key, summary = self.releasable(id)
             return self.offer(key, amount, "release", summary)
         check(action in ("buy", "sell", "fund", "stop") and not self.stopping())
         key = secrets.token_hex(16)
@@ -198,7 +201,7 @@ class Pilot:
         _, _, deadline, amount, request, summary = quote
         check(time.monotonic() < deadline)
         if request == "release":
-            check(self.releasable() == (key, summary))
+            check(self.releasable(key) == (key, summary) and time.monotonic() < deadline)
             message = f"{summary} · закрито вручну як невиконаний"
             self.finish(key, message)
             return {"result": message}
@@ -210,22 +213,33 @@ class Pilot:
         check(not self.pending() and D(amount) <= self.remaining())
         return self.submit(key, amount, request, summary)
 
-    def releasable(self):
-        """The unresolved request, if OKX says now that it has no such request. The owner decides the rest."""
-        row = self.db.execute("SELECT id,request,created FROM orders WHERE result IS NULL").fetchone()
-        check(row and time.time() - row[2] >= SETTLED)
-        req = json.loads(row[1])
+    def acknowledge(self, key):
+        # A later lookup miss cannot erase evidence of acceptance, even after restart.
+        with self.db:
+            self.db.execute("DELETE FROM release_candidates WHERE id=?", (key,))
+
+    def releasable(self, key):
+        row = self.db.execute("""
+            SELECT request,created FROM orders WHERE id=? AND result IS NULL
+            AND id IN (SELECT id FROM release_candidates)
+        """, (key,)).fetchone()
+        check(row and SETTLED <= time.time() - row[1] < RELEASE_LIMIT)
+        req = json.loads(row[0])
         try:
-            self.outcome(row[0], req)
+            self.outcome(key, req)
         except Unknown as error:
+            check(SETTLED <= time.time() - row[1] < RELEASE_LIMIT)
             size = f" {req['sz']} BTC @ {req['px']}" if "sz" in req else ""
-            return row[0], f"{self.title(req)}{size} · OKX не знає цього запиту ({error}) · {row[0]}"
+            lookup = "порожня відповідь щодо переказу" if "clientId" in req else f"ордер не знайдено ({error})"
+            resume = " · Стоп продовжиться автоматично" if self.stopping() else ""
+            return key, f"{self.title(req)}{size} · OKX · {lookup} · {key}{resume}"
         check(False)
 
     def submit(self, key, amount, request, summary, stop=None):
         # Commit before dispatch. Even a crash before the write requires reconciliation.
         with self.db:
             self.db.execute("INSERT INTO orders VALUES(?,?,?,?,NULL)", (key, time.time(), amount, json.dumps(request)))
+            self.db.execute("INSERT INTO release_candidates VALUES(?)", (key,))
             if stop:
                 self.db.execute("UPDATE stops SET steps=steps+1 WHERE id=?", (stop,))
             else:
@@ -238,6 +252,8 @@ class Pilot:
             return {"result": message}
         except Exception:
             print("OKX submission unknown", flush=True)
+        else:
+            self.acknowledge(key)
         return {"pending": key}
 
     def advance(self):
@@ -307,6 +323,7 @@ class Pilot:
         if "clientId" in req:
             row, = self.api("asset/transfer-state", {"clientId": key})
             check(all(row[k] == req[k] for k in ("clientId", "ccy", "from", "to")))
+            self.acknowledge(key)
             check(number(row["amt"]) == number(req["amt"]))
             if row["state"] not in ("success", "failed"):
                 return None
@@ -314,6 +331,7 @@ class Pilot:
         else:
             row, = self.api("trade/order", {"instId": PAIR, "clOrdId": key})
             check(all(row[k] == req[k] for k in ("instId", "clOrdId", "side", "tdMode", "ordType")))
+            self.acknowledge(key)
             if row["state"] not in ("filled", "canceled"):
                 return None
             size = number(row["accFillSz"])
@@ -325,6 +343,7 @@ class Pilot:
 
     def finish(self, key, message):
         with self.db:
+            self.db.execute("DELETE FROM release_candidates WHERE id=?", (key,))
             self.db.execute("UPDATE orders SET result=? WHERE id=?", (message, key))
             self.db.execute("UPDATE events SET sent=1 WHERE id IN (?,?)", (key, key+"unknown"))
             self.event(key+"done", message + " · " + key)

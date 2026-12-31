@@ -12,7 +12,7 @@ require_relative "trading_lab_api"
 module ZeroXDA::Market::TelegramBot
   class LiveSpot
     FIELDS = { "wallet" => [], "fund" => ["amount"], "buy" => ["amount"],
-               "sell" => ["amount"], "stop" => [], "release" => [], "confirm" => %w[code id] }.freeze
+               "sell" => ["amount"], "stop" => [], "release" => ["id"], "confirm" => %w[code id] }.freeze
 
     def initialize(chat:, socket:, telegram:, market:)
       raise ArgumentError unless chat.match?(/\A[1-9]\d{1,17}\z/) && socket.start_with?("/")

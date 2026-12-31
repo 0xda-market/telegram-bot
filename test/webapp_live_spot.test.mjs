@@ -31,7 +31,7 @@ test("stop stays available while an order is unresolved and hides entries while 
   stopping = true;
   await find("Back").onclick();
   await find("I checked OKX: not executed").onclick();
-  assert.deepEqual(calls.at(-1), { action: "release" });
+  assert.deepEqual(calls.at(-1), { action: "release", id: "key" });
   assert.equal(find("Confirm with real funds"), undefined);
   assert.ok(find("Close as not executed"));
   await find("Back").onclick();

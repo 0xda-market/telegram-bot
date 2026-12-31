@@ -36,11 +36,15 @@ class LiveSpotTest < Minitest::Test
   end
 
   def test_stop_and_release_take_no_amount_and_their_codes_stay_in_chat
+    assert_raises(ArgumentError) { @live.request(34, { "action" => "release" }) }
     %w[stop release].each do |action|
       @calls.clear
       assert_raises(ArgumentError) { @live.request(34, { "action" => action, "amount" => "10" }) }
       assert_empty @calls
-      refute @live.request(34, { "action" => action }).key?("code")
+      body = { "action" => action }
+      body["id"] = "order" if action == "release"
+      refute @live.request(34, body).key?("code")
+      assert_equal body, @calls.last
       assert_includes @messages.last[:text], "014567"
     end
     assert_equal 2, @messages.size

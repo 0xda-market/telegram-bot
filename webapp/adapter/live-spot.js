@@ -31,7 +31,7 @@ export function mountLiveSpot(document, transport, locale) {
       content.append(node("p", t("Очікуємо OKX · ", "Waiting for OKX · ") + data.last[0]),
         node("p", t("Якщо відповіді немає понад хвилину, перевірте історію ордерів і переказів в OKX.",
           "If there is no answer after a minute, check the order and transfer history in OKX.")),
-        button(t("Я перевірив в OKX: не виконано", "I checked OKX: not executed"), () => run({ action: "release" })));
+        button(t("Я перевірив в OKX: не виконано", "I checked OKX: not executed"), () => run({ action: "release", id: data.last[0] })));
     }
     if (data.stopping) {
       content.append(node("p", t("Зупиняємо: продаємо BTC і повертаємо USDT у Funding. Результат надійде в бот.",
@@ -102,8 +102,8 @@ export function mountLiveSpot(document, transport, locale) {
       content.replaceChildren(node("p", body.action === "confirm"
         ? t("Статус невідомий. Перевірте OKX перед новою дією.", "Status unknown. Check OKX before another action.")
         : body.action === "release"
-          ? t("Закрити не можна: OKX знає цей запит, не відповіла або не минула хвилина. Оновіть баланс і спробуйте ще раз.",
-            "Cannot close: OKX knows this request, did not answer, or a minute has not passed. Refresh and try again.")
+          ? t("Закриття недоступне. Оновіть баланс і звірте запит з історією OKX.",
+            "Cannot close this request. Refresh and check your OKX history.")
           : t("Перевірте баланс, ліміт і мінімум OKX. Якщо сесії понад 10 хв, перевідкрийте Mini App.",
           "Check balance, cap and OKX minimum. Reopen the Mini App after 10 minutes.")), reload());
     } finally {
