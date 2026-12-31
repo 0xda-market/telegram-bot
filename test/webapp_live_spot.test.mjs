@@ -18,6 +18,7 @@ test("stop stays available while an order is unresolved and hides entries while 
   const root = mountLiveSpot({ createElement }, { async liveSpot(body) {
     calls.push(body);
     return body.action === "stop" ? { id: "fixed", summary: "STOP" }
+      : body.action === "release" ? { id: "key", summary: "BUY" }
       : { remaining: "0", btc: "1", usdt: "0", funding: "0", last: ["key", null], stopping };
   } }, "en");
   const find = text => root.all().find(el => el.textContent === text);
@@ -28,6 +29,11 @@ test("stop stays available while an order is unresolved and hides entries while 
   assert.ok(find("Confirm with real funds"));
   assert.deepEqual(calls.at(-1), { action: "stop" });
   stopping = true;
+  await find("Back").onclick();
+  await find("I checked OKX: not executed").onclick();
+  assert.deepEqual(calls.at(-1), { action: "release" });
+  assert.equal(find("Confirm with real funds"), undefined);
+  assert.ok(find("Close as not executed"));
   await find("Back").onclick();
   assert.equal(find(stop), undefined);
   assert.equal(find("Buy BTC"), undefined);

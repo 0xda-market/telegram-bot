@@ -8,7 +8,7 @@ import unittest
 from decimal import Decimal as D
 from unittest.mock import patch
 
-from worker import Pilot, PAIR, Rejected, STEPS, api
+from worker import Pilot, PAIR, Rejected, STEPS, Unknown, api
 
 
 class LiveTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class LiveTest(unittest.TestCase):
                 self.fill(params)
             raise TimeoutError
         if self.result is None and route in ("trade/order", "asset/transfer-state"):
-            raise ValueError("unknown")
+            raise Unknown("51603")
         return {
             "account/config": [self.config],
             "account/balance": [dict(details=[dict(ccy="USDT", availBal=self.usdt), dict(ccy="BTC", availBal=self.btc)])],
@@ -127,6 +127,67 @@ class LiveTest(unittest.TestCase):
                 self.assertTrue(self.pilot.pending())
                 self.assertEqual(1, len(self.writes))
 
+    def release(self, later):
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=later):
+            quote = self.call("release")
+            return quote, self.call("confirm", id=quote["id"], code=quote["code"])
+
+    def test_owner_releases_only_what_okx_does_not_know(self):
+        now = time.time()
+        with self.assertRaises(ValueError):
+            self.release(now)
+        self.pilot.next_quote = 0
+        request = self.submit("buy")
+        self.result = None
+        with self.assertRaises(ValueError):
+            self.release(now+30)
+        known = [dict(request, state="live"), dict(request, state="filled", accFillSz=request["sz"], avgPx="1", fee="0", feeCcy="BTC")]
+        for self.result in known:
+            with self.assertRaises(ValueError):
+                self.release(now+90)
+        self.result = None
+        exchange = self.pilot.api
+        def busy(route, *args, **kwargs):
+            if route == "trade/order":
+                raise TimeoutError
+            return exchange(route, *args, **kwargs)
+        self.pilot.api = busy
+        with self.assertRaises(TimeoutError):
+            self.release(now+90)
+        self.pilot.api = exchange
+        self.assertTrue(self.pilot.pending())
+        quote, done = self.release(now+90)
+        self.assertEqual(request["clOrdId"], quote["id"])
+        self.assertIn("OKX не знає цього запиту (51603)", quote["summary"])
+        self.assertIn("закрито вручну", done["result"])
+        self.assertIsNone(self.pilot.pending())
+        self.assertIn("закрито вручну", self.messages(1)[0])
+        self.assertEqual("15", self.call("wallet")["remaining"])
+        self.assertEqual(1, len(self.writes))
+
+    def test_a_late_answer_beats_a_release(self):
+        request = self.submit("buy")
+        self.result = None
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=time.time()+90):
+            quote = self.call("release")
+            self.result = dict(request, state="live")
+            with self.assertRaises(ValueError):
+                self.call("confirm", id=quote["id"], code=quote["code"])
+        self.assertTrue(self.pilot.pending())
+
+    def test_release_lets_a_waiting_stop_go_on(self):
+        self.submit("fund")
+        self.stop()
+        self.result = None
+        self.call("poll")
+        self.assertEqual(1, len(self.writes))
+        self.release(time.time()+90)
+        self.assertTrue(self.pilot.stopping())
+        self.call("poll")
+        self.assertEqual("sell", self.writes[-1][1]["side"])
+
     def test_stop_expires_while_pending_without_unlocking_the_write(self):
         self.submit("buy")
         self.stop()
@@ -215,15 +276,25 @@ class LiveTest(unittest.TestCase):
                 ("trade/order", True, dict(code="1", data=[order]), Rejected),
                 ("trade/order", True, dict(code="1", data=[dict(order, sCode="51008")]), Rejected),
                 ("asset/transfer", True, dict(code="58116", data=[]), Rejected),
-                ("trade/order", False, dict(code="51603", data=[]), ValueError),
+                ("trade/order", True, dict(code="1", data=[dict(order, sCode="51131")]), Rejected),
+                ("trade/order", True, dict(code="1", data=[dict(order, sCode="51149")]), ValueError),
+                ("trade/order", True, dict(code="50037", data=[]), Rejected),
+                ("trade/order", True, dict(code="50110", data=[], status=401), Rejected),
+                ("asset/transfer", True, dict(code="50011", data=[], status=429), Rejected),
+                ("trade/order", True, dict(code="50004", data=[], status=400), ValueError),
+                ("asset/transfer", True, dict(code="50013", data=[], status=429), ValueError),
+                ("asset/transfer", True, dict(code="58124", data=[]), ValueError),
+                ("trade/order", False, dict(code="50110", data=[], status=401), ValueError),
+                ("trade/order", False, dict(code="51603", data=[]), Unknown),
+                ("asset/transfer-state", False, dict(code="0", data=[]), Unknown),
                 ("trade/order", True, dict(code="1", data=[dict(order, clOrdId="b")]), ValueError),
                 ("trade/order", True, dict(code="1", data=[dict(order, sCode="51016")]), ValueError),
-                ("asset/transfer-state", False, dict(code="58116", data=[]), ValueError),
-                ("asset/transfer-state", False, dict(code="58129", data=[]), ValueError),
+                ("asset/transfer-state", False, dict(code="58116", data=[]), Unknown),
+                ("asset/transfer-state", False, dict(code="58129", data=[]), Unknown),
                 ("asset/transfer-state", False, dict(code="58102", data=[]), ValueError),
                 ("trade/order", False, dict(code="50013", data=[]), ValueError)]:
             response = connection.return_value.getresponse.return_value
-            response.status, response.read.return_value = 200, json.dumps(reply).encode()
+            response.status, response.read.return_value = reply.get("status", 200), json.dumps(reply).encode()
             with self.subTest(route=route, reply=reply), self.assertRaises(error) as raised:
                 api(route, {"clOrdId": "a"}, write=write)
             self.assertIs(error, type(raised.exception))

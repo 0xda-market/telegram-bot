@@ -26,6 +26,13 @@ export function mountLiveSpot(document, transport, locale) {
     content.replaceChildren(node("p", `Funding · ${data.funding} USDT`),
       node("p", `Trading · ${data.usdt} USDT · ${data.btc} BTC`),
       node("p", t("Залишок ліміту за 24 год", "Remaining 24h allowance") + ` · ${data.remaining} USDT`), reload());
+    const stuck = data.last && !data.last[1];
+    if (stuck) {
+      content.append(node("p", t("Очікуємо OKX · ", "Waiting for OKX · ") + data.last[0]),
+        node("p", t("Якщо відповіді немає понад хвилину, перевірте історію ордерів і переказів в OKX.",
+          "If there is no answer after a minute, check the order and transfer history in OKX.")),
+        button(t("Я перевірив в OKX: не виконано", "I checked OKX: not executed"), () => run({ action: "release" })));
+    }
     if (data.stopping) {
       content.append(node("p", t("Зупиняємо: продаємо BTC і повертаємо USDT у Funding. Результат надійде в бот.",
         "Stopping: selling BTC and returning USDT to Funding. Watch the bot for the result.")));
@@ -33,11 +40,8 @@ export function mountLiveSpot(document, transport, locale) {
     }
     content.append(button(t("Стоп: продати BTC і повернути все у Funding", "Stop: sell BTC and return all to Funding"),
       () => run({ action: "stop" })));
-    if (data.last) {
-      const [id, result] = data.last;
-      content.append(node("p", result || t("Очікуємо OKX · ", "Waiting for OKX · ") + id));
-      if (!result) return;
-    }
+    if (stuck) return;
+    if (data.last) content.append(node("p", data.last[1]));
     content.append(node("p", t("Для зовнішнього депозиту відкрийте OKX → Активи → Поповнити → USDT. Звірте акаунт і мережу.",
       "For external deposits open OKX → Assets → Deposit → USDT. Check the account and network.")));
     const form = node("div");
@@ -64,7 +68,7 @@ export function mountLiveSpot(document, transport, locale) {
       "Transfers, buys and sells share the limit. Stop works without it.")), form);
   }
 
-  function review(data) {
+  function review(data, release) {
     const label = node("label", t("Код із бота · 60 с", "Bot code · 60 s"));
     const code = node("input");
     code.inputMode = "numeric";
@@ -72,9 +76,10 @@ export function mountLiveSpot(document, transport, locale) {
     code.autocomplete = "off";
     label.append(code);
     content.replaceChildren(node("p", data.summary),
-      node("p", t("Звірте деталі в боті. Ордер може виконатися частково або не виконатися. Сума до комісій.",
+      node("p", release ? t("Підтвердьте, лише якщо в OKX цієї операції немає. Якщо вона виконалася, дочекайтеся відповіді.",
+        "Confirm only if OKX shows no such operation. If it was executed, wait for the answer.") : t("Звірте деталі в боті. Ордер може виконатися частково або не виконатися. Сума до комісій.",
         "Check details in the bot. Orders may fill partially or expire unfilled. Amount before fees.")), label,
-      button(t("Підтвердити за реальні кошти", "Confirm with real funds"), () => {
+      button(release ? t("Закрити як невиконаний", "Close as not executed") : t("Підтвердити за реальні кошти", "Confirm with real funds"), () => {
         if (/^\d{6}$/.test(code.value)) return run({ action: "confirm", id: data.id, code: code.value });
         code.focus();
       }), button(t("Назад", "Back"), refresh));
@@ -92,11 +97,14 @@ export function mountLiveSpot(document, transport, locale) {
       else if (body.action === "confirm") content.replaceChildren(
         node("p", t("Перевіряємо виконання. Результат надійде в бот.", "Checking execution. Watch the bot for the result.")),
         node("p", data.pending), reload());
-      else review(data);
+      else review(data, body.action === "release");
     } catch {
       content.replaceChildren(node("p", body.action === "confirm"
         ? t("Статус невідомий. Перевірте OKX перед новою дією.", "Status unknown. Check OKX before another action.")
-        : t("Перевірте баланс, ліміт і мінімум OKX. Якщо сесії понад 10 хв, перевідкрийте Mini App.",
+        : body.action === "release"
+          ? t("Закрити не можна: OKX знає цей запит, не відповіла або не минула хвилина. Оновіть баланс і спробуйте ще раз.",
+            "Cannot close: OKX knows this request, did not answer, or a minute has not passed. Refresh and try again.")
+          : t("Перевірте баланс, ліміт і мінімум OKX. Якщо сесії понад 10 хв, перевідкрийте Mini App.",
           "Check balance, cap and OKX minimum. Reopen the Mini App after 10 minutes.")), reload());
     } finally {
       busy = false;

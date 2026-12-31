@@ -20,14 +20,24 @@ PAIR = "BTC-USDT"
 CENT = D("0.01")
 # Only classify explicit validation failures on the original write. Lookup errors,
 # duplicate IDs and missing history cannot prove that no funds moved.
-ORDER_REJECTIONS = {"51000", "51005", "51006", "51007", "51008", "51010", "51015", "51020", "51021", "51022", "51024"}
-TRANSFER_REJECTIONS = {"58101", "58116", "58129"}
+# Rate limit, expired request, and a key, signature or IP that OKX does not accept.
+REFUSED_AT_ENTRY = {"50011", "50030", "50036", "50037", "50119", "50120"} | {str(n) for n in range(50100, 50115)}
+ORDER_REJECTIONS = REFUSED_AT_ENTRY | {
+    "51000", "51005", "51006", "51007", "51008", "51010", "51015", "51020", "51021", "51022", "51024", "51116",
+    "51120", "51121", "51122", "51127", "51131", "51136", "51137", "51138", "51155", "51203"}
+TRANSFER_REJECTIONS = REFUSED_AT_ENTRY | {"58101", "58116", "58129", "58350"}
+# OKX refuses a request signed over 30 s ago, so an older one can no longer arrive.
+SETTLED = 60
 # A stop gives up after this many requests or seconds and says what is left.
 STEPS, PATIENCE = 20, 3600
 
 
 class Rejected(Exception):
     """The venue definitively refused this write."""
+
+
+class Unknown(ValueError):
+    """OKX answered that it has no such request. Alone this is no proof that no funds moved."""
 
 
 def check(ok):
@@ -68,16 +78,22 @@ def api(route, params=None, write=False, public=False):
     try:
         conn.request(method, path, body, headers)
         response = conn.getresponse()
-        check(response.status in (200, 400))
+        check(response.status in (200, 400, 401, 429))
         data = json.loads(response.read(1_000_000))
         if write and route == "trade/order" and data["code"] == "1":
             row, = data["data"]
             if (row.get("clOrdId") == params["clOrdId"] and row.get("ordId") == ""
                     and row["sCode"] in ORDER_REJECTIONS):
                 raise Rejected(row["sCode"])
-        if write and route == "asset/transfer" and data["code"] in TRANSFER_REJECTIONS and data.get("data") == []:
+        refusals = {"asset/transfer": TRANSFER_REJECTIONS, "trade/order": REFUSED_AT_ENTRY}
+        if write and data["code"] in refusals.get(route, ()) and not data.get("data"):
             raise Rejected(data["code"])
         check(response.status == 200)
+        if not write and route == "trade/order" and data["code"] == "51603":
+            raise Unknown(data["code"])
+        if route == "asset/transfer-state" and (data["code"].startswith("58") and data["code"] != "58102"
+                                                or data["code"] == "0" and not data["data"]):
+            raise Unknown(data["code"])
         check(data["code"] == "0")
         return data["data"]
     finally:
@@ -144,6 +160,9 @@ class Pilot:
         check(time.monotonic() >= self.next_quote)
         self.next_quote = time.monotonic() + 5
         self.quote = None
+        if action == "release":
+            key, summary = self.releasable()
+            return self.offer(key, amount, "release", summary)
         check(action in ("buy", "sell", "fund", "stop") and not self.stopping())
         key = secrets.token_hex(16)
         if action == "stop":
@@ -166,6 +185,9 @@ class Pilot:
             check(0 < minimum <= size)
             check(size * price <= D(wallet["usdt"]) if action == "buy" else size <= D(wallet["btc"]))
             request, summary = self.order(key, action, size, price)
+        return self.offer(key, amount, request, summary)
+
+    def offer(self, key, amount, request, summary):
         code = f"{secrets.randbelow(1000000):06d}"
         self.quote = (key, code, time.monotonic()+60, amount, request, summary)
         return dict(id=key, summary=summary, code=code)
@@ -174,13 +196,31 @@ class Pilot:
         quote, self.quote = self.quote, None
         check(quote and quote[0] == key and secrets.compare_digest(quote[1], code))
         _, _, deadline, amount, request, summary = quote
-        check(not self.stopping() and time.monotonic() < deadline)
+        check(time.monotonic() < deadline)
+        if request == "release":
+            check(self.releasable() == (key, summary))
+            message = f"{summary} · закрито вручну як невиконаний"
+            self.finish(key, message)
+            return {"result": message}
+        check(not self.stopping())
         if request is None:
             with self.db:
                 self.db.execute("INSERT INTO stops(id,created) VALUES(?,?)", (key, time.time()))
             return {"pending": key}
         check(not self.pending() and D(amount) <= self.remaining())
         return self.submit(key, amount, request, summary)
+
+    def releasable(self):
+        """The unresolved request, if OKX says now that it has no such request. The owner decides the rest."""
+        row = self.db.execute("SELECT id,request,created FROM orders WHERE result IS NULL").fetchone()
+        check(row and time.time() - row[2] >= SETTLED)
+        req = json.loads(row[1])
+        try:
+            self.outcome(row[0], req)
+        except Unknown as error:
+            size = f" {req['sz']} BTC @ {req['px']}" if "sz" in req else ""
+            return row[0], f"{self.title(req)}{size} · OKX не знає цього запиту ({error}) · {row[0]}"
+        check(False)
 
     def submit(self, key, amount, request, summary, stop=None):
         # Commit before dispatch. Even a crash before the write requires reconciliation.
