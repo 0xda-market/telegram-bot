@@ -39,6 +39,9 @@ module ZeroXDA::Market::TelegramBot
         request = Rack::Request.new(environment)
         return redirect_to_index if request.get? && request.path_info == "/webapp"
         return bootstrap(request) if request.get? && request.path_info == "/webapp/bootstrap"
+        if request.post? && request.path_info == "/webapp/trading/live"
+          return post_document(200, @service.live_spot(init_data: init_data(request), body: request_document(request)))
+        end
         return paper_replay(request) if request.post? && request.path_info == "/webapp/trading/replays"
         if request.get? && request.path_info == "/webapp/trading/paper-bank"
           return json_document(200, @service.paper_bank(init_data: init_data(request)))

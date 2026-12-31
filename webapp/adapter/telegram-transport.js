@@ -318,6 +318,9 @@ export function createTelegramTransport({
     watchedTraders() { return requestResource("/trading/watch/traders"); },
     watchedPositions() { return requestResource("/trading/watch/positions"); },
     paperBank() { return requestResource("/trading/paper-bank"); },
+    liveSpot(body) {
+      return requestResource("/trading/live", { method: "POST", body: JSON.stringify(body) });
+    },
     quantBoard() { return requestResource("/trading/quant"); },
     setQuantAlerts(enabled) {
       return requestResource("/trading/quant/alerts", { method: "PUT", body: JSON.stringify({ enabled }) });

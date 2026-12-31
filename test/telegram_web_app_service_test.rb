@@ -428,6 +428,25 @@ class TelegramWebAppServiceTest < Minitest::Test
     assert_equal [[:set_budget, "owner-reference", "325.25"]], lab.calls.select { |call| call.first == :set_budget }
   end
 
+  def test_live_requires_fresh_verified_production_administrator
+    denied = ZeroXDA::Market::TelegramBot::PurchaseFlow::AccessDenied
+    live = Object.new
+    live.define_singleton_method(:request) { |id, body| [id, body] }
+    params = { init_data: "signed", body: { "action" => "wallet" } }
+    options = { environment: "production", market: AdminMarket.new, live_spot: live }
+    auth = Authentication.new
+    session = auth.verify("signed")
+    auth.define_singleton_method(:verify) { |_| session }
+    options[:authentication] = auth
+    session.auth_date = Time.now - 601
+    assert_raises(denied) { trading_service(**options).live_spot(**params) }
+    session.auth_date = Time.now
+    [{ market: Market.new }, { environment: "development" }, { live_spot: nil }].each do |change|
+      assert_raises(denied) { trading_service(**options.merge(change)).live_spot(**params) }
+    end
+    assert_equal [99, params[:body]], trading_service(**options).live_spot(**params)["data"]
+  end
+
   def test_quant_board_is_for_administrators_and_exposes_only_documented_fields
     summary = { "trades" => 1, "wins" => 1, "break_even_wins" => 1, "net_pnl" => "1.0", "luck" => 4.9 }
     lab = TradingLab.new
