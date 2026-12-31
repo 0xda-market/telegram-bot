@@ -2,14 +2,29 @@
  * The BTC paper experiment: a card in Trading Lab and its detail screen.
  * Information only, so it stays on solid surfaces (FLUID-DESIGN.md).
  */
-.quant-card { position: relative; }
+.quant-card,
+.quant-dialog {
+  /* The shared red falls under 4.5:1 on its own tint. */
+  --quant-loss: #e0726b;
+  --quant-tint: rgb(160 166 179 / 0.16);
+  --quant-recorded: #5f7fae;
+  font-size: 0.875rem;
+  line-height: 1.3125rem;
+}
+.quant-card { position: relative; gap: var(--space-4); }
+.quant-card p { line-height: 1.25rem; }
 .quant-card p,
-.quant-screen p { font-size: 0.875rem; line-height: 1.45; text-wrap: pretty; overflow-wrap: anywhere; }
-.quant-card > .quant-chip { justify-self: start; }
+.quant-screen p { text-wrap: pretty; overflow-wrap: anywhere; }
+.quant-card h3,
+.quant-section h3 { line-height: 1.5rem; letter-spacing: -0.01em; }
 
-.quant-row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2) var(--space-3); }
-.quant-row > :last-child { text-align: right; }
-.quant-row b { font-variant-numeric: tabular-nums; }
+.quant-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.quant-hero { display: grid; gap: 2px; }
+.quant-muted,
+.quant-caption { color: var(--text-secondary); }
+.quant-hero > .quant-muted,
+.quant-caption { font-variant-numeric: tabular-nums; }
+.quant-screen .quant-caption { font-size: 0.8125rem; line-height: 1.125rem; }
 
 .quant-open,
 .quant-back {
@@ -23,13 +38,14 @@
   background: none;
   text-align: left;
 }
-.quant-open { margin-block: -10px; font-weight: 700; letter-spacing: -0.01em; }
-/* The whole card opens the detail screen. Other controls stay above this layer. */
+.quant-open { margin-block: -10px; font-weight: 700; letter-spacing: inherit; }
+.quant-open > .quant-icon { color: var(--text-secondary); }
+/* The whole card opens the detail screen. */
 .quant-open::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-plane); }
 .quant-open:focus-visible { outline: 0; }
 .quant-open:focus-visible::after { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
-.quant-card > .trading-copy-action { position: relative; }
 .quant-back { justify-self: start; padding-right: var(--space-3); color: var(--text-secondary); }
+:is(.quant-card, .quant-refresh) > .trading-copy-action { font-size: 0.9375rem; line-height: 1.25rem; }
 
 .quant-icon {
   flex: none;
@@ -42,62 +58,91 @@
   stroke-linejoin: round;
 }
 
-.quant-card .quant-amount,
-.quant-screen .quant-amount { font-size: 2.375rem; line-height: 1.1; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
-.quant-screen .quant-amount.is-large { font-size: 2.75rem; }
+.quant-hero > .quant-amount { font-size: 2.375rem; line-height: 2.625rem; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.quant-hero > .quant-amount.is-large { font-size: 2.75rem; line-height: 3.125rem; }
 .quant-amount > span { font-size: 1rem; font-weight: 600; letter-spacing: 0; color: var(--text-secondary); }
-.quant-muted { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.quant-strong { font-weight: 600; }
-.quant-text { display: grid; gap: var(--space-2); }
+.quant-amount.is-large > span { font-size: 1.0625rem; }
 
 .quant-chip,
-.quant-status { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; line-height: 18px; white-space: nowrap; }
-.quant-chip { padding: 5px 10px 5px 8px; border-radius: var(--radius-pill); background: rgb(160 166 179 / 0.16); font-weight: 600; }
-.quant-chip.is-above { color: var(--semantic-success); }
-.quant-chip.is-below { color: var(--semantic-danger); }
-.quant-status { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.quant-status { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; line-height: 1.125rem; white-space: nowrap; }
+.quant-chip { padding: 5px 10px 5px 8px; border-radius: var(--radius-pill); background: var(--quant-tint); font-weight: 600; }
+.quant-chips { display: flex; }
+.quant-status { color: var(--text-secondary); }
 .quant-status > i { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--semantic-success); }
+.quant-status.is-done > .quant-icon,
+.quant-chip.is-above,
+.quant-amount.is-above,
+.quant-trade .is-gain { color: var(--semantic-success); }
+.quant-status.is-bad,
+.quant-chip.is-below,
+.quant-amount.is-below,
+.quant-trade .is-loss { color: var(--quant-loss); }
 .quant-status.is-warn { color: var(--semantic-pending); }
-.quant-status.is-bad { color: var(--semantic-danger); }
+.quant-chip.is-above { background: rgb(63 185 132 / 0.14); }
+.quant-chip.is-below { background: rgb(224 114 107 / 0.14); }
 
+.quant-verdict { display: grid; justify-items: start; gap: var(--space-2); }
 .quant-note { display: flex; gap: 10px; padding: var(--space-3); border: 1px solid var(--semantic-pending); border-radius: var(--radius-control); background: var(--surface-recessed); }
-.quant-note.is-bad { border-color: var(--semantic-danger); }
+.quant-note > p { line-height: 1.25rem; }
 .quant-note > .quant-icon { margin-top: 3px; color: var(--semantic-pending); }
-.quant-note.is-bad > .quant-icon { color: var(--semantic-danger); }
+.quant-note.is-bad { border-color: var(--quant-loss); }
+.quant-note.is-bad > .quant-icon { color: var(--quant-loss); }
 
+.quant-bar { display: flex; gap: 3px; }
+.quant-bar > span { flex: 1; height: 20px; border-radius: 3px; overflow: hidden; background: rgb(255 255 255 / 0.1); }
+.quant-bar i { display: block; height: 100%; background: var(--text-secondary); }
+.quant-bar.is-trades i { background: var(--accent); }
+.quant-bar.is-days > span { height: 6px; }
 .quant-progress { display: grid; gap: var(--space-2); }
-.quant-card .quant-progress .quant-row { font-size: 0.8125rem; color: var(--text-secondary); }
+.quant-progress > p { display: flex; justify-content: space-between; gap: var(--space-3); font-size: 0.8125rem; line-height: 1.125rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.quant-progress > p > :first-child { flex: none; }
+.quant-progress > p > :last-child { text-align: right; }
+
+/* The first load. The groups are as high as what they stand for. */
+.quant-bones { display: grid; align-content: start; gap: var(--space-3); height: 76px; }
+.quant-bone,
+.quant-bones > i { height: 12px; border-radius: 6px; background: var(--edge-hairline); }
+.quant-bone { width: 76px; height: 14px; }
+.quant-bones.is-hero { align-content: center; gap: 9px; height: 64px; }
+.quant-bones.is-hero > :first-child { width: 190px; height: 34px; border-radius: 8px; }
+.quant-bones.is-hero > :last-child { width: 230px; }
+.quant-bones.is-scale { height: 52px; }
+.quant-bones.is-scale > i { height: 32px; }
+.quant-bones.is-verdict > :first-child { width: 148px; height: 28px; border-radius: 14px; }
+.quant-bones.is-verdict > :last-child { width: 64%; }
+.quant-bones.is-progress { height: 32px; }
+.quant-bones.is-progress > :first-child { height: 6px; border-radius: 3px; }
+.quant-bones.is-progress > :last-child { width: 50%; }
 
 /* Drawings. */
 .quant-scale,
-.quant-segments,
 .quant-chart,
-.quant-map { display: block; width: 100%; height: auto; font-variant-numeric: tabular-nums; }
-.quant-scale text,
-.quant-chart text,
-.quant-map text { font-size: 11.5px; fill: var(--text-secondary); }
-/* Labels stay readable where a grid line passes behind them. */
-.quant-chart text { paint-order: stroke; stroke: var(--surface-raised); stroke-width: 3; }
-.quant-axis,
+.quant-map { display: block; width: 100%; height: auto; }
+.quant-scale,
+.quant-chart { font-variant-numeric: tabular-nums; }
+:is(.quant-scale, .quant-chart, .quant-map) text { font-size: 12px; fill: var(--text-secondary); }
+:is(.quant-chart, .quant-map) .quant-small { font-size: 11px; }
+.quant-scale .quant-faint { fill: #8a92a1; }
+.quant-axis { stroke: rgb(255 255 255 / 0.12); }
 .quant-grid { stroke: var(--edge-hairline); }
+.quant-grid.is-zero { stroke: rgb(255 255 255 / 0.28); }
 .quant-middle { stroke: var(--text-secondary); stroke-opacity: 0.55; }
-.quant-zone { fill: var(--text-secondary); fill-opacity: 0.18; }
-.quant-zone.is-ahead { fill-opacity: 0.08; }
-.quant-dot { fill: var(--accent); stroke: var(--surface-raised); stroke-width: 2; }
+.quant-zone { fill: var(--text-secondary); fill-opacity: 0.17; }
+.quant-zone.is-ahead { fill-opacity: 0.07; }
+.quant-ahead { fill: none; stroke: var(--text-secondary); stroke-opacity: 0.6; stroke-dasharray: 3 4; }
 .quant-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .quant-cursor { stroke: var(--text-primary); stroke-opacity: 0.5; }
+.quant-dot { fill: var(--accent); stroke: var(--surface-raised); stroke-width: 2; }
 .is-above > .quant-dot { fill: var(--semantic-success); }
-.is-below > .quant-dot { fill: var(--semantic-danger); }
+.is-below > .quant-dot { fill: var(--quant-loss); }
 .is-off > .quant-dot { fill: var(--text-secondary); }
-.quant-track { fill: var(--edge-hairline); }
-.quant-fill { fill: var(--accent); }
-.quant-progress .quant-fill { fill: var(--text-secondary); }
-.quant-recorded { fill: var(--accent); fill-opacity: 0.6; }
+.quant-track { fill: rgb(255 255 255 / 0.07); }
+.quant-recorded { fill: var(--quant-recorded); }
 .quant-missed { fill: var(--semantic-pending); }
 
-.quant-plot { position: relative; }
-/* An invisible slider over the plot: touch, mouse and keyboard read any point of the line. */
-.quant-scrub { position: absolute; top: 0; left: 7%; width: 93%; height: 90%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+/* A sideways finger or a mouse reads any point of the line. The page still scrolls up and down. */
+.quant-plot { position: relative; cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.quant-scrub { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
 .quant-plot:has(.quant-scrub:focus-visible) { border-radius: var(--radius-control); outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-offset); }
 
 /* Detail screen. */
@@ -107,44 +152,85 @@
   gap: var(--space-4);
   max-width: 560px;
   margin: 0 auto;
-  padding: max(var(--space-3), env(safe-area-inset-top)) var(--space-3) max(var(--space-5), env(safe-area-inset-bottom));
+  padding: max(var(--space-3), env(safe-area-inset-top)) var(--space-3) max(32px, env(safe-area-inset-bottom));
 }
-.quant-page .trading-header { gap: var(--space-1); padding-top: var(--space-1); }
+.quant-page > .trading-header {
+  gap: 0;
+  padding: var(--space-1) var(--space-4) var(--space-4);
+  background: radial-gradient(circle at 100% 0%, var(--orb-track), transparent 62%), var(--surface-floating);
+}
+.quant-page > .trading-header h2 { font-size: 1.75rem; line-height: 2rem; }
+.quant-page > .trading-header p { margin-top: var(--space-2); }
 .quant-screen,
 .quant-refresh { display: grid; gap: var(--space-4); min-width: 0; }
 .quant-refresh:empty { display: none; }
 .quant-section { min-width: 0; }
-.quant-figures { display: flex; gap: var(--space-5); }
-.quant-screen .quant-figure { font-size: 1.5rem; line-height: 1.25; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.quant-model { display: grid; gap: 6px; padding: var(--space-3) 0; border-top: 1px solid var(--edge-hairline); }
-.quant-gap { padding: 10px 0; border-top: 1px solid var(--edge-hairline); font-size: 0.875rem; }
-.quant-gap > span { white-space: nowrap; color: var(--text-secondary); }
-.quant-legend { display: flex; flex-wrap: wrap; gap: 6px var(--space-4); color: var(--text-secondary); }
-.quant-legend > span { display: inline-flex; align-items: center; gap: 6px; }
-.quant-legend i { width: 10px; height: 12px; border-radius: 2px; background: var(--edge-hairline); }
-.quant-legend .is-recorded { background: var(--accent); opacity: 0.6; }
-.quant-legend .is-missed { background: var(--semantic-pending); }
+.quant-section.is-result { gap: 14px; }
+.quant-section.is-models { gap: 10px; }
+.quant-section.is-about { padding-block: var(--space-1); }
+
+.is-result > .quant-hero > .quant-muted { line-height: 1.25rem; }
+.is-result .quant-head > .quant-muted { line-height: 1.75rem; }
+.quant-text { display: grid; gap: var(--space-2); }
+.quant-strong { font-size: 1rem; line-height: 1.375rem; font-weight: 600; }
 
 .quant-fold { border-top: 1px solid var(--edge-hairline); }
+.quant-section.is-about > .quant-fold:first-child { border-top: 0; }
+.quant-section.is-about { gap: 0; }
 .quant-fold > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--target-min); font-weight: 600; cursor: pointer; list-style: none; }
 .quant-fold > summary::-webkit-details-marker { display: none; }
 .quant-fold > summary > .quant-icon { color: var(--text-secondary); transition: transform var(--motion-state) var(--ease-viscous); }
 .quant-fold[open] > summary > .quant-icon { transform: rotate(90deg); }
-.quant-section > div:first-child > .quant-fold:first-child { border-top: 0; }
 .quant-fold-body { display: grid; gap: 10px; padding-bottom: 14px; }
-.quant-trade > summary { min-height: 52px; font-weight: 400; }
-.quant-trade > summary b { font-weight: 600; font-variant-numeric: tabular-nums; }
-.quant-side { display: flex; padding: 7px; border-radius: var(--radius-pill); background: rgb(160 166 179 / 0.16); }
-.quant-trade-name { flex: 1; display: grid; }
-.quant-trade-name small { font-size: 0.8125rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.quant-trade .is-gain { color: var(--semantic-success); }
-.quant-trade .is-loss { color: var(--semantic-danger); }
-.quant-steps { display: grid; gap: 10px; margin: 0; padding-left: 1.25rem; font-size: 0.875rem; line-height: 1.45; }
+/* More rows of the same list stand as close as the first ones. */
+.quant-fold-body:has(> .quant-trade) { gap: 0; padding-bottom: 0; }
 
-.quant-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.quant-figures { display: flex; gap: var(--space-5); }
+.quant-figures .quant-figure { font-size: 1.5rem; line-height: 1.875rem; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.quant-trade > summary { gap: 10px; min-height: 52px; font-weight: 400; }
+.quant-trade > summary b { font-weight: 600; }
+.quant-trade > summary > b { font-variant-numeric: tabular-nums; }
+.quant-trade > .quant-fold-body { gap: 6px; padding-left: 38px; }
+.quant-side { display: flex; padding: 7px; border-radius: var(--radius-pill); background: var(--quant-tint); }
+.quant-trade-name { flex: 1; display: grid; }
+.quant-trade-name > b { line-height: 1.25rem; }
+.quant-trade-name > small { font-size: 0.8125rem; line-height: 1.125rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+.quant-model { display: grid; gap: 6px; padding: var(--space-3) 0; border-top: 1px solid var(--edge-hairline); }
+.quant-model > p:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+.quant-model b { font-weight: 600; }
+.quant-model b:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+.quant-legend { display: flex; flex-wrap: wrap; gap: 6px var(--space-4); color: var(--text-secondary); }
+.quant-screen .quant-legend { font-size: 0.8125rem; line-height: 1.125rem; }
+.quant-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.quant-legend i { width: 10px; height: 12px; border-radius: 2px; background: rgb(255 255 255 / 0.12); }
+.quant-legend .is-recorded { background: var(--quant-recorded); }
+.quant-legend .is-missed { background: var(--semantic-pending); }
+.quant-gap { display: flex; justify-content: space-between; gap: var(--space-3); padding: 10px 0; border-top: 1px solid var(--edge-hairline); }
+.quant-gap small { display: block; font-size: 0.8125rem; color: var(--text-secondary); }
+.quant-gap > span { white-space: nowrap; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+.quant-steps { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.quant-steps > li { position: relative; padding-left: 32px; counter-increment: step; }
+.quant-steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  width: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--quant-tint);
+  font-size: 0.75rem;
+  line-height: 22px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.quant-table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; line-height: 1.125rem; font-variant-numeric: tabular-nums; }
 .quant-table :is(th, td) { padding: var(--space-2) 0; text-align: right; font-weight: 400; }
-.quant-table th:first-child { text-align: left; }
-.quant-table thead th { color: var(--text-secondary); }
+.quant-table th:first-child { width: 34%; text-align: left; }
+.quant-table th:nth-child(2) { width: 16%; }
+.quant-table thead th { padding-top: 0; color: var(--text-secondary); }
 .quant-table tbody tr { border-top: 1px solid var(--edge-hairline); }
 
 @media (prefers-reduced-motion: reduce) {

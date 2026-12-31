@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mountQuantBoard } from "../webapp/adapter/quant-board.js";
-import { reasonKey } from "../webapp/adapter/quant-board-copy.js";
+import { quantCopy, reasonKey } from "../webapp/adapter/quant-board-copy.js";
 import { createTelegramHost } from "../webapp/adapter/telegram-host.js";
 
+process.env.TZ = "UTC";
+
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.attributes = {}; this.value = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.attributes = {}; this.style = {}; this.value = ""; }
   set textContent(value) { this.children = [value]; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
@@ -13,10 +15,13 @@ class Element {
   addEventListener(name, callback) { this.events[name] = callback; }
   showModal() { this.open = true; }
   close() { this.open = false; this.events.close?.(); }
+  getBoundingClientRect() { return { left: 0, width: 334 }; }
   all() { return [this, ...this.children.flatMap((child) => child.all?.() || [])]; }
-  find(className) { return this.all().find((element) => element.className?.split(" ").includes(className)); }
+  named(className) { return this.all().filter((element) => (element.className ?? element.attributes.class)?.split(" ").includes(className)); }
+  find(className) { return this.named(className)[0]; }
   text() { return this.children.map((child) => child.text?.() ?? child).join(" ").replace(/\s+/g, " "); }
 }
+const widths = (bar) => bar.children.map((part) => part.children[0].style.width);
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const summary = { trades: 40, wins: 30, break_even_wins: 29, net_pnl: "4.85", luck: 21.5 };
 function board(changes = {}) {
@@ -30,47 +35,78 @@ function board(changes = {}) {
     ...changes
   };
 }
+const main = (changes) => ({ models: { kalman_twap: { ...summary, ...changes } } });
+const nextWeek = { windows: { ...board().windows, last: "2027-01-04T16:20:00Z", due: 2040 }, week: { number: 2, ends_at: "2027-01-11T14:25:00Z" } };
 async function mount(answers, options = {}) {
   const events = {};
   const document = { visibilityState: "visible", createElement: (tag) => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     addEventListener: (name, callback) => { events[name] = callback; } };
   const transport = { async quantBoard() { const next = answers.length > 1 ? answers.shift() : answers[0]; if (next instanceof Error) throw next; return next; } };
-  const app = mountQuantBoard({ document, transport, locale: "en", ...options });
+  const app = mountQuantBoard({ document, transport, locale: "en", now: () => Date.parse("2026-12-31T14:30:00Z"), ...options });
   await settle();
-  return { ...app, again: async () => { events.visibilitychange(); await settle(); } };
+  return { ...app, document, again: async () => { events.visibilitychange(); await settle(); } };
 }
 
 test("the card puts the result next to the reach of luck and gives no verdict inside a week", async () => {
   const { root } = await mount([board()]);
-  assert.match(root.text(), /Recording.*\+4\.85 USDT on 100 USDT in 3 days, 40 trades.*Within luck.*−22 to \+22.*No verdict yet.*Day 3 of 7/);
+  assert.match(root.text(), /Recording \+4\.85 USDT on 100 USDT in 3 days, 40 trades.*Within luck.*−22 to \+22.*No verdict yet.*Day 3 of 7 the week ends on Mon 4 Jan/);
+  assert.deepEqual(widths(root.find("is-days")), ["100%", "100%", "100%", "0%", "0%", "0%", "0%"]);
 
-  const above = await mount([board({ models: { kalman_twap: { ...summary, net_pnl: "30" } } })]);
-  assert.match(above.root.text(), /Above the zone for now.*can leave the zone without any edge/);
+  const above = await mount([board(main({ net_pnl: "30" }))]);
+  assert.match(above.root.text(), /Above the zone for now We judge on Monday\. In mid-week the line leaves the zone upwards even without any edge, about one time in 13\./);
   assert.doesNotMatch(above.root.text(), /Beyond luck/);
+  assert.match((await mount([board(main({ net_pnl: "-30" }))])).root.text(), /Below the zone for now.*downwards even in pure guessing, about one time in 6\./);
+  // The odds are known for the first week only.
+  const later = { ...nextWeek, windows: { ...nextWeek.windows, due: 2700 } };
+  assert.match((await mount([board({ ...later, ...main({ net_pnl: "30" }) })])).root.text(), /upwards even without any edge\. Day 3 of 7 week 2 ends on Mon 11 Jan/);
 });
 
 test("few trades, silence, no record and an empty balance are named", async () => {
-  const early = await mount([board({ models: { kalman_twap: { ...summary, trades: 11 } } })]);
-  assert.match(early.root.text(), /11 of 30 trades until the first verdict.*it is noise/);
+  const early = await mount([board(main({ trades: 11 }))]);
+  assert.match(early.root.text(), /11 of 30 trades until the first verdict Too early to judge.*it is noise/);
+  assert.deepEqual(widths(early.root.find("is-trades")).map((width) => width === "100%"), Array.from({ length: 30 }, (_, index) => index < 11));
 
   const gaps = [{ from: "2026-12-31T14:25:00Z", windows: 3, reason: "incomplete spot series" }];
   const windows = { ...board().windows, lost_in_a_row: 3 };
-  assert.match((await mount([board({ windows, gaps })])).root.text(), /Silent since.*Missed in a row: 3 windows\. Reason: too few fresh BTC prices/);
-  assert.doesNotMatch((await mount([board({ windows, gaps, complete: false })])).root.text(), /Silent|Missed/);
+  assert.match((await mount([board({ windows, gaps })])).root.text(), /Silent since 14:25.*3 windows missed in a row: too few fresh BTC prices from OKX\. The recorder tries again/);
+  assert.match((await mount([board({ windows, gaps: [{ ...gaps[0], reason: null }] })])).root.text(), /the recorder left no trace of them\. It seems to have stopped/);
+  const scoring = await mount([board({ windows, gaps, complete: false })]);
+  assert.match(scoring.root.text(), /Still scoring.*The numbers will still grow/);
+  assert.doesNotMatch(scoring.root.text(), /Silent|missed/);
 
-  const none = await mount([{ complete: true, windows: { recorded: 0, rejected: 33 }, rejected_reasons: { 'unexpected frame "N"': 33 } }]);
-  assert.match(none.root.text(), /No records.*Rejected since the start: 33 windows.*unknown format/);
-  assert.equal(none.root.find("quant-open"), undefined);
-
-  assert.match((await mount([board({ models: { kalman_twap: { ...summary, net_pnl: "-99.3" } } })])).root.text(), /Out of money.*Almost no paper money/);
+  const low = await mount([board(main({ net_pnl: "-98", trades: 100, wins: 40 })),
+    board(main({ net_pnl: "-94", trades: 101, wins: 41 }))]);
+  assert.match(low.root.text(), /Low balance.*Below the zone for now.*Cheaper trades/);
+  assert.doesNotMatch(low.dialog.text(), /Worse than luck|result is clear/);
+  // A winning five-share fill costing 1 USDT fits the remaining 2 and returns 5.
+  await low.again();
+  assert.match(low.root.text(), /−94.00.*101 trades/);
+  assert.doesNotMatch(low.root.text(), /Low balance/);
 });
 
-test("the verdict of a finished week shows on the first day of the next one", async () => {
-  const { root } = await mount([board({
-    windows: { ...board().windows, last: "2027-01-04T16:20:00Z", due: 2040 }, week: { number: 2, ends_at: "2027-01-11T14:25:00Z" },
-    weeks: [{ ...summary, number: 1, trades: 90, net_pnl: "40", luck: 30, verdict: "above zero" }]
-  })]);
-  assert.match(root.text(), /\+40\.00 USDT on 100 USDT in 1 week, 90 trades.*Beyond luck.*next week has to repeat it.*Week 2, day 1 of 7/);
+test("without a recorded window the card and its screen give the reasons", async () => {
+  const empty = (reasons) => ({ ...board(), models: {}, windows: { recorded: 0, rejected: Object.values(reasons).reduce((sum, count) => sum + count, 0) }, rejected_reasons: reasons });
+  const { root, dialog } = await mount([empty({ 'unexpected frame "N"': 33 })]);
+  assert.match(root.text(), /No records 0 windows recorded 33 windows rejected since the start The reason is the same for all: OKX answers in a way the recorder does not expect\. This will not pass by itself.*Week not started/);
+  root.find("quant-open").events.click();
+  assert.match(dialog.text(), /33 windows rejected since the start\. The reason is the same.*How it works/);
+
+  const mixed = await mount([empty({ "late book": 3, "relay disconnected": 20, "connection refused": 9, "stale book": 1 })]);
+  assert.match(mixed.root.text(), /Most common reason: no connection to the OKX exchange/);
+  assert.match(mixed.dialog.text(), /There was no connection to the OKX exchange 29 windows Market prices arrived too late 4 windows/);
+  assert.match((await mount([empty({})])).root.text(), /No records 0 windows recorded waiting for the first one Week not started/);
+});
+
+test("the verdict of a finished week stays until the next trade, on both screens", async () => {
+  const weeks = [{ ...summary, number: 1, trades: 90, net_pnl: "40", luck: 30, verdict: "above zero" }];
+  const { root, dialog } = await mount([board({ ...nextWeek, weeks, ...main({ trades: 90, net_pnl: "40", luck: 30 }) })]);
+  assert.match(root.text(), /Week 1 recorded \+40\.00 USDT on 100 USDT in 1 week, 90 trades.*Beyond luck.*Now week 2 has to repeat it.*7 of 7 week 2 is next/);
+  assert.match(dialog.text(), /What you would have earned Beyond luck \+40\.00.*Week 1: beyond luck.*Weekly verdicts Week 1 · \+40\.00 Beyond luck/);
+
+  // The first trade of the new week makes the state now an ordinary mid-week state again.
+  const further = await mount([board({ ...nextWeek, weeks, ...main({ trades: 91, net_pnl: "41", luck: 30 }) })]);
+  assert.match(further.root.text(), /\+41\.00.*91 trades.*Above the zone for now/);
+  assert.match(further.dialog.text(), /What you would have earned Above the zone for now \+41\.00/);
 });
 
 test("the detail screen opens with Telegram's back control and explains a trade", async () => {
@@ -78,25 +114,55 @@ test("the detail screen opens with Telegram's back control and explains a trade"
   const { root, dialog } = await mount([board()], { host: { showBack(callback) { back = callback; return () => { back = null; }; } } });
   root.find("quant-open").events.click();
   assert.equal(dialog.open, true);
-  assert.match(dialog.text(), /Down at 85 ¢.*gave “down” 97%.*asked 85 ¢.*5 shares for 4\.25.*BTC closed lower: 5\.00 came back, \+0\.72 USDT/);
-  assert.match(dialog.text(), /Minute average · main.*Windows recorded: 860 of 864.*too few fresh BTC prices from OKX 4 windows/);
-
-  const range = dialog.find("quant-scrub");
-  range.value = "1";
-  range.events.input();
-  assert.match(dialog.text(), /−4\.80 USDT on 100 USDT · 1 trade · luck ±2/);
-  range.events.blur();
-  assert.match(dialog.text(), /What you would have earned Within luck \+4\.85/);
+  assert.match(dialog.text(), /Down at 85 ¢ 14:00–14:05 \+0\.72.*gave “down” 97%.*asked 85 ¢.*5 shares for 4\.25.*BTC closed lower: 5\.00 came back, \+0\.72 USDT/);
+  assert.match(dialog.text(), /Minute average · main \+4\.85.*Last price −3\.50.*860 windows of 864 recorded\..*Tue, 04:50–05:10 there was no connection to the OKX exchange 4 windows.*disagreed in 4 windows of 860/);
 
   back();
   assert.equal(dialog.open, false);
   assert.equal(back, null);
 });
 
-test("a failed refresh keeps the last state and says so; a first failure offers a retry", async () => {
+test("the slider and a pointer read the line hour by hour and let go of it", async () => {
+  const { dialog } = await mount([board()]);
+  const reading = () => dialog.find("is-result").children[0].text();
+  const now = reading();
+  assert.match(now, /What you would have earned Within luck \+4\.85 USDT on 100 USDT · 40 trades · luck ±22/);
+
+  // The trade of the window that opens at 15:00 belongs to the next hour.
+  const range = dialog.find("quant-scrub");
+  range.value = "1";
+  range.events.input();
+  assert.match(reading(), /Mon 28 Dec, 15:00 Too early to judge 0\.00 USDT on 100 USDT · 0 trades/);
+  range.value = "2";
+  range.events.input();
+  assert.match(reading(), /Mon 28 Dec, 16:00 Too early to judge −4\.80 USDT on 100 USDT · 1 trade · luck ±2/);
+  assert.equal(range.attributes["aria-valuetext"], "Mon 28 Dec, 16:00: −4.80 USDT, 1 trade");
+  range.events.blur();
+  assert.equal(reading(), now);
+
+  const plot = dialog.find("quant-plot");
+  plot.events.pointermove({ clientX: 32.5 });
+  assert.match(reading(), /Mon 28 Dec, 16:00 .*−4\.80/);
+  plot.events.pointermove({ clientX: 300 });
+  assert.equal(reading(), now);
+  plot.events.pointerdown({ clientX: 32.5 });
+  plot.events.pointerleave();
+  assert.equal(reading(), now);
+});
+
+test("older trades unfold ten at a time and the newest one is open", async () => {
+  const { dialog } = await mount([board({ trades: Array.from({ length: 27 }, () => board().trades[0]) })]);
+  const trades = dialog.find("is-trades");
+  assert.deepEqual(trades.named("quant-trade").map((row) => row.open === true), Array.from({ length: 27 }, (_, index) => index === 0));
+  assert.deepEqual(trades.text().match(/Show \d+ more/g), ["Show 10 more", "Show 10 more", "Show 2 more"]);
+});
+
+test("a failed refresh keeps the last state and says so; a first failure offers a retry", async (context) => {
+  const report = context.mock.method(console, "error", () => {});
   const stale = await mount([board(), new Error("down"), board()]);
   await stale.again();
-  assert.match(stale.root.text(), /Data as of.*\+4\.85.*Could not refresh.*Try again/);
+  assert.match(stale.root.text(), /Data as of 14:30 \+4\.85.*Could not refresh.*Try again/);
+  assert.equal(stale.root.find("quant-open"), undefined);
   await stale.again();
   assert.doesNotMatch(stale.root.text(), /Could not refresh/);
 
@@ -104,6 +170,76 @@ test("a failed refresh keeps the last state and says so; a first failure offers 
   assert.match(failed.root.text(), /temporarily unavailable.*Try again/);
   await failed.root.find("trading-copy-action").events.click();
   assert.match(failed.root.text(), /\+4\.85/);
+
+  // A document this version cannot draw is no lost connection, so the console has the cause.
+  const odd = await mount([board(), { ...board(), curve: null }]);
+  await odd.again();
+  assert.match(odd.root.text(), /Data as of 14:30 \+4\.85/);
+  assert.ok(report.mock.calls.at(-1).arguments[1] instanceof TypeError);
+});
+
+test("denial clears admin data and no new mount restores a shared snapshot", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const key = "0xda-market:quant";
+  const saved = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    removeItem: (name) => saved.delete(name), getItem: (name) => saved.get(name), setItem: (name, value) => saved.set(name, value)
+  } });
+  context.after(() => delete globalThis.localStorage);
+  for (const httpStatus of [401, 403]) {
+    const denied = Object.assign(new Error("denied"), { httpStatus });
+    saved.set(key, JSON.stringify({ at: 1, data: board() }));
+    const first = await mount([denied]);
+    assert.equal(saved.size, 0);
+    assert.doesNotMatch(first.root.text(), /4.85/);
+    const app = await mount([board(), board(), denied, new Error("offline")]);
+    app.root.find("quant-open").events.click();
+    await settle();
+    assert.match(app.dialog.text(), /4.85/);
+    await app.again();
+    assert.equal(app.dialog.open, false);
+    assert.equal(app.dialog.find("quant-screen").text(), "");
+    await app.again();
+    assert.doesNotMatch(app.root.text(), /4.85/);
+    assert.equal(saved.size, 0);
+  }
+});
+
+test("partial and offline week summaries cannot present verdicts", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const weeks = [{ ...summary, number: 1, verdict: "above zero" }];
+  const data = board({ ...nextWeek, weeks });
+  const app = await mount([{ ...data, complete: false }, data, new Error("offline")]);
+  function pending() {
+    for (const node of [app.root, app.dialog]) {
+      assert.doesNotMatch(node.text(), /beyond luck|weekly verdicts|week 1 recorded/i);
+      assert.equal(node.named("quant-chip").length, 0);
+    }
+  }
+  pending();
+  await app.again();
+  assert.match(app.root.text(), /Beyond luck/);
+  await app.again();
+  pending();
+});
+
+test("refresh every five minutes only while visible", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const app = await mount([], { transport: { quantBoard: async () => { calls++; return board(); } } });
+  app.root.isConnected = true;
+  context.mock.timers.tick(299_999);
+  assert.equal(calls, 1);
+  context.mock.timers.tick(1);
+  await settle();
+  assert.equal(calls, 2);
+  app.document.visibilityState = "hidden";
+  await app.again();
+  context.mock.timers.tick(600_000);
+  assert.equal(calls, 2);
+  app.document.visibilityState = "visible";
+  await app.again();
+  assert.equal(calls, 3);
 });
 
 test("an unchanged document does not rebuild the screen under the reader", async () => {
@@ -114,9 +250,19 @@ test("an unchanged document does not rebuild the screen under the reader", async
 });
 
 test("reasons of the recorder map to plain words", () => {
-  const known = { feed: "no index price for second N", format: 'unexpected frame "N"', late: "stale book", market: "HTTP N", other: "flat minute" };
+  const known = { link: "relay disconnected", feed: "no index price for second N", format: 'unexpected frame "N"', late: "stale book", market: "HTTP N", other: "flat minute", absent: null };
   for (const [key, reason] of Object.entries(known)) assert.equal(reasonKey(reason), key);
-  assert.equal(reasonKey(null), "unfinished");
+  for (const locale of ["uk", "en"]) for (const key of Object.keys(known)) assert.equal(quantCopy(locale).reasons[key].length, 2);
+});
+
+test("Ukrainian numbers take the preposition and the form that sound right", () => {
+  const t = quantCopy("uk-UA");
+  assert.deepEqual([[76, 101], [9, 12], [264, 346], [1682, 2214]].map(([wins, all]) => t.wonOf(wins, all).replace(/\s/g, " ")), ["76 зі 101", "9 із 12", "264 із 346", "1 682 із 2 214"]);
+  assert.match(t.recorded(841, 865), /^Записано 841 вікно з 865\./);
+  assert.match(t.recorded(716, 747), /^Записано 716 вікон із 747\./);
+  assert.match(t.limits(1, 841, "5")[1][1], /розійшлися в 1 вікні із 841/);
+  assert.match(t.outside("вівторок", true, true), /^Судимо у вівторок.* із зони вгору .* з 13\.$/);
+  assert.match(t.outside("понеділок", false, true), /^Судимо в понеділок.* із зони вниз .* з 6\.$/);
 });
 
 test("the host shows and removes Telegram's back control, and works without it", () => {
