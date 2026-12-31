@@ -18,24 +18,16 @@ from urllib.parse import urlencode
 
 PAIR = "BTC-USDT"
 CENT = D("0.01")
-# OKX refuses a request signed over 30 s ago, so nothing can still arrive after a minute. It keeps
-# filled orders for seven days and forgets only those canceled without a fill, after two hours.
-# Within this time an unknown order therefore bought or sold nothing.
-SETTLED, FORGOTTEN = 60, 6 * 86400
+# Only classify explicit validation failures on the original write. Lookup errors,
+# duplicate IDs and missing history cannot prove that no funds moved.
+ORDER_REJECTIONS = {"51000", "51005", "51006", "51007", "51008", "51010", "51015", "51020", "51021", "51022", "51024"}
+TRANSFER_REJECTIONS = {"58101", "58116", "58129"}
 # A stop gives up after this many requests or seconds and says what is left.
 STEPS, PATIENCE = 20, 3600
 
 
-class Refused(Exception):
-    """OKX answered with an error code. The request may still need a lookup."""
-
-
-class Rejected(Refused):
-    """Only explicit, definitive validation failures can release a pending request."""
-
-
-class Missing(Exception):
-    """OKX has no record of this request."""
+class Rejected(Exception):
+    """The venue definitively refused this write."""
 
 
 def check(ok):
@@ -76,22 +68,16 @@ def api(route, params=None, write=False, public=False):
     try:
         conn.request(method, path, body, headers)
         response = conn.getresponse()
-        check(response.status == 200)
+        check(response.status in (200, 400))
         data = json.loads(response.read(1_000_000))
         if write and route == "trade/order" and data["code"] == "1":
             row, = data["data"]
             if (row.get("clOrdId") == params["clOrdId"] and row.get("ordId") == ""
-                    and row["sCode"] in {"51000", "51008"}):
+                    and row["sCode"] in ORDER_REJECTIONS):
                 raise Rejected(row["sCode"])
-            raise Refused(row["sCode"])
-        if route == "asset/transfer-state":
-            # The reply for an unknown transfer is not documented, so absent() asks for more evidence.
-            if data["code"] == "0" and not data["data"] or data["code"].startswith("58") and data["code"] != "58102":
-                raise Missing
-        elif not write and route == "trade/order" and data["code"] == "51603":
-            raise Missing
-        if write and data["code"] != "0":
-            raise Refused(data["code"])
+        if write and route == "asset/transfer" and data["code"] in TRANSFER_REJECTIONS and data.get("data") == []:
+            raise Rejected(data["code"])
+        check(response.status == 200)
         check(data["code"] == "0")
         return data["data"]
     finally:
@@ -105,7 +91,6 @@ class Pilot:
         check(0 < self.cap <= 100 and all(re.fullmatch("[1-9][0-9]+", x) for x in (uid, chat)))
         self.quote = None
         self.next_quote = 0
-        self.refusals = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS owner(uid,chat,started);
             CREATE TABLE IF NOT EXISTS orders(id PRIMARY KEY,created,amount,request,result);
@@ -132,7 +117,7 @@ class Pilot:
                     usdt=amounts.get("USDT", "0"), btc=amounts.get("BTC", "0"))
 
     def pending(self):
-        return self.db.execute("SELECT id,request,created FROM orders WHERE result IS NULL").fetchone()
+        return self.db.execute("SELECT id,request FROM orders WHERE result IS NULL").fetchone()
 
     def stopping(self):
         return self.db.execute("SELECT id,steps,created FROM stops WHERE result IS NULL").fetchone()
@@ -165,7 +150,7 @@ class Pilot:
             # An exit must stay possible with the cap spent or an earlier request unresolved.
             wallet = self.balances()
             request = None
-            summary = f"СТОП · продати весь BTC ({wallet['btc']}) за ринковою ціною · увесь USDT Trading → Funding"
+            summary = f"СТОП · до 1 год без мінімальної ціни · весь доступний BTC (зараз {wallet['btc']}) → USDT · увесь доступний USDT Trading → Funding"
         else:
             check(not self.pending())
             budget = number(amount)
@@ -211,9 +196,6 @@ class Pilot:
             message = f"{summary} · OKX відхилила запит ({error})"
             self.finish(key, message)
             return {"result": message}
-        except Refused as error:
-            self.refusals[key] = str(error)
-            print(f"OKX refused the submission ({error})", flush=True)
         except Exception:
             print("OKX submission unknown", flush=True)
         return {"pending": key}
@@ -221,12 +203,14 @@ class Pilot:
     def advance(self):
         """One step of a confirmed stop: sell what the best bid takes, then return USDT to Funding."""
         stop = self.stopping()
-        if not stop or self.pending():
+        if not stop:
             return
         key, steps, created = stop
+        if self.expired(key, created) or self.pending():
+            return
         wallet = self.balances()
         btc, cash = D(wallet["btc"]), floor(D(wallet["usdt"]), CENT)
-        if (btc or cash) and (steps >= STEPS or time.time() - created > PATIENCE):
+        if (btc or cash) and steps >= STEPS:
             return self.stopped(key, f"СТОП не завершено · у Trading лишилось {wallet['btc']} BTC "
                                      f"і {wallet['usdt']} USDT · повторіть або завершіть в OKX")
         size = D(0)
@@ -243,8 +227,18 @@ class Pilot:
         else:
             request = {"ccy": "USDT", "amt": plain(cash), "from": "18", "to": "6", "clientId": step}
             summary = f"Trading → Funding · {plain(cash)} USDT"
+        if self.expired(key, created):
+            return
         # An exit does not spend the cap.
         self.submit(step, "0", request, summary, stop=key)
+
+    def expired(self, key, created):
+        if 0 <= time.time() - created < PATIENCE:
+            return False
+        pending = self.pending()
+        detail = f" · статус запиту {pending[0]} невідомий" if pending else ""
+        self.stopped(key, f"СТОП не завершено · час вичерпано{detail} · перевірте залишки в OKX")
+        return True
 
     def stopped(self, key, message):
         with self.db:
@@ -258,25 +252,10 @@ class Pilot:
         pending = self.pending()
         if not pending:
             return
-        key, raw, created = pending
-        req = json.loads(raw)
-        try:
-            message = self.outcome(key, req)
-        except Missing:
-            if not SETTLED <= time.time() - created < FORGOTTEN or not self.absent(req, created):
-                raise
-            reason = f" ({self.refusals[key]})" if key in self.refusals else ""
-            message = f"{self.title(req)} · OKX не прийняла запит{reason} · нічого не виконано"
+        key, raw = pending
+        message = self.outcome(key, json.loads(raw))
         if message:
             self.finish(key, message)
-
-    def absent(self, req, created):
-        """A transfer that OKX does not know must be missing from the Funding bills as well."""
-        if "clientId" not in req:
-            return True
-        bills = self.api("asset/bills", {"ccy": "USDT", "type": "131" if req["from"] == "6" else "130"})
-        return not any(int(row["ts"]) >= (created - SETTLED) * 1000 and
-                       D(row["balChg"]).copy_abs() == number(req["amt"]) for row in bills)
 
     def title(self, req):
         if "clientId" in req:
@@ -305,7 +284,6 @@ class Pilot:
             return message
 
     def finish(self, key, message):
-        self.refusals.pop(key, None)
         with self.db:
             self.db.execute("UPDATE orders SET result=? WHERE id=?", (message, key))
             self.db.execute("UPDATE events SET sent=1 WHERE id IN (?,?)", (key, key+"unknown"))
@@ -325,7 +303,12 @@ class Pilot:
             return {}
         self.verify()
         if action == "poll":
-            for task in (self.reconcile, self.advance, self.deposits):
+            tasks = [self.reconcile, self.deposits]
+            if args.get("authorized") is True:
+                tasks.insert(1, self.advance)
+            elif self.stopping():
+                self.stopped(self.stopping()[0], "СТОП не завершено · доступ відкликано · перевірте OKX")
+            for task in tasks:
                 try:
                     task()
                 except Exception:

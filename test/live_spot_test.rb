@@ -45,9 +45,10 @@ class LiveSpotTest < Minitest::Test
   def test_ack_only_after_delivery_to_active_admin
     @live.deliver
     assert_empty @messages
-    assert_equal ["poll"], @calls.map { |c| c["action"] }
+    assert_equal [{ "action" => "poll", "authorized" => false }], @calls
     @users << { "attributes" => { "telegram_user_id" => 34, "role" => "admin", "status" => "active" } }
     @live.deliver
+    assert_equal true, @calls[1]["authorized"]
     assert_includes @messages.first[:text], "filled"
     assert_equal({ "action" => "ack", "id" => "order" }, @calls.last)
   end

@@ -8,7 +8,7 @@ import unittest
 from decimal import Decimal as D
 from unittest.mock import patch
 
-from worker import Missing, Pilot, PAIR, Refused, Rejected, STEPS, api
+from worker import Pilot, PAIR, Rejected, STEPS, api
 
 
 class LiveTest(unittest.TestCase):
@@ -20,7 +20,6 @@ class LiveTest(unittest.TestCase):
         self.writes = []
         self.result = {}
         self.deposits = []
-        self.bills = []
         self.btc, self.usdt, self.settle = "0.001", "15", False
         self.restart()
 
@@ -35,7 +34,7 @@ class LiveTest(unittest.TestCase):
                 self.fill(params)
             raise TimeoutError
         if self.result is None and route in ("trade/order", "asset/transfer-state"):
-            raise Missing
+            raise ValueError("unknown")
         return {
             "account/config": [self.config],
             "account/balance": [dict(details=[dict(ccy="USDT", availBal=self.usdt), dict(ccy="BTC", availBal=self.btc)])],
@@ -43,7 +42,6 @@ class LiveTest(unittest.TestCase):
             "public/instruments": [dict(instId=PAIR, state="live", lotSz="0.00001", tickSz="0.1", minSz="0.0001")],
             "market/books": [dict(asks=[["50000"]], bids=[["49000"]], ts=int(time.time()*1000))],
             "asset/deposit-history": self.deposits,
-            "asset/bills": self.bills,
             "asset/transfer-state": [self.result],
             "trade/order": [self.result]
         }[route]
@@ -75,6 +73,8 @@ class LiveTest(unittest.TestCase):
         return seen
 
     def call(self, action, **args):
+        if action == "poll":
+            args.setdefault("authorized", True)
         return self.pilot.run("34", action, **args)
 
     def submit(self, action):
@@ -112,40 +112,52 @@ class LiveTest(unittest.TestCase):
         self.assertIsNone(self.pilot.pending())
         self.assertIn("51008", self.call("poll")["message"])
 
-    def test_refused_order_is_released_once_okx_cannot_know_it(self):
-        q = self.call("buy", amount="10")
-        def refuse(*args, **kwargs):
-            if kwargs.get("write"):
-                raise Refused("51020")
-            return self.exchange(*args, **kwargs)
-        self.pilot.api = refuse
-        self.assertIn("pending", self.call("confirm", id=q["id"], code=q["code"]))
-        self.result = None
-        now = time.time()
-        with patch("worker.time.time", return_value=now+30):
-            self.call("poll")
-            self.assertTrue(self.pilot.pending())
-        with patch("worker.time.time", return_value=now+7*86400):
-            with self.assertRaises(Missing):
-                self.pilot.reconcile()
-            self.assertTrue(self.pilot.pending())
-        with patch("worker.time.time", return_value=now+61):
-            self.pilot.reconcile()
-        self.assertIsNone(self.pilot.pending())
-        self.assertIn("(51020) · нічого не виконано", self.call("wallet")["last"][1])
+    def test_timeout_and_missing_history_never_release_or_repeat(self):
+        for action in ("fund", "buy"):
+            with self.subTest(action=action):
+                self.path += action
+                self.restart()
+                self.writes.clear()
+                self.submit(action)
+                self.stop()
+                self.restart()
+                self.result = None
+                with patch("worker.time.time", return_value=time.time()+90):
+                    self.call("poll")
+                self.assertTrue(self.pilot.pending())
+                self.assertEqual(1, len(self.writes))
 
-    def test_unknown_transfer_stays_locked_while_a_bill_matches(self):
-        self.submit("fund")
-        self.result = None
-        later = time.time()+61
-        self.bills = [dict(ts=str(int(time.time()*1000)), balChg="-10")]
-        with patch("worker.time.time", return_value=later):
-            with self.assertRaises(Missing):
-                self.pilot.reconcile()
-            self.assertTrue(self.pilot.pending())
-            self.bills = [dict(ts="1", balChg="-10"), dict(ts=str(int(later*1000)), balChg="-9")]
-            self.pilot.reconcile()
+    def test_stop_expires_while_pending_without_unlocking_the_write(self):
+        self.submit("buy")
+        self.stop()
+        with patch("worker.time.time", return_value=time.time()+3601):
+            self.call("poll")
+        self.assertIsNone(self.pilot.stopping())
+        self.assertTrue(self.pilot.pending())
+        self.assertEqual(1, len(self.writes))
+
+    def test_revocation_cancels_stop_and_still_reconciles(self):
+        req = self.submit("buy")
+        self.stop()
+        self.result = dict(req, state="canceled", accFillSz="0")
+        self.call("poll", authorized=False)
+        self.call("poll")
         self.assertIsNone(self.pilot.pending())
+        self.assertIsNone(self.pilot.stopping())
+        self.assertEqual(1, len(self.writes))
+
+    def test_slow_market_lookup_cannot_extend_authority(self):
+        self.stop()
+        now = time.time()
+        with patch("worker.time.time", return_value=now) as clock:
+            def slow_market(side):
+                clock.return_value = now + 3601
+                return D(49000), D("0.00001"), D("0.0001")
+
+            with patch.object(self.pilot, "market", slow_market):
+                self.pilot.advance()
+        self.assertFalse(self.writes)
+        self.assertIsNone(self.pilot.stopping())
 
     def test_stop_sells_everything_and_returns_usdt_beyond_the_cap(self):
         self.pilot.db.execute("INSERT INTO orders VALUES('old',?,'25','{}','done')", (time.time(),))
@@ -197,15 +209,17 @@ class LiveTest(unittest.TestCase):
 
     @patch.dict("os.environ", LIVE_KEY="key", LIVE_PASSPHRASE="phrase", LIVE_SECRET="secret")
     @patch("worker.http.client.HTTPSConnection")
-    def test_api_tells_refused_missing_and_busy_apart(self, connection):
+    def test_only_original_validated_refusals_release_the_lock(self, connection):
         order = dict(clOrdId="a", ordId="", sCode="51020")
         for route, write, reply, error in [
-                ("trade/order", True, dict(code="1", data=[order]), Refused),
+                ("trade/order", True, dict(code="1", data=[order]), Rejected),
                 ("trade/order", True, dict(code="1", data=[dict(order, sCode="51008")]), Rejected),
-                ("asset/transfer", True, dict(code="58116", data=[]), Refused),
-                ("trade/order", False, dict(code="51603", data=[]), Missing),
-                ("asset/transfer-state", False, dict(code="0", data=[]), Missing),
-                ("asset/transfer-state", False, dict(code="58129", data=[]), Missing),
+                ("asset/transfer", True, dict(code="58116", data=[]), Rejected),
+                ("trade/order", False, dict(code="51603", data=[]), ValueError),
+                ("trade/order", True, dict(code="1", data=[dict(order, clOrdId="b")]), ValueError),
+                ("trade/order", True, dict(code="1", data=[dict(order, sCode="51016")]), ValueError),
+                ("asset/transfer-state", False, dict(code="58116", data=[]), ValueError),
+                ("asset/transfer-state", False, dict(code="58129", data=[]), ValueError),
                 ("asset/transfer-state", False, dict(code="58102", data=[]), ValueError),
                 ("trade/order", False, dict(code="50013", data=[]), ValueError)]:
             response = connection.return_value.getresponse.return_value

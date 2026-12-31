@@ -43,14 +43,12 @@ module ZeroXDA::Market::TelegramBot
     end
 
     def deliver
-      event = rpc("action" => "poll")
-      return if event.empty?
-
       authorized = @market.active_users.any? do |user|
         attrs = user.fetch("attributes")
         attrs["role"] == "admin" && attrs["status"] == "active" && attrs["telegram_user_id"].to_s == @chat
       end
-      return unless authorized
+      event = rpc("action" => "poll", "authorized" => authorized)
+      return if !authorized || event.empty?
 
       notify(event.fetch("message"))
       rpc("action" => "ack", "id" => event.fetch("id"))
