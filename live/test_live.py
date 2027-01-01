@@ -1,4 +1,4 @@
-# © 2026 aiaiaiai · aiaiaiai.org
+# © 2026–2027 aiaiaiai · aiaiaiai.org
 # SPDX-License-Identifier: MIT
 
 import json
@@ -8,7 +8,7 @@ import unittest
 from decimal import Decimal as D
 from unittest.mock import patch
 
-from worker import Pilot, PAIR, Rejected, STEPS, api
+from worker import Pilot, PAIR, Rejected, STEPS, Unknown, api
 
 
 class LiveTest(unittest.TestCase):
@@ -34,7 +34,7 @@ class LiveTest(unittest.TestCase):
                 self.fill(params)
             raise TimeoutError
         if self.result is None and route in ("trade/order", "asset/transfer-state"):
-            raise ValueError("unknown")
+            raise Unknown("51603" if route == "trade/order" else "empty")
         return {
             "account/config": [self.config],
             "account/balance": [dict(details=[dict(ccy="USDT", availBal=self.usdt), dict(ccy="BTC", availBal=self.btc)])],
@@ -127,6 +127,159 @@ class LiveTest(unittest.TestCase):
                 self.assertTrue(self.pilot.pending())
                 self.assertEqual(1, len(self.writes))
 
+    def release(self, later):
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=later):
+            quote = self.call("release", id=(self.pilot.pending() or ["missing"])[0])
+            return quote, self.call("confirm", id=quote["id"], code=quote["code"])
+
+    def test_owner_releases_only_what_okx_does_not_know(self):
+        now = time.time()
+        with self.assertRaises(ValueError):
+            self.release(now)
+        self.pilot.next_quote = 0
+        request = self.submit("buy")
+        self.result = None
+        with self.assertRaises(ValueError):
+            self.release(now+30)
+        self.result = None
+        exchange = self.pilot.api
+        def busy(route, *args, **kwargs):
+            if route == "trade/order":
+                raise TimeoutError
+            return exchange(route, *args, **kwargs)
+        self.pilot.api = busy
+        with self.assertRaises(TimeoutError):
+            self.release(now+90)
+        self.pilot.api = exchange
+        self.assertTrue(self.pilot.pending())
+        quote, done = self.release(now+90)
+        self.assertEqual(request["clOrdId"], quote["id"])
+        self.assertIn("ордер не знайдено (51603)", quote["summary"])
+        self.assertIn("закрито вручну", done["result"])
+        self.assertIsNone(self.pilot.pending())
+        self.assertIn("закрито вручну", self.messages(1)[0])
+        self.assertEqual("15", self.call("wallet")["remaining"])
+        self.assertEqual(1, len(self.writes))
+
+    def test_known_request_cannot_be_released_after_history_disappears(self):
+        now = time.time()
+        request = self.submit("buy")
+        known = [dict(request, state="live"), dict(request, state="filled", accFillSz=request["sz"], avgPx="1", fee="0", feeCcy="BTC")]
+        for self.result in known:
+            with self.assertRaises(ValueError):
+                self.release(now+90)
+        self.restart()
+        self.result = None
+        with self.assertRaises(ValueError):
+            self.release(now+90)
+        self.assertTrue(self.pilot.pending())
+
+    def test_accepted_transfer_survives_restart_and_empty_lookup(self):
+        original = self.exchange
+        def accept(route, params=None, write=False, **kwargs):
+            if write:
+                return [dict(transId="123", clientId=params["clientId"])]
+            return original(route, params, **kwargs)
+        self.pilot.api = accept
+        q = self.call("fund", amount="10")
+        self.call("confirm", id=q["id"], code=q["code"])
+        self.restart()
+        self.result = None
+        with self.assertRaises(ValueError):
+            self.release(time.time()+90)
+        self.assertTrue(self.pilot.pending())
+
+    @patch.dict("os.environ", LIVE_KEY="key", LIVE_PASSPHRASE="phrase", LIVE_SECRET="secret")
+    @patch("worker.http.client.HTTPSConnection")
+    def test_processing_transfer_blocks_release_and_stop_retry_after_restart(self, connection):
+        response = connection.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"code":"58124","data":[],"msg":"Transfer processing, transfer id:123"}'
+
+        def exchange(route, params=None, write=False, **kwargs):
+            if write:
+                self.writes.append((route, params))
+                return api(route, params, write=True)
+            return self.exchange(route, params, **kwargs)
+
+        self.btc = "0"
+        self.pilot.api = exchange
+        self.stop()
+        self.call("poll")
+        (route, request), = self.writes
+        self.assertEqual("asset/transfer", route)
+        self.restart()
+        self.result = None
+        self.call("poll")
+        with self.assertRaises(ValueError):
+            self.release(time.time()+90)
+        self.call("poll")
+        self.assertEqual(request["clientId"], self.pilot.pending()[0])
+        self.assertEqual(1, len(self.writes))
+        self.fill(request)
+        self.call("poll")
+        self.assertIsNone(self.pilot.pending())
+        self.assertIsNone(self.pilot.stopping())
+
+    def test_pre_upgrade_pending_request_requires_reconciliation(self):
+        request = self.submit("buy")
+        self.pilot.db.execute("DROP TABLE release_candidates")
+        self.pilot.db.commit()
+        self.restart()
+        self.result = None
+        with self.assertRaises(ValueError):
+            self.release(time.time()+90)
+        self.result = dict(request, state="canceled", accFillSz="0")
+        self.call("poll")
+        self.assertIsNone(self.pilot.pending())
+
+    def test_stale_wallet_or_expired_history_cannot_release(self):
+        self.submit("buy")
+        self.result = None
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=time.time()+90), self.assertRaises(ValueError):
+            self.call("release", id="stale")
+        with self.assertRaises(ValueError):
+            self.release(time.time()+7*86400)
+        self.assertTrue(self.pilot.pending())
+
+    def test_poll_between_preview_and_code_preserves_evidence(self):
+        request = self.submit("buy")
+        self.result = None
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=time.time()+90):
+            quote = self.call("release", id=request["clOrdId"])
+            self.result = dict(request, state="live")
+            self.call("poll")
+            self.result = None
+            with self.assertRaises(ValueError):
+                self.call("confirm", id=quote["id"], code=quote["code"])
+        self.assertTrue(self.pilot.pending())
+
+    def test_a_late_answer_beats_a_release(self):
+        request = self.submit("buy")
+        self.result = None
+        self.pilot.next_quote = 0
+        with patch("worker.time.time", return_value=time.time()+90):
+            quote = self.call("release", id=(self.pilot.pending() or ["missing"])[0])
+            self.result = dict(request, state="live")
+            with self.assertRaises(ValueError):
+                self.call("confirm", id=quote["id"], code=quote["code"])
+        self.assertTrue(self.pilot.pending())
+
+    def test_release_lets_a_waiting_stop_go_on(self):
+        self.submit("fund")
+        self.stop()
+        self.result = None
+        self.call("poll")
+        self.assertEqual(1, len(self.writes))
+        quote, _ = self.release(time.time()+90)
+        self.assertIn("Стоп продовжиться автоматично", quote["summary"])
+        self.assertTrue(self.pilot.stopping())
+        self.call("poll")
+        self.assertEqual("sell", self.writes[-1][1]["side"])
+
     def test_stop_expires_while_pending_without_unlocking_the_write(self):
         self.submit("buy")
         self.stop()
@@ -215,15 +368,30 @@ class LiveTest(unittest.TestCase):
                 ("trade/order", True, dict(code="1", data=[order]), Rejected),
                 ("trade/order", True, dict(code="1", data=[dict(order, sCode="51008")]), Rejected),
                 ("asset/transfer", True, dict(code="58116", data=[]), Rejected),
-                ("trade/order", False, dict(code="51603", data=[]), ValueError),
+                ("trade/order", True, dict(code="1", data=[dict(order, sCode="51131")]), Rejected),
+                ("trade/order", True, dict(code="1", data=[dict(order, sCode="51149")]), ValueError),
+                ("trade/order", True, dict(code="50037", data=[]), Rejected),
+                ("trade/order", True, dict(code="50110", data=[], status=401), Rejected),
+                ("asset/transfer", True, dict(code="50011", data=[], status=429), Rejected),
+                ("trade/order", True, dict(code="50004", data=[], status=400), ValueError),
+                ("asset/transfer", True, dict(code="50013", data=[], status=429), ValueError),
+                ("asset/transfer-state", False, dict(code="58124", data=[]), ValueError),
+                ("trade/order", False, dict(code="50110", data=[], status=401), ValueError),
+                ("trade/order", False, dict(code="51603", data=[]), Unknown),
+                ("asset/transfer-state", False, dict(code="0", data=[]), Unknown),
                 ("trade/order", True, dict(code="1", data=[dict(order, clOrdId="b")]), ValueError),
                 ("trade/order", True, dict(code="1", data=[dict(order, sCode="51016")]), ValueError),
                 ("asset/transfer-state", False, dict(code="58116", data=[]), ValueError),
                 ("asset/transfer-state", False, dict(code="58129", data=[]), ValueError),
+                ("asset/transfer-state", False, dict(code="58103", data=[]), ValueError),
+                ("asset/transfer-state", False, dict(code="0", data=None), ValueError),
+                ("trade/order", False, dict(code="51603", data=[order]), ValueError),
+                ("trade/order", True, dict(code="50037"), ValueError),
+                ("asset/transfer", True, dict(code="58116", data={}), ValueError),
                 ("asset/transfer-state", False, dict(code="58102", data=[]), ValueError),
                 ("trade/order", False, dict(code="50013", data=[]), ValueError)]:
             response = connection.return_value.getresponse.return_value
-            response.status, response.read.return_value = 200, json.dumps(reply).encode()
+            response.status, response.read.return_value = reply.get("status", 200), json.dumps(reply).encode()
             with self.subTest(route=route, reply=reply), self.assertRaises(error) as raised:
                 api(route, {"clOrdId": "a"}, write=write)
             self.assertIs(error, type(raised.exception))
