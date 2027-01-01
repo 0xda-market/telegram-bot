@@ -1,4 +1,4 @@
-# © 2026 aiaiaiai · aiaiaiai.org
+# © 2026–2027 aiaiaiai · aiaiaiai.org
 # SPDX-License-Identifier: MIT
 
 import json
@@ -190,6 +190,38 @@ class LiveTest(unittest.TestCase):
             self.release(time.time()+90)
         self.assertTrue(self.pilot.pending())
 
+    @patch.dict("os.environ", LIVE_KEY="key", LIVE_PASSPHRASE="phrase", LIVE_SECRET="secret")
+    @patch("worker.http.client.HTTPSConnection")
+    def test_processing_transfer_blocks_release_and_stop_retry_after_restart(self, connection):
+        response = connection.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"code":"58124","data":[],"msg":"Transfer processing, transfer id:123"}'
+
+        def exchange(route, params=None, write=False, **kwargs):
+            if write:
+                self.writes.append((route, params))
+                return api(route, params, write=True)
+            return self.exchange(route, params, **kwargs)
+
+        self.btc = "0"
+        self.pilot.api = exchange
+        self.stop()
+        self.call("poll")
+        (route, request), = self.writes
+        self.assertEqual("asset/transfer", route)
+        self.restart()
+        self.result = None
+        self.call("poll")
+        with self.assertRaises(ValueError):
+            self.release(time.time()+90)
+        self.call("poll")
+        self.assertEqual(request["clientId"], self.pilot.pending()[0])
+        self.assertEqual(1, len(self.writes))
+        self.fill(request)
+        self.call("poll")
+        self.assertIsNone(self.pilot.pending())
+        self.assertIsNone(self.pilot.stopping())
+
     def test_pre_upgrade_pending_request_requires_reconciliation(self):
         request = self.submit("buy")
         self.pilot.db.execute("DROP TABLE release_candidates")
@@ -343,7 +375,7 @@ class LiveTest(unittest.TestCase):
                 ("asset/transfer", True, dict(code="50011", data=[], status=429), Rejected),
                 ("trade/order", True, dict(code="50004", data=[], status=400), ValueError),
                 ("asset/transfer", True, dict(code="50013", data=[], status=429), ValueError),
-                ("asset/transfer", True, dict(code="58124", data=[]), ValueError),
+                ("asset/transfer-state", False, dict(code="58124", data=[]), ValueError),
                 ("trade/order", False, dict(code="50110", data=[], status=401), ValueError),
                 ("trade/order", False, dict(code="51603", data=[]), Unknown),
                 ("asset/transfer-state", False, dict(code="0", data=[]), Unknown),

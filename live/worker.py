@@ -1,4 +1,4 @@
-# © 2026 aiaiaiai · aiaiaiai.org
+# © 2026–2027 aiaiaiai · aiaiaiai.org
 # SPDX-License-Identifier: MIT
 """Single-owner OKX spot pilot. No HTTP listener, withdrawal or margin operations."""
 import base64
@@ -89,6 +89,9 @@ def api(route, params=None, write=False, public=False):
         if write and data["code"] in refusals.get(route, ()) and data.get("data") == []:
             raise Rejected(data["code"])
         check(response.status == 200)
+        if write and route == "asset/transfer" and data["code"] == "58124":
+            # OKX is processing the transfer. Acknowledge submission and reconcile by clientId.
+            return []
         # An empty successful transfer lookup is only a candidate for owner review.
         # 58xxx errors include service failures and bad parameters.
         if not write and data.get("data") == []:
