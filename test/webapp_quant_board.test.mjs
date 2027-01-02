@@ -434,6 +434,35 @@ test("partial and offline week summaries cannot present verdicts", async (contex
   pending();
 });
 
+test("a card out of sight asks for nothing and catches up when it is back", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let report;
+  globalThis.IntersectionObserver = class { constructor(callback) { report = callback; } observe() {} unobserve() {} };
+  context.after(() => delete globalThis.IntersectionObserver);
+  let time = Date.parse("2026-12-31T14:30:00Z");
+  let calls = 0;
+  const app = await mount([], { now: () => time, transport: { async quantBoard() { calls++; return board(); } } });
+  app.root.isConnected = true;
+  const look = async (isIntersecting) => { report([{ target: app.root, isIntersecting, boundingClientRect: { top: 0 } }]); await settle(); };
+  const pass = async (milliseconds) => { time += milliseconds; context.mock.timers.tick(milliseconds); await settle(); };
+  await app.again();
+  assert.equal(calls, 0);
+  await look(true);
+  assert.equal(calls, 1);
+  await look(false);
+  await pass(60_000);
+  await look(true);
+  assert.equal(calls, 1);
+  await look(false);
+  await pass(300_000);
+  await app.again();
+  assert.equal(calls, 1);
+  await look(true);
+  assert.equal(calls, 2);
+  await pass(300_000);
+  assert.equal(calls, 3);
+});
+
 test("refresh every five minutes only while visible", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   let calls = 0;

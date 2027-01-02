@@ -2,6 +2,7 @@
 // The BTC paper experiment: a card in Trading Lab and its detail screen. Every figure comes from
 // Trading Lab. This file only draws it.
 import { quantCopy, reasonKey } from "./quant-board-copy.js";
+import { onSight } from "./sight.js";
 
 const STEP = 300_000;
 const HOUR = 12 * STEP;
@@ -628,21 +629,26 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
       schedule();
     }
   }
+  // Nobody reads a card in another tab or below the fold; it catches up when it is back in sight.
+  const looked = () => document.visibilityState === "visible" && (sight?.seen() || dialog.open);
   let timer;
   function schedule() {
     clearTimeout(timer);
     if (document.visibilityState !== "visible") return;
     timer = setTimeout(() => {
-      if (document.visibilityState === "visible" && root.isConnected) void load();
+      if (looked() && root.isConnected) void load();
     }, STEP);
     timer.unref?.();
   }
   document.addEventListener?.("visibilitychange", () => {
     clearTimeout(timer);
-    if (document.visibilityState === "visible") void load();
+    if (looked()) void load();
   });
 
   render();
-  void load();
+  let sight = null;
+  sight = onSight(root, () => {
+    if (state.failed || !state.at || now() - state.at >= STEP) void load();
+  });
   return { root, dialog, open };
 }

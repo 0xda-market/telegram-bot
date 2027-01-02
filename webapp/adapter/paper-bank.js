@@ -1,4 +1,6 @@
 // © 2026 aiaiaiai · aiaiaiai.org
+import { onFirstSight } from "./sight.js";
+
 const COPY = {
   uk: {
     title: "Паперовий банк", hint: "Спільна симуляція стратегії. Не ваш біржовий баланс.",
@@ -100,6 +102,7 @@ export function mountPaperBank({ document, transport, locale }) {
   let pendingPlans = false;
   let busy = false;
   let ready = false;
+  let asked = false;
   function setBusy(value) {
     busy = value;
     refresh.disabled = value;
@@ -111,6 +114,7 @@ export function mountPaperBank({ document, transport, locale }) {
   }
   async function load() {
     if (busy) return;
+    asked = true;
     setBusy(true);
     state.textContent = t.loading;
     await Promise.all([
@@ -122,6 +126,8 @@ export function mountPaperBank({ document, transport, locale }) {
     ]).finally(() => { state.textContent = ""; setBusy(false); });
   }
   async function refreshPlans() {
+    // The first look asks for everything anyway.
+    if (!asked) return;
     if (busy) { pendingPlans = true; return; }
     const draft = input.value;
     setBusy(true);
@@ -159,6 +165,6 @@ export function mountPaperBank({ document, transport, locale }) {
   });
 
   setBusy(false);
-  void load();
+  onFirstSight(root, load);
   return root;
 }

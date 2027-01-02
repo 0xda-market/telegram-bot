@@ -181,6 +181,17 @@ export function createTelegramTransport({
     return document.data;
   }
 
+  // What a screen only shows is read one request at a time, in the order it was asked for. Its timeout
+  // counts from its own turn. What a person does (a payment, a button that changes something) never waits here.
+  let lastRead = Promise.resolve();
+  function inTurn(request) {
+    const turn = lastRead.then(request);
+    lastRead = turn.catch(() => {});
+    return turn;
+  }
+  const readResource = (path, options) => inTurn(() => requestResource(path, options));
+  const readDocument = (path, options) => inTurn(() => requestDocument(path, options));
+
   async function refreshAfterPayment(order) {
     for (let attempt = 0; attempt < PAYMENT_REFRESH_ATTEMPTS; attempt += 1) {
       const refreshed = await requestResource(`/orders/${encodeURIComponent(order.id)}`);
@@ -305,27 +316,27 @@ export function createTelegramTransport({
     },
     traderHistory(code, before) {
       const cursor = before ? "?before=" + encodeURIComponent(before) : "";
-      return requestResource("/trading/watch/traders/" + encodeURIComponent(code) + "/trades" + cursor);
+      return readResource("/trading/watch/traders/" + encodeURIComponent(code) + "/trades" + cursor);
     },
-    demoHistory() { return requestResource("/trading/demo"); },
-    paperActivity() { return requestResource("/trading/activity"); },
-    paperSignal(id) { return requestResource("/trading/openings/" + encodeURIComponent(id)); },
+    demoHistory() { return readResource("/trading/demo"); },
+    paperActivity() { return readResource("/trading/activity"); },
+    paperSignal(id) { return readResource("/trading/openings/" + encodeURIComponent(id)); },
     changePaperSignal(id, action) {
       return requestResource("/trading/openings/" + encodeURIComponent(id), {
         method: "POST", body: JSON.stringify({ action })
       });
     },
-    watchedTraders() { return requestResource("/trading/watch/traders"); },
-    watchedPositions() { return requestResource("/trading/watch/positions"); },
-    paperBank() { return requestResource("/trading/paper-bank"); },
+    watchedTraders() { return readResource("/trading/watch/traders"); },
+    watchedPositions() { return readResource("/trading/watch/positions"); },
+    paperBank() { return readResource("/trading/paper-bank"); },
     liveSpot(body) {
       return requestResource("/trading/live", { method: "POST", body: JSON.stringify(body) });
     },
-    quantBoard() { return requestResource("/trading/quant"); },
+    quantBoard() { return readResource("/trading/quant"); },
     setQuantAlerts(enabled) {
       return requestResource("/trading/quant/alerts", { method: "PUT", body: JSON.stringify({ enabled }) });
     },
-    paperBudget() { return requestResource("/trading/paper-budget"); },
+    paperBudget() { return readResource("/trading/paper-budget"); },
     setPaperBudget(budget) {
       return requestResource("/trading/paper-budget", { method: "PUT", body: JSON.stringify({ budget }) });
     },
@@ -333,7 +344,7 @@ export function createTelegramTransport({
     tradingLeaders(query = {}) {
       const params = new URLSearchParams(Object.entries(query).map(([key, value]) => [key, String(value)]));
       const suffix = params.toString();
-      return requestResource(`/trading/leaders${suffix ? `?${suffix}` : ""}`);
+      return readResource(`/trading/leaders${suffix ? `?${suffix}` : ""}`);
     },
     reportRuntimeEvent(event) {
       return requestDocument("/runtime-events", { method: "POST", body: JSON.stringify(event) });
@@ -348,19 +359,19 @@ export function createTelegramTransport({
       return openAuthoritativeInvoice(order, defaultLocale);
     },
     refreshOrder({ orderId }) { return requestResource(`/orders/${encodeURIComponent(orderId)}`); },
-    listBrokerListings() { return requestResource("/broker/listings"); },
+    listBrokerListings() { return readResource("/broker/listings"); },
     createBrokerListing({ sku, quantity, priceAmount, currency }) { return requestResource("/broker/listings", { method: "POST", body: JSON.stringify({ sku, quantity, price_amount: priceAmount, currency }) }); },
     updateBrokerListing({ listingId, quantity, priceAmount, currency, version }) { return requestResource(`/broker/listings/${encodeURIComponent(listingId)}`, { method: "PATCH", body: JSON.stringify({ quantity, price_amount: priceAmount, currency, version }) }); },
     withdrawBrokerListing({ listingId, version }) { return requestResource(`/broker/listings/${encodeURIComponent(listingId)}`, { method: "DELETE", body: JSON.stringify({ version }) }); },
-    listBrokerOrders() { return requestResource("/broker/orders"); },
+    listBrokerOrders() { return readResource("/broker/orders"); },
     acceptBrokerOrder({ orderId, version }) { return requestResource(`/broker/orders/${encodeURIComponent(orderId)}/accept`, { method: "POST", body: JSON.stringify({ version }) }); },
     completeBrokerOrder({ orderId, version, reference, data = {} }) { return requestResource(`/broker/orders/${encodeURIComponent(orderId)}/complete`, { method: "POST", body: JSON.stringify({ version, reference, data }) }); },
-    listAdminProducts({ locale }) { return requestResource(`/admin/products?${new URLSearchParams({ locale })}`, { locale }); },
+    listAdminProducts({ locale }) { return readResource(`/admin/products?${new URLSearchParams({ locale })}`, { locale }); },
     createAdminProduct({ sku, attributes, localization }) { return requestResource("/admin/products", { method: "POST", body: JSON.stringify({ sku, attributes, localization: { locale: localization.locale, full_name: localization.fullName, button_label: localization.buttonLabel } }), locale: localization.locale }); },
     updateAdminProduct({ sku, version, attributes }) { return requestResource(`/admin/products/${encodeURIComponent(sku)}`, { method: "PATCH", body: JSON.stringify({ version, attributes }) }); },
     saveAdminProductLocalization({ sku, locale, fullName, buttonLabel, version }) { return requestResource(`/admin/products/${encodeURIComponent(sku)}/localizations/${encodeURIComponent(locale)}`, { method: "PUT", body: JSON.stringify({ full_name: fullName, button_label: buttonLabel, ...(version === undefined ? {} : { version }) }), locale }); },
-    getAdminPriceProposal({ locale }) { return requestDocument(`/admin/prices/proposal?${new URLSearchParams({ locale })}`, { locale }); },
-    listAdminPriceHistory({ limit = 20 } = {}) { return requestDocument(`/admin/prices/history?${new URLSearchParams({ limit: String(limit) })}`); },
+    getAdminPriceProposal({ locale }) { return readDocument(`/admin/prices/proposal?${new URLSearchParams({ locale })}`, { locale }); },
+    listAdminPriceHistory({ limit = 20 } = {}) { return readDocument(`/admin/prices/history?${new URLSearchParams({ limit: String(limit) })}`); },
     applyAdminPrices({ revision, prices }) { return requestDocument("/admin/prices", { method: "POST", body: JSON.stringify({ revision, prices }) }); }
   };
 }
