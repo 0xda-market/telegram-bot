@@ -329,6 +329,66 @@ test("a request lost on the way is asked again before the card gives up, and the
   assert.match(refused.root.text(), /temporarily unavailable\. Try again/);
 });
 
+test("no retry starts at the deadline or after a suspended timer resumes", async (context) => {
+  context.mock.method(console, "error", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [elapsed, resumed] of [[19_000, 21_000], [0, 20_000], [0, 60_000]]) {
+    let time = 0;
+    let calls = 0;
+    const transport = { async quantBoard() { calls++; time = elapsed; throw new TypeError("offline"); } };
+    const app = await mount([], { now: () => time, transport });
+    if (elapsed === 19_000) assert.match(app.root.text(), /network/);
+    time = resumed;
+    context.mock.timers.tick(2_000);
+    await settle();
+    assert.equal(calls, 1);
+    assert.match(app.root.text(), /network/);
+  }
+});
+
+test("denial during backoff cancels the retry and releases the manual button", async (context) => {
+  context.mock.method(console, "error", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const httpStatus of [401, 403]) {
+    let calls = 0;
+    const transport = {
+      async quantBoard() {
+        if (++calls === 1) return board({ alerts: false });
+        throw calls === 2 ? new TypeError("offline") : Object.assign(new Error("denied"), { httpStatus });
+      },
+      async setQuantAlerts() { throw Object.assign(new Error("denied"), { httpStatus }); }
+    };
+    const app = await mount([], { transport });
+    app.root.find("quant-open").events.click();
+    await settle();
+    await app.dialog.find("quant-switch").events.click();
+    await settle();
+    assert.equal(app.dialog.open, false);
+    assert.doesNotMatch(app.root.text(), /4\.85/);
+    await app.root.find("trading-copy-action").events.click();
+    assert.equal(calls, 3);
+    context.mock.timers.tick(2_000);
+    await settle();
+    assert.equal(calls, 3);
+  }
+});
+
+test("a stale card and dialog show the last failure until recovery", async (context) => {
+  context.mock.method(console, "error", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const bad = Object.assign(new Error("gateway"), { httpStatus: 502 });
+  const app = await mount([board(), bad, bad, bad, board()]);
+  app.root.find("quant-open").events.click();
+  await settle();
+  for (const delay of [2_000, 5_000]) {
+    context.mock.timers.tick(delay);
+    await settle();
+  }
+  for (const place of [app.root, app.dialog]) assert.match(place.text(), /HTTP 502/);
+  await app.again();
+  for (const place of [app.root, app.dialog]) assert.doesNotMatch(place.text(), /HTTP 502/);
+});
+
 test("denial clears admin data and no new mount restores a shared snapshot", async (context) => {
   context.mock.method(console, "error", () => {});
   const key = "0xda-market:quant";

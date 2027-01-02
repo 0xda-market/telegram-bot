@@ -194,7 +194,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   function cardBody(view, stale) {
-    if (stale) return [figures(view, stale), text(t.stale), button(t.retry, load)];
+    if (stale) return [figures(view, stale), text(t.stale), state.reason && muted(state.reason), button(t.retry, load)];
     if (view.empty) {
       return [figures(view), view.data.complete ? view.causes.length > 0 && cause(view) : text(t.countingText), progress(0, t.notStarted, t.fromFirst)];
     }
@@ -546,7 +546,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     for (const place of [root, screen]) place.setAttribute("aria-busy", String(!view && !failed));
     root.replaceChildren();
     // A button in the chat opens the screen before the first answer.
-    refresh.replaceChildren(...(failed ? [note("warn", view ? t.stale : t.unavailable), button(t.retry, load)] : []));
+    refresh.replaceChildren(...(failed ? [note("warn", view ? t.stale : t.unavailable), ...(state.reason ? [muted(state.reason)] : []), button(t.retry, load)] : []));
     if (!view) {
       screen.replaceChildren(...(failed ? [] : [section("result", ...skeleton(t.earned))]));
       return void add(root, failed ? [head(t.title), text(t.unavailable), state.reason && muted(state.reason), button(t.retry, load)] : skeleton(t.title));
@@ -563,9 +563,11 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
 
   let shown = null;
   let generation = 0;
+  let cancelRetry;
   function deny() {
     // Neither a pending refresh nor its offline fallback may restore revoked data.
     generation++;
+    cancelRetry?.();
     shown = null;
     Object.assign(state, { view: null, at: null, failed: true, reason: null });
     screen.replaceChildren();
@@ -579,15 +581,22 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     : error instanceof TypeError ? "network" : null;
 
   async function ask(access) {
-    const started = now();
+    const deadline = now() + RETRY_WITHIN;
     for (let attempt = 0; ; attempt++) {
       try {
         return await transport.quantBoard();
       } catch (error) {
         const reason = lost(error);
         if (reason) error.reason = reason;
-        if (!reason || attempt >= RETRY_AFTER.length || now() - started >= RETRY_WITHIN || access !== generation) throw error;
-        await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER[attempt]));
+        const delay = RETRY_AFTER[attempt];
+        if (!reason || delay === undefined || access !== generation || now() + delay >= deadline) throw error;
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          cancelRetry = () => { clearTimeout(timer); resolve(); };
+        });
+        cancelRetry = null;
+        // A suspended WebView can resume long after the scheduled retry.
+        if (access !== generation || now() >= deadline) throw error;
       }
     }
   }
