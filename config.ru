@@ -34,6 +34,7 @@ require_relative "lib/zero_x_da/market/telegram_bot/broker_order_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_notifier"
 require_relative "lib/zero_x_da/market/telegram_bot/runtime_event_mini_app"
 require_relative "lib/zero_x_da/market/telegram_bot/bot_lead_watch"
+require_relative "lib/zero_x_da/market/telegram_bot/bot_game"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_delivery_registration"
 require_relative "lib/zero_x_da/market/telegram_bot/prism_hub_client"
@@ -141,6 +142,16 @@ quant_alerts = if trading_lab_api
                    directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "quant")
                  ).start
                end
+# A person's own paper game: /play and the news of it, in TradingGame's words.
+game = if trading_lab_api
+         game_news = ZeroXDA::Market::TelegramBot::GameNews.new(
+           trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: trading_telegram,
+           directory: ENV["WATCH_LIST_STATE_DIR"].to_s.empty? ? nil : File.join(ENV["WATCH_LIST_STATE_DIR"], "game")
+         ).start
+         ZeroXDA::Market::TelegramBot::PaperGame.new(
+           trading_lab_api: trading_lab_api, market_api: market_api, telegram_api: trading_telegram, news: game_news
+         )
+       end
 # Sign in with aiaiaiai from the chat (/login): it connects the person's aiaiaiai account to their
 # market user. AIS registers its callback, market.nilx.one/bot?provider=telegram, for the production
 # bot alone. Its one-time transactions keep to the bot's state volume beside the watch lists.
@@ -160,7 +171,7 @@ aiaiaiai_login = if deploy_environment == "production"
                  end
 bot = ZeroXDA::Market::TelegramBot::Bot.new(
   aiaiaiai_login: aiaiaiai_login,
-  lead_watch: lead_watch, trading_telegram: trading_telegram,
+  lead_watch: lead_watch, trading_telegram: trading_telegram, game: game,
   special_checkout: special_checkout,
   market_api: market_api,
   telegram_api: telegram_api,

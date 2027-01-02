@@ -39,8 +39,9 @@ module ZeroXDA::Market::TelegramBot
       post("getWebhookInfo", {})
     end
 
-    def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil, link_preview_options: nil)
-      payload = { chat_id: chat_id, text: text }
+    # `options` are the less common fields of sendMessage, such as `disable_notification` and `reply_parameters`.
+    def send_message(chat_id:, text:, reply_markup: nil, parse_mode: nil, link_preview_options: nil, **options)
+      payload = { chat_id: chat_id, text: text, **options.compact }
       payload[:link_preview_options] = link_preview_options if link_preview_options
       payload[:reply_markup] = reply_markup if reply_markup
       payload[:parse_mode] = parse_mode if parse_mode

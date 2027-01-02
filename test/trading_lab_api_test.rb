@@ -376,6 +376,43 @@ class TradingLabAPITest < Minitest::Test
     assert_raises(ArgumentError) { build("http://market-trading-lab:1927").screening(limit: 0) }
   end
 
+  def test_a_persons_game_is_read_started_and_ended_for_the_owner
+    owner = "a" * 64
+    data = { game: nil, choices: { leverage: [1, 2, 3] } }
+    with_lab(200, JSON.generate(status: "ok", data: data)) do |client, seen|
+      assert_equal [1, 2, 3], client.game(owner: owner).dig("choices", "leverage")
+      assert_equal "GET /v1/game HTTP/1.1", seen.first
+      assert_includes seen.map(&:downcase), "x-trading-watch-owner: #{owner}"
+    end
+    with_lab(409, JSON.generate(status: "error", error: "game_running", message: "a game is running")) do |client, seen|
+      error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) { client.start_game(owner: owner, cash: 1000, leverage: 3, stake: "0.02") }
+      assert_equal ["game_running", "POST /v1/game HTTP/1.1"], [error.code, seen.first]
+    end
+    with_lab(404, JSON.generate(status: "error", error: "game_not_found", message: "no game is running")) do |client, seen|
+      error = assert_raises(ZeroXDA::Market::TelegramBot::TradingLabAPI::JobError) { client.stop_game(owner: owner) }
+      assert_equal ["game_not_found", "DELETE /v1/game HTTP/1.1"], [error.code, seen.first]
+    end
+    with_lab(422, JSON.generate(status: "error", error: "invalid_request", message: "cash must be between 267 and 1000000")) do |client, _seen|
+      error = assert_raises(ArgumentError) { client.start_game(owner: owner, cash: 5, leverage: 3, stake: "0.02") }
+      assert_equal "cash must be between 267 and 1000000", error.message
+    end
+  end
+
+  def test_game_news_is_asked_for_and_confirmed_in_the_limits_of_the_lab
+    owner = "a" * 64
+    with_lab(200, JSON.generate(status: "ok", data: { news: [{ id: "1" }] })) do |client, seen|
+      assert_equal [{ "id" => "1" }], client.game_news(owners: [owner])
+      assert_equal "POST /v1/game/news HTTP/1.1", seen.first
+    end
+    with_lab(200, JSON.generate(status: "ok", data: { told: 1 })) do |client, seen|
+      assert_equal 1, client.game_news_told(ids: ["1"])
+      assert_equal "POST /v1/game/news/acks HTTP/1.1", seen.first
+    end
+    client = build("http://market-trading-lab:1927")
+    [[], [owner] * 501, ["someone"]].each { |owners| assert_raises(ArgumentError) { client.game_news(owners: owners) } }
+    [[], ["1"] * 101].each { |ids| assert_raises(ArgumentError) { client.game_news_told(ids: ids) } }
+  end
+
   def test_quant_board
     with_lab(200, JSON.generate(status: "ok", data: { complete: true })) do |client, seen|
       assert_equal true, client.quant_board["complete"]

@@ -1,0 +1,176 @@
+{
+  "number": { "decimal": ".", "thousands": ",", "money": "$%{amount}", "percent": "%{amount}%" },
+  "time": { "day": "%{n}\u00a0d", "hour": "%{n}\u00a0h", "minute": "%{n}\u00a0min", "less": "less than a minute", "moment": "%-d %b %H:%M UTC" },
+  "count": {
+    "bets": { "one": "%{n}\u00a0bet", "other": "%{n}\u00a0bets" },
+    "closed": { "one": "%{n}\u00a0bet closed", "other": "%{n}\u00a0bets closed" },
+    "open": { "one": "%{n}\u00a0open bet", "other": "%{n}\u00a0open bets" },
+    "days": { "one": "%{n}\u00a0day", "other": "%{n}\u00a0days" },
+    "wins": { "one": "%{n}\u00a0win in a row", "other": "%{n}\u00a0wins in a row" },
+    "losses": { "one": "%{n}\u00a0loss in a row", "other": "%{n}\u00a0losses in a row" }
+  },
+  "panel": {
+    "title": "🎮 <b>your game</b>",
+    "day": "🎮 <b>your game</b> · day %{day}",
+    "about": "the money is paper, the market is real. the lab picks OKX traders, and i repeat their trades with your stake, leave right behind them and honestly explain every win and loss.",
+    "last": "last game: %{result} in %{days}.",
+    "chosen": "bank <b>%{cash}</b>, <b>%{stake}</b> on each trade, leverage <b>×%{leverage}</b>.",
+    "plain": "without leverage a bet grows and shrinks exactly as the price does.",
+    "levered": "leverage multiplies every price move by %{leverage}, for better and for worse. if the price goes about %{edge} against a bet, the whole stake is gone, but never more than the stake.",
+    "brakes": "i hit the brakes myself. when the bank falls %{half} below its peak, stakes are halved; at %{quarter} they are quartered; at %{pause} we rest for a week; at %{stop} the game is over.",
+    "other": "another amount: <code>/play 750</code>",
+    "range": "with this stake the bank can be from %{least} to %{most}.",
+    "bank": "bank <b>%{equity}</b>, %{change} since the start",
+    "peak": "the peak was %{peak}, the next brake is %{left} away",
+    "brake": {
+      "half": "🟡 the brake is on: stakes are halved",
+      "quarter": "🟠 the brake is on: stakes are quartered",
+      "pause": "⏸ resting until %{until}: no new bets",
+      "stop": "⏹ the brake stopped the game: waiting for the last bets to close"
+    },
+    "closed": "%{closed}: %{wins} up, %{losses} down, <b>%{result}</b> in total",
+    "average": "an average win is %{win}, an average loss %{loss}",
+    "open": "<b>in play now</b>",
+    "traders": "<b>traders</b>",
+    "skipped": "<b>not repeated</b>",
+    "more": "and %{n} more",
+    "rules": "%{share} of the bank on each trade, leverage ×%{leverage}",
+    "waiting": "no bets yet: waiting for one of the picked traders to open a new trade. i will write at once, so you can put the phone away.",
+    "stopping": "closing the open bets. the summary is a minute away.",
+    "confirm": "end the game? i will close %{open} at the current price and send the summary right away. this game will not come back, but you can start a new one any time.",
+    "confirm_empty": "end the game? nothing is open, so i will send the summary right away. this game will not come back, but you can start a new one any time."
+  },
+  "skip": {
+    "missed": "the game was too late for the signal",
+    "late_entry": "the signal came too late",
+    "coin_taken": "there was a bet on this asset already",
+    "no_entry_quote": "the exchange gave no entry price",
+    "leverage_unknown": "the trader's leverage is unknown",
+    "leverage_above_max": "the trader's leverage is above ×%{most}",
+    "unsupported_contract": "an unusual contract",
+    "unknown_side": "the direction is unknown",
+    "paused": "we were resting",
+    "stopped": "the brake was stopping the game",
+    "no_cash": "not enough free money",
+    "other": "other reasons"
+  },
+  "button": {
+    "start": "▶️ start the game",
+    "again": "▶️ play again",
+    "refresh": "🔄 refresh",
+    "stop": "⏹ end the game",
+    "yes": "yes, end it",
+    "no": "no, keep playing",
+    "panel": "🎮 my game",
+    "trader": "👤 %{trader}"
+  },
+  "error": {
+    "unavailable": "the lab is not answering right now. the game goes on without that: look in again in a minute.",
+    "access": "the game is open to admins and brokers for now."
+  },
+  "opened": {
+    "long": "🟢 <b>%{coin}: %{stake} on a rise</b>",
+    "short": "🔴 <b>%{coin}: %{stake} on a fall</b>",
+    "after": "got in behind %{trader} at %{price}.",
+    "worse": "that is %{gap} worse than the trader's price.",
+    "better": "that is %{gap} better than the trader's price.",
+    "cut": "a smaller stake than usual: the brake is on.",
+    "many": "<b>new bets: %{n}</b>"
+  },
+  "bet": {
+    "long_up": "the bet was on a rise, and %{coin} went up %{move}",
+    "long_down": "the bet was on a rise, but %{coin} fell %{move}",
+    "long_flat": "the bet was on a rise, but %{coin} barely moved",
+    "short_up": "the bet was on a fall, but %{coin} went up %{move}",
+    "short_down": "the bet was on a fall, and %{coin} fell %{move}",
+    "short_flat": "the bet was on a fall, but %{coin} barely moved"
+  },
+  "why": {
+    "trader_win": [
+      "%{bet}. %{trader} took the profit, and we left right behind.",
+      "%{trader} called it: %{bet}. all we had to do was keep up."
+    ],
+    "trader_loss": [
+      "%{bet}. %{trader} closed the trade at a loss, and we left together.",
+      "%{trader} got it wrong this time: %{bet}. we walked in the same footsteps, so we share the puddle."
+    ],
+    "added_win": "%{bet}. %{trader} kept adding at worse prices on the way, while the game gets in only once, at the very start. this time simple won.",
+    "added_loss_won": "%{trader} left with a profit, %{trader_return} without leverage, and we did not: the trader added at a better price on the way, while the game gets in only once, at the first one.",
+    "added_loss_lost": "%{trader} lost too, but less, having added at a better price on the way. the game gets in only once, at the first one, so we took more of it.",
+    "entry_win": "we were lucky with the entry: while we were getting in the price stepped back, and ours was %{entry_gap} better than the price %{trader} had. that gave the most.",
+    "entry_loss_won": "%{trader} left with a profit, %{trader_return} without leverage, and we did not: by the time the signal reached us the price had run, and we got in %{entry_gap} worse.",
+    "entry_loss_lost": "%{trader} lost too, but the entry hurt us most: by the time the signal reached us the price had run %{entry_gap}.",
+    "exit_win": "%{trader} was already out, and while we were closing the price went another %{exit_gap} our way. a gift from the market, let's not get used to it.",
+    "exit_loss_won": "%{trader} managed to leave with a profit, %{trader_return} without leverage, and we did not: while we were closing the price went another %{exit_gap} against us.",
+    "exit_loss_lost": "%{trader} lost too, but the exit hurt us most: while we were closing the price went another %{exit_gap} against us.",
+    "price_win": "%{bet}. the exchange did not say at what price %{trader} left, but the move was enough for us.",
+    "price_loss": "%{bet}. the exchange did not say at what price %{trader} left, so this counts our prices only.",
+    "fees_loss": "%{bet}. the fee for getting in and out took the most here, %{fees}. on moves this small only the exchange earns steadily.",
+    "funding_win": "%{bet}. that is not the point, though: several times a day the exchange moves money between those who bet on a rise and those who bet on a fall. this is funding, and this time we were paid: %{funding}.",
+    "funding_loss": "%{bet}, but funding took the most: several times a day the exchange moves money between those who bet on a rise and those who bet on a fall. this time we paid: %{funding}.",
+    "stake": "%{coin} went %{move} against the bet. at ×%{leverage} there was no margin left, and the exchange closed it by force: a liquidation. the whole stake is gone, %{stake}, but you can never lose more than that. %{trader} may still be holding on with a margin of a different size."
+  },
+  "closed": {
+    "levered": "at ×%{leverage} that is %{on_stake} of the %{stake} stake.",
+    "plain": "that is %{on_stake} of the %{stake} stake.",
+    "bank": "bank: <b>%{equity}</b>, %{change} since the start.",
+    "first_win": "the first win. one win can still be luck, so let's keep watching.",
+    "first_loss": "the first loss, and it is only %{share} of the bank. that is what small stakes are for: one mistake hardly hurts.",
+    "first_big_loss": "the first loss, and it took %{share} of the bank. if that is too much, take a smaller stake or less leverage in the next game.",
+    "five": "five results are in. which traders earn for you and which do not is in the game: /play",
+    "ten": "ten results are in, and now the question is less “how much” than “who”. tap the trader's name below: the lab has the whole history, and you can follow anyone separately.",
+    "high": "the bank is at a new peak.",
+    "cut": "the brake had already made this stake smaller, so the loss is smaller too.",
+    "wins": "that makes %{streak}. nice, but a streak promises nothing.",
+    "losses": "that makes %{streak}. i am not raising the stakes: if this goes on, the brake will set in by itself.",
+    "near": "the next brake is %{left} away.",
+    "trader": "%{trader} in your game: %{bets}, %{wins} up, %{result} in total."
+  },
+  "parts": {
+    "title": "where this number comes from",
+    "trader": "the price as the trader had it",
+    "added": "the trader added, we did not",
+    "entry": "difference at the entry",
+    "exit": "difference at the exit",
+    "price": "the price move",
+    "fees": "fees",
+    "funding": "funding",
+    "stake": "the stake itself",
+    "funding_unknown": "funding: the exchange has not said yet",
+    "total": "in total",
+    "ours": "our prices: %{entry} → %{exit}",
+    "theirs": "the trader's prices: %{entry} → %{exit}",
+    "held": "held for %{duration}, closed %{at}"
+  },
+  "brake": {
+    "half": "🟡 <b>brake: stakes are halved</b>\nthe bank is %{drawdown} below its peak of %{peak}. while the streak is bad i stake half as much, so that we also lose half as fast. when the bank recovers, so do the stakes. nothing for you to do.",
+    "quarter": "🟠 <b>brake: stakes are quartered</b>\nthe bank is %{drawdown} below its peak of %{peak}. we are in first gear: i stake a quarter until the bank recovers. nothing for you to do.",
+    "pause": "⏸ <b>a week of rest</b>\nthe bank is %{drawdown} below its peak of %{peak}. there will be no new bets until %{until}, and the open ones will close together with their traders. a pause is a move too: a bad streak is cheaper to sit out.",
+    "stop": "⏹ <b>the brake ends the game</b>\nthe bank is %{drawdown} below its peak of %{peak}. past this line i do not bet any more. the open bets will close together with their traders, and then i will send the summary.",
+    "eased": "🟡 <b>softer brake: stakes are halved, not quartered</b>\nthe bank is recovering: it is only %{drawdown} below its peak now.",
+    "released": "🟢 <b>the brake is off</b>\nthe bank has almost recovered, so the stakes are full again.",
+    "resumed_quarter": "▶️ <b>the rest is over</b>\nwe play on, but carefully: stakes stay quartered for now.",
+    "resumed_half": "▶️ <b>the rest is over</b>\nwe play on, but carefully: stakes stay halved for now.",
+    "resumed": "▶️ <b>the rest is over</b>\nthe bank has recovered in the meantime, so we play on with full stakes."
+  },
+  "week": {
+    "title": "📅 <b>week %{week}: %{change}</b>",
+    "none": "no bet closed this week. it happens: silence is a move too.",
+    "up": "a week in the black is nice, but months are what to judge by.",
+    "down": "a week in the red. the brakes are watching, the stakes are small, the game is long."
+  },
+  "total": {
+    "best": "the best: %{coin}, %{result}, with %{trader}",
+    "worst": "the worst: %{coin}, %{result}, with %{trader}"
+  },
+  "finished": {
+    "player": "🏁 <b>game over: %{result}</b>",
+    "brakes": "⏹ <b>the brake ended the game: %{result}</b>",
+    "way": "in %{days} the bank went %{start} → %{equity}, which is %{change}. its deepest fall was %{deepest}.",
+    "none": "no bet had time to close.",
+    "earned": "earned for you: %{traders}.",
+    "cost": "cost you: %{traders}.",
+    "next": "next time you can change the stake or the leverage.",
+    "follow": "and those who earned can be followed in the lab without a game."
+  }
+}

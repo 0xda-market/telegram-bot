@@ -120,6 +120,8 @@ module ZeroXDA::Market::TelegramBot
     WATCH_ERRORS = %w[subscription_limit watch_capacity trader_unobservable].freeze
     UNIQUE_CODE = /\A(?:[0-9A-Za-z]{16}|[0-9]{18})\z/
     WATCH_OWNER = /\A[0-9a-f]{64}\z/
+    GAME_OWNERS = 500
+    GAME_NEWS = 100
 
     # The opaque owner Trading Lab knows a subscriber by: an HMAC of the Market user id under its
     # own domain, so it cannot be linked to copy-replay jobs and reveals nobody to Trading Lab.
@@ -318,6 +320,39 @@ module ZeroXDA::Market::TelegramBot
       perform(uri, Net::HTTP::Get.new(uri.request_uri), "paper bank")
     end
 
+    # The person's own paper game, the latest one, and what a new one can be started with.
+    def game(owner:)
+      uri = endpoint("/v1/game")
+      perform(uri, watch_request(Net::HTTP::Get, uri, owner), "game")
+    end
+
+    # Raises JobError "game_running" when the person plays already; rules the lab does not know are an ArgumentError.
+    def start_game(owner:, cash:, leverage:, stake:)
+      uri = endpoint("/v1/game")
+      request = watch_request(Net::HTTP::Post, uri, owner)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(cash: cash, leverage: leverage, stake: stake)
+      perform(uri, request, "start game", named_errors: %w[game_running])
+    end
+
+    # Asks to close every bet and end the game; JobError "game_not_found" when none is running.
+    def stop_game(owner:)
+      uri = endpoint("/v1/game")
+      perform(uri, watch_request(Net::HTTP::Delete, uri, owner), "stop game", named_errors: %w[game_not_found])
+    end
+
+    # What these people were not told yet of their games, oldest first, at most GAME_NEWS at a time. It comes
+    # again until `game_news_told`.
+    def game_news(owners:)
+      raise ArgumentError, "owners must be 1..#{GAME_OWNERS}" unless owners.is_a?(Array) && owners.size.between?(1, GAME_OWNERS) && owners.all?(WATCH_OWNER)
+      post_json("/v1/game/news", { owners: owners }, "game news").fetch("news")
+    end
+
+    def game_news_told(ids:)
+      raise ArgumentError, "ids must be 1..#{GAME_NEWS}" unless ids.is_a?(Array) && ids.size.between?(1, GAME_NEWS)
+      post_json("/v1/game/news/acks", { ids: ids }, "game news acknowledgement").fetch("told")
+    end
+
     # The BTC five-minute paper experiment: accounts, the reach of luck and what the recording lost.
     def quant_board
       uri = endpoint("/v1/paper/quant")
@@ -353,6 +388,14 @@ module ZeroXDA::Market::TelegramBot
     def watch_request(klass, uri, owner)
       raise ArgumentError, "invalid watch owner" unless WATCH_OWNER.match?(owner.to_s)
       klass.new(uri.request_uri).tap { |request| request["x-trading-watch-owner"] = owner.to_s }
+    end
+
+    def post_json(path, document, label)
+      uri = endpoint(path)
+      request = Net::HTTP::Post.new(uri.request_uri)
+      request["content-type"] = "application/json"
+      request.body = JSON.generate(document)
+      perform(uri, request, label)
     end
 
     def owner_reference(owner)

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A person's own paper game for brokers and administrators: `/play` chooses a bank, a stake and a leverage and starts it,
+  and Trading Lab repeats its chosen OKX traders with that stake. The bot writes what was opened, what every bet earned
+  or lost and why, when the brakes change, how the week went and how the game ended, in Ukrainian, Russian or English.
+  The words are a catalogue of their own in `lib/zero_x_da/trading_game`, ready for another bot. Needs Trading Lab's
+  `/v1/game`; without it `/play` says that the lab does not answer.
 - Mini App, administrators only: the BTC five-minute paper experiment. A card in Trading Lab shows the paper result
   against the reach of luck; its screen adds the line over time, trades, models and the recording's gaps. The card
   says in plain words when there are too few trades, the recorder is silent, nothing is recorded, the balance is

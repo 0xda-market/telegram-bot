@@ -11,6 +11,7 @@ module ZeroXDA::Market::TelegramBot
     module CommandMenu
       COPY = {
         "en_US" => {
+          play: "🎮 my paper game",
           simulate: "⏱ Replay a paper bank",
           legend: "Trading Lab guide",
           trades: "📜 a trader's trades",
@@ -31,6 +32,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ set currency price"
         },
         "uk_UA" => {
+          play: "🎮 моя паперова гра",
           simulate: "⏱ Симуляція банку",
           legend: "Позначки й терміни Trading Lab",
           trades: "📜 угоди трейдера",
@@ -51,6 +53,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ встановити ціну валюти"
         },
         "ru_RU" => {
+          play: "🎮 моя бумажная игра",
           simulate: "⏱ Симуляция банка",
           legend: "Обозначения и термины Trading Lab",
           trades: "📜 сделки трейдера",
@@ -71,6 +74,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ установить цену валюты"
         },
         "fr_FR" => {
+          play: "🎮 mon jeu fictif",
           simulate: "⏱ Simuler un portefeuille",
           legend: "Guide Trading Lab",
           trades: "📜 trades d'un trader",
@@ -91,6 +95,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ définir le prix d’une devise"
         },
         "es_ES" => {
+          play: "🎮 mi juego simulado",
           simulate: "⏱ Simular una cartera",
           legend: "Guía de Trading Lab",
           trades: "📜 operaciones de un trader",
@@ -111,6 +116,7 @@ module ZeroXDA::Market::TelegramBot
           set_rate: "⚙️ establecer precio de moneda"
         },
         "de_DE" => {
+          play: "🎮 mein Papierspiel",
           simulate: "⏱ Bank simulieren",
           legend: "Trading-Lab-Legende",
           trades: "📜 Trades eines Traders",
@@ -134,7 +140,7 @@ module ZeroXDA::Market::TelegramBot
 
       CLIENT_COMMANDS = %i[buy status ready].freeze
       # /watch still works, as the same screen as /watch_list, but is not advertised twice.
-      WATCH_COMMANDS = %i[watch_list trades bank budget simulate legend].freeze
+      WATCH_COMMANDS = %i[play watch_list trades bank budget simulate legend].freeze
       ADMIN_WORK_COMMANDS = %i[apply_prices apply_price rates set_rate].freeze
       ADMIN_FOOTER_COMMANDS = %i[status servers users set_admin].freeze
       ADMIN_COMMANDS = (ADMIN_WORK_COMMANDS + [:ready] + ADMIN_FOOTER_COMMANDS.drop(1)).freeze

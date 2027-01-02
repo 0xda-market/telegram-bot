@@ -152,6 +152,27 @@ is keyed to the position it represents, not to the main panel's Telegram
 message ID. Optional messages such as confirmations are separate from both
 protocol slots and are not part of this rollout.
 
+## Paper game
+
+`/play`, or the link `/start play`, opens a person's own paper game in the private chat. Buttons choose the bank, the
+share of it that goes on each trade and the leverage; `/play 750` names any other bank. One press starts the game and
+Trading Lab plays it: it repeats what its chosen OKX traders open with the person's stake, leaves when they do and
+applies the brakes by itself. It places no order. The same message then shows the bank, the open bets, which traders earn
+and what was not repeated and why, until the person or the last brake ends the game.
+
+Every 15 seconds the bot asks Trading Lab what people were not told yet (`POST /v1/game/news`) and confirms what it told
+(`POST /v1/game/news/acks`), so a restart or an outage delays news and loses none. Openings come silently and together.
+A result answers the message of its opening, says in a sentence or two why the bet was won or lost and keeps the
+arithmetic under it, folded. Of everything that came at once for a person only the first result or brake rings. Which
+message told an opening is kept in `$WATCH_LIST_STATE_DIR/game` until the bet is closed.
+
+The game is open to active brokers and administrators; `PaperGame.open_to?` is the one place that decides it.
+
+`lib/zero_x_da/trading_game` has the words and the screens. It knows Trading Lab's documents and nothing of this bot, so
+another bot can take the folder as it is. Its `locales/uk.json`, `ru.json` and `en.json` are the shared catalogue, number
+formats and plural forms included; everybody else reads English. A new language is one more file, with every key and
+placeholder of the others, and its plural rule in `Copy#form`.
+
 ## Catalog and purchase journey
 
 `/buy` loads active products and localized USDT prices from

@@ -1,16 +1,13 @@
 # frozen_string_literal: true
 # © 2026 aiaiaiai · aiaiaiai.org
 
-require "cgi"
 require "fileutils"
 require "monitor"
-require "net/http"
 require "securerandom"
-require "openssl"
 require "pstore"
 require_relative "namespace"
+require_relative "message_delivery"
 require_relative "quant_messages"
-require_relative "telegram_api"
 require_relative "trading_lab_api"
 
 module ZeroXDA::Market::TelegramBot
@@ -27,13 +24,11 @@ module ZeroXDA::Market::TelegramBot
   # This survives restarts when a directory is given; otherwise it lives in memory.
   class QuantAlerts
     INTERVAL = 300
-    # Telegram never got such a request. After any other failure without an answer it may have.
-    UNSENT = [Net::OpenTimeout, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH].freeze
 
     def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url:, directory: nil, clock: -> { Time.now })
       @lab = trading_lab_api
       @market = market_api
-      @telegram = telegram_api
+      @delivery = MessageDelivery.new(telegram_api, "BTC experiment")
       @web_app_url = web_app_url
       @clock = clock
       @lock = Mutex.new
@@ -96,7 +91,8 @@ module ZeroXDA::Market::TelegramBot
           # Serialize only this recipient with opt-out. A new subscription has its own baseline.
           person = recipient(id).synchronize do
             next unless people { |live| live[id] == person }
-            next unless tell(id, text, markup)
+            # Once it was sent the person was told, as far as the bot can know.
+            next unless @delivery.call(chat_id: id, text: text, reply_markup: markup)
 
             learn(id, person, lesson)
           end
@@ -148,31 +144,6 @@ module ZeroXDA::Market::TelegramBot
       when :week
         [QuantMessages.week(reading, locale, last: summary), { inline_keyboard: [[QuantMessages.button(@web_app_url, locale, :open)]] }]
       end
-    end
-
-    # True once the person was told, as far as the bot can know.
-    def tell(id, text, markup)
-      send_message(id, text, markup)
-      true
-    rescue TelegramAPI::Error => error
-      warn "BTC experiment message failed (#{error.class}, #{error.status || 'no answer'})"
-      # Telegram asks to wait with 429 and has its own trouble with 5xx. A closed chat stays closed.
-      later = error.status ? error.status == 429 || error.status >= 500 : UNSENT.any? { |kind| error.cause.is_a?(kind) }
-      !later
-    rescue OpenSSL::SSL::SSLError => error
-      warn "BTC experiment message failed (#{error.class})"
-      # A handshake fails before the message leaves. Later on only the answer is missing.
-      !error.message.start_with?("SSL_connect")
-    end
-
-    def send_message(id, text, markup)
-      @telegram.send_message(chat_id: id, text: text, reply_markup: markup, parse_mode: "HTML")
-    rescue TelegramAPI::Error => error
-      raise unless error.message.include?("can't parse entities")
-
-      # The words are complete without the markup.
-      warn "Telegram refused the markup of a BTC experiment message"
-      @telegram.send_message(chat_id: id, text: CGI.unescapeHTML(text.gsub(/<[^>]+>/, "")), reply_markup: markup)
     end
 
     def active_admins

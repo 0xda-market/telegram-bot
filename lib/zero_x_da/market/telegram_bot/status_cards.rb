@@ -4,6 +4,7 @@ require_relative "namespace"
 
 require_relative "i18n"
 require_relative "bank_replay"
+require_relative "../../trading_game/panel"
 
 module ZeroXDA::Market::TelegramBot
     module StatusCards
@@ -23,6 +24,7 @@ module ZeroXDA::Market::TelegramBot
       LEAD_WATCH_BACK_CALLBACK = "wb"
       LEAD_WATCH_NOOP_CALLBACK = "wn"
       BUDGET_SUBSCRIPTIONS_CALLBACK = "wl"
+      GAME_CALLBACK = ZeroXDA::TradingGame::Panel::CALLBACK
 
       private
 
@@ -56,6 +58,8 @@ module ZeroXDA::Market::TelegramBot
           lead_watch_action(callback, Regexp.last_match(1), nil)
         when BUDGET_SUBSCRIPTIONS_CALLBACK
           lead_watch_action(callback, "l", nil)
+        when GAME_CALLBACK
+          game_action(callback)
         else
           super
         end
@@ -65,6 +69,11 @@ module ZeroXDA::Market::TelegramBot
 
       # Overridden by BotLeadWatch when Trading Lab alerts are configured.
       def lead_watch_action(callback, _action, _unique_code)
+        answer_callback(callback)
+      end
+
+      # Overridden by BotGame; without it the press is only acknowledged.
+      def game_action(callback)
         answer_callback(callback)
       end
 
