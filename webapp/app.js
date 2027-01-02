@@ -9,6 +9,7 @@ import { mountSignals } from "./adapter/paper-signals.js";
 import { mountPaperBank } from "./adapter/paper-bank.js";
 import { mountLiveSpot } from "./adapter/live-spot.js";
 import { mountQuantBoard } from "./adapter/quant-board.js";
+import { onFirstSight } from "./adapter/sight.js";
 import { createTelegramTransport } from "./adapter/telegram-transport.js";
 
 const WEBAPP_CORE_REVISION = "93543d9928b4e215a024a7ac5ddb72fbe941e63c";
@@ -95,6 +96,28 @@ function showSpecialAccount(account, locale) {
   }
 }
 
+// A tab of the market core is built, and its data asked for, when the reader first opens it.
+function lazySection(locale, mount) {
+  const root = document.createElement("section");
+  const note = document.createElement("p");
+  note.setAttribute("role", "status");
+  const uk = /^uk/i.test(locale);
+  note.textContent = uk ? "Завантаження…" : "Loading…";
+  root.hidden = true;
+  root.append(note);
+  document.body.append(root);
+  onFirstSight(root, async () => {
+    try {
+      await mount(root, () => note.remove());
+    } catch (error) {
+      console.error("[0xda-market section]", error);
+      note.textContent = uk ? "Не вдалося завантажити. Відкрийте застосунок ще раз." : "Could not load. Reopen the app.";
+      root.append(note);
+    }
+  });
+  return root;
+}
+
 async function initializeApplication({ host, transport, webappCore, brokerOrdersModule }) {
   const app = await webappCore.mountMarketApp({ host, transport, document });
   const context = app.context();
@@ -102,20 +125,38 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
   const bootstrap = await transport.bootstrap({ locale: context.locale });
   const account = bootstrap.meta?.session?.special_account;
   if (account) showSpecialAccount(account, context.locale);
-  const broker = await webappCore.mountBrokerWorkspace({ document, transport, ...context });
-  if (broker?.root) document.body.append(broker.root);
-  const brokerOrders = await brokerOrdersModule.mountBrokerOrders({
-    document,
-    container: broker?.root || document.body,
-    transport,
-    ...context
-  });
-  const admin = webappCore.mountAdminWorkspace({ document, container: document.body, transport, ...context });
-  await admin?.ready;
+  const role = context.session?.role;
+  const listings = ["broker", "admin"].includes(role) ? lazySection(context.locale, async (root, ready) => {
+    // The core puts its workspace into the market tab before it has the listings. It belongs here at once.
+    const mounting = webappCore.mountBrokerWorkspace({ document, transport, ...context });
+    const workspace = marketRoot.querySelector(".broker-workspace");
+    if (workspace) root.append(workspace);
+    ready();
+    const broker = await mounting;
+    await brokerOrdersModule.mountBrokerOrders({
+      document,
+      container: broker?.root || root,
+      transport,
+      ...context
+    });
+  }) : null;
+  const admin = role === "admin" ? lazySection(context.locale, async (root, ready) => {
+    const workspace = webappCore.mountAdminWorkspace({ document, container: root, transport, ...context });
+    ready();
+    await workspace?.ready;
+  }) : null;
+  // The core asks for the leaderboard as it is built. It stands last in the tab and waits to be reached.
+  let reachLeaders;
+  const leadersReached = new Promise((resolve) => { reachLeaders = resolve; });
   const trading = context.session?.paper_trading_enabled
-    ? webappCore.mountTradingWorkspace({ document, transport, locale: context.locale })
+    ? webappCore.mountTradingWorkspace({
+      document,
+      transport: { ...transport, tradingLeaders: async (query) => { await leadersReached; return transport.tradingLeaders(query); } },
+      locale: context.locale
+    })
     : null;
   if (trading?.root) {
+    onFirstSight(trading.root.children[1], reachLeaders);
     const paperBank = mountPaperBank({ document, transport, locale: context.locale });
     trading.root.insertBefore(paperBank, trading.root.children[1] || null);
     const lists = mountWatchLists({ document, transport, locale: context.locale });
@@ -163,14 +204,14 @@ async function initializeApplication({ host, transport, webappCore, brokerOrders
           demo.textContent = "OKX DEMO · unavailable";
         }
       };
-      void refresh();
+      onFirstSight(signals, refresh);
     }
   }
   const sections = [
     { id: "market", root: marketRoot },
     { id: "trading", root: trading?.root },
-    { id: "listings", root: broker?.root || brokerOrders?.root },
-    { id: "admin", root: admin?.root }
+    { id: "listings", root: listings },
+    { id: "admin", root: admin }
   ].filter((entry) => entry.root);
 
   if (sections.length > 1) {
