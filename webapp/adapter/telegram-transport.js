@@ -332,7 +332,12 @@ export function createTelegramTransport({
     liveSpot(body) {
       return requestResource("/trading/live", { method: "POST", body: JSON.stringify(body) });
     },
-    quantBoard() { return readResource("/trading/quant"); },
+    quantBoard(beforeRead) {
+      return inTurn(() => {
+        beforeRead?.();
+        return requestResource("/trading/quant");
+      });
+    },
     setQuantAlerts(enabled) {
       return requestResource("/trading/quant/alerts", { method: "PUT", body: JSON.stringify({ enabled }) });
     },

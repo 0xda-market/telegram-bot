@@ -24,6 +24,11 @@ test("sight calls from the top down, once per entry, and the first-sight form on
   report([entry(low, true, 500), entry(high, true, 10)]);
   assert.deepEqual(calls, ["high", "low"]);
   assert.equal(observed.has(high), false);
+  const hidden = {};
+  onFirstSight(hidden, () => calls.push("hidden"));
+  report([entry(hidden, true, 500), entry(hidden, false, 0)]);
+  assert.equal(observed.has(hidden), true);
+  assert.deepEqual(calls, ["high", "low"]);
   report([entry(low, true, 400)]);
   report([entry(low, false, 900)]);
   assert.equal(sight.seen(), false);

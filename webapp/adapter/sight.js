@@ -5,8 +5,10 @@ const watched = new WeakMap();
 let observer = null;
 
 function look(entries) {
+  // Keep the last transition per target before sorting distinct elements by position.
+  const latest = new Map(entries.map((entry) => [entry.target, entry]));
   // What comes into sight together is asked for from the top down.
-  for (const { target, isIntersecting } of [...entries].sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)) {
+  for (const { target, isIntersecting } of [...latest.values()].sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)) {
     const watch = watched.get(target);
     if (!watch || watch.seen === isIntersecting) continue;
     watch.seen = isIntersecting;

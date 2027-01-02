@@ -581,14 +581,22 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   const lost = (error) => error?.code === "request_timeout" ? "timeout" : error?.httpStatus >= 500 ? `HTTP ${error.httpStatus}`
     : error instanceof TypeError ? "network" : null;
 
+  const skipped = Symbol("hidden or revoked");
   async function ask(access) {
+    let lastFailure;
     const deadline = now() + RETRY_WITHIN;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await transport.quantBoard();
+        // Other reads may be ahead of this one. Check again at the front of the queue.
+        return await transport.quantBoard(() => {
+          if (access !== generation || !looked()) throw skipped;
+          if (attempt && now() >= deadline) throw lastFailure;
+        });
       } catch (error) {
+        if (error === skipped) throw error;
         const reason = lost(error);
         if (reason) error.reason = reason;
+        lastFailure = error;
         const delay = RETRY_AFTER[attempt];
         if (!reason || delay === undefined || access !== generation || now() + delay >= deadline) throw error;
         await new Promise((resolve) => {
@@ -597,7 +605,8 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
         });
         cancelRetry = null;
         // A suspended WebView can resume long after the scheduled retry.
-        if (access !== generation || now() >= deadline) throw error;
+        if (access !== generation || !looked()) throw skipped;
+        if (now() >= deadline) throw error;
       }
     }
   }
@@ -618,6 +627,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
       if (failed || current !== shown) render();
       shown = current;
     } catch (error) {
+      if (error === skipped) return;
       // No answer, or a document this version cannot draw. The reader sees the last good state.
       console.error("[0xda-market quant]", error);
       if (access !== generation) return;
@@ -648,7 +658,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   render();
   let sight = null;
   sight = onSight(root, () => {
-    if (state.failed || !state.at || now() - state.at >= STEP) void load();
+    if (document.visibilityState === "visible" && (state.failed || !state.at || now() - state.at >= STEP)) void load();
   });
   return { root, dialog, open };
 }

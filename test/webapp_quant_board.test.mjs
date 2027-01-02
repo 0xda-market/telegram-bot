@@ -447,7 +447,11 @@ test("a card out of sight asks for nothing and catches up when it is back", asyn
   const pass = async (milliseconds) => { time += milliseconds; context.mock.timers.tick(milliseconds); await settle(); };
   await app.again();
   assert.equal(calls, 0);
+  app.document.visibilityState = "hidden";
   await look(true);
+  assert.equal(calls, 0);
+  app.document.visibilityState = "visible";
+  await app.again();
   assert.equal(calls, 1);
   await look(false);
   await pass(60_000);
@@ -511,4 +515,62 @@ test("the host shows and removes Telegram's back control, and works without it",
   createTelegramHost({ BackButton }).showBack(() => {})();
   assert.deepEqual(calls, ["onClick", "show", "offClick", "hide"]);
   createTelegramHost({}).showBack(() => {})();
+});
+
+test("a queued retry checks its deadline when the preceding read finishes", async (context) => {
+  context.mock.method(console, "error", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const { createTelegramTransport } = await import("../webapp/adapter/telegram-transport.js");
+  let time = 0;
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  const transport = createTelegramTransport({
+    telegram: { initData: "signed" },
+    fetchImpl: async (url) => {
+      if (url.endsWith("/paper-bank")) return gate.promise;
+      calls++;
+      throw new TypeError("offline");
+    }
+  });
+  const app = await mount([], { now: () => time, transport });
+  const bank = transport.paperBank();
+  await settle();
+  time = 2_000;
+  context.mock.timers.tick(2_000);
+  await settle();
+  time = 21_000;
+  gate.resolve({ ok: true, status: 200, json: async () => ({ status: "ok", data: {} }) });
+  await bank;
+  await settle();
+  assert.equal(calls, 1);
+  assert.match(app.root.text(), /network/);
+});
+
+test("a queued board refresh does not fetch after the alert switch denies access", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const { createTelegramTransport } = await import("../webapp/adapter/telegram-transport.js");
+  const gate = Promise.withResolvers();
+  const answer = (data) => ({ ok: true, status: 200, json: async () => ({ status: "ok", data }) });
+  let calls = 0;
+  const transport = createTelegramTransport({
+    telegram: { initData: "signed" },
+    fetchImpl: async (url) => {
+      if (url.endsWith("/paper-bank")) return gate.promise;
+      calls++;
+      return answer(board({ alerts: false }));
+    }
+  });
+  const app = await mount([], { transport: { ...transport, async setQuantAlerts() {
+    throw Object.assign(new Error("denied"), { httpStatus: 403 });
+  } } });
+  const bank = transport.paperBank();
+  app.root.find("quant-open").events.click();
+  await settle();
+  await app.dialog.find("quant-switch").events.click();
+  await settle();
+  gate.resolve(answer({}));
+  await bank;
+  await settle();
+  assert.equal(calls, 1);
+  assert.doesNotMatch(app.root.text(), /4\.85/);
 });
