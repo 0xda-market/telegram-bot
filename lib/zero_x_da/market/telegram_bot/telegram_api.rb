@@ -13,10 +13,12 @@ module ZeroXDA::Market::TelegramBot
 
     class Error < StandardError
       # The HTTP status Telegram answered with; nil when no answer arrived, so the outcome is unknown.
-      attr_reader :status
+      # `retry_after` is how many seconds Telegram asks to wait, or nil when it does not.
+      attr_reader :status, :retry_after
 
-      def initialize(message = nil, status: nil)
+      def initialize(message = nil, status: nil, retry_after: nil)
         @status = status
+        @retry_after = retry_after
         super(message)
       end
 
@@ -188,7 +190,8 @@ module ZeroXDA::Market::TelegramBot
       end
       document = JSON.parse(response.body)
       unless response.is_a?(Net::HTTPSuccess) && document["ok"]
-        raise Error.new(document["description"] || "Telegram API request failed", status: response.code.to_i)
+        raise Error.new(document["description"] || "Telegram API request failed",
+                        status: response.code.to_i, retry_after: document.dig("parameters", "retry_after"))
       end
 
       document["result"]

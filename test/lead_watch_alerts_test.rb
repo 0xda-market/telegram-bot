@@ -747,6 +747,25 @@ class LeadWatchAlertsTest < Minitest::Test
     end
   end
 
+  def test_bank_refresh_leaves_a_chat_alone_for_as_long_as_telegram_asks
+    time = 0
+    lab = FakeLab.new
+    service, telegram = alerts(lab, [user(1, chat: "1")], pace: Bot::ChatPace.new(clock: -> { time }, sleeper: ->(_) {}))
+    service.show_bank(bank_message)
+    lab.bank = lab.paper_bank.merge("equity" => "1015")
+    telegram.edit_failure = Bot::TelegramAPI::Error.new("Too Many Requests: retry after 90", status: 429, retry_after: 90)
+    _, log = capture_io { service.refresh_bank_messages }
+    assert_match(/Paper bank message edit failed \(\S+TelegramAPI::Error http_429\)/, log)
+
+    telegram.edit_failure = nil
+    time = 89
+    service.refresh_bank_messages
+    assert_empty telegram.edits
+    time = 90
+    service.refresh_bank_messages
+    assert_equal [55], telegram.edits.map { |edit| edit[:message_id] }
+  end
+
   def test_bank_refresh_retries_a_temporary_telegram_failure_with_the_same_binding
     lab = FakeLab.new
     service, telegram = alerts(lab, [user(1, chat: "1")])
@@ -2428,11 +2447,71 @@ class LeadWatchAlertsTest < Minitest::Test
       "last_seen_at" => "2026-12-03T12:31:05.000Z", "close_price" => nil, "plan" => CARD_PLAN }.merge(overrides.transform_keys(&:to_s))
   end
 
-  def card_service(lab, cards, bot_username: nil)
+  def card_service(lab, cards, bot_username: nil, pace: Bot::ChatPace.new(sleeper: ->(_) {}))
     telegram = FakeTelegram.new
     hub = FakeHub.new
     [Bot::LeadWatchAlerts.new(trading_lab_api: lab, market_api: FakeMarket.new([user(1)]), telegram_api: telegram,
-                              web_app_url: "https://market.example/webapp/", hub: hub, cards: cards, bot_username: bot_username), telegram]
+                              web_app_url: "https://market.example/webapp/", hub: hub, cards: cards, bot_username: bot_username, pace: pace), telegram]
+  end
+
+  # A chat with `count` open cards nobody acted on, whose price moves with every reading.
+  def chat_full_of_cards(count, pace:)
+    cards = Bot::PositionCards.new
+    (1..count).each do |ref|
+      cards.remember(chat_id: 1, ref: ref.to_s, message_id: 100 + ref)
+      cards.annotate(1, ref.to_s, owner: owner(1), opening_text: "opening #{ref}", locale: "uk")
+    end
+    price = 100
+    lab = card_lab(-> { card_status(quote: { "status" => "fresh", "last" => (price += 1).to_s, "exchange_updated_at" => "2026-12-03T12:31:07Z" }) })
+    [cards, *card_service(lab, cards, pace: pace)]
+  end
+
+  def test_a_chat_full_of_open_cards_gets_its_live_numbers_in_turns
+    _, service, telegram = chat_full_of_cards(20, pace: Bot::ChatPace.new(sleeper: ->(_) {}))
+
+    service.refresh_cards
+    assert_equal (101..115).to_a, telegram.edits.map { |edit| edit[:message_id] }
+    telegram.edits.clear
+    service.refresh_cards
+    assert_equal (116..120).to_a + (101..110).to_a, telegram.edits.map { |edit| edit[:message_id] }
+  end
+
+  def test_a_close_and_a_persons_own_press_never_wait_for_a_turn
+    status = card_status(plan: nil)
+    cards = Bot::PositionCards.new
+    cards.remember(chat_id: 1, ref: "42", message_id: 55)
+    spent = Bot::ChatPace.new(sleeper: ->(_) {})
+    spent.define_singleton_method(:turn?) { |_chat_id, _ref| false }
+    service, telegram = card_service(card_lab(-> { status }), cards, pace: spent)
+
+    service.take_offer(callback("o:watch:42"), "watch", "42")
+    assert_equal 1, telegram.edits.size
+    status = card_status(plan: nil, mark_price: "104", timeline: [{ "kind" => "opened", "at" => "2026-12-03T12:30:00Z", "observed_at" => "2026-12-03T12:30:00Z" }])
+    service.refresh_cards
+    assert_equal 1, telegram.edits.size, "a live number waits"
+    status = card_status(plan: nil, status: "closed", close_price: "104", exchange_closed_at: "2026-12-03T12:40:00Z")
+    service.refresh_cards
+    assert_equal 2, telegram.edits.size
+    assert_equal "done", cards.find(chat_id: 1, ref: "42")[:state]
+  end
+
+  def test_telegrams_request_to_wait_stops_every_refresh_of_that_chat_until_it_is_over
+    time = 0
+    cards, service, telegram = chat_full_of_cards(5, pace: Bot::ChatPace.new(clock: -> { time }, sleeper: ->(_) {}))
+    tries = 0
+    refusal = Bot::TelegramAPI::Error.new("Too Many Requests: retry after 90", status: 429, retry_after: 90)
+    telegram.define_singleton_method(:edit_message_text) { |**_| tries += 1; raise refusal }
+
+    _, log = capture_io { service.refresh_cards }
+    assert_equal 1, tries, "the first refusal ends the pass for this chat"
+    assert_match(/Position card 1 not refreshed \(\S+TelegramAPI::Error http_429\)/, log)
+    time = 89
+    assert_equal ["", ""], capture_io { service.refresh_cards }
+    assert_equal 1, tries
+    time = 90
+    capture_io { service.refresh_cards }
+    assert_equal 2, tries
+    assert_equal %w[offered] * 5, (1..5).map { |ref| cards.find(chat_id: 1, ref: ref.to_s)[:state] }
   end
 
   def test_closed_card_text_puts_the_rendered_close_above_a_timeline_newest_first

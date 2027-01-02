@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Live numbers on position cards take turns. The bot edited every open card of a chat in one burst each minute, and
+  Telegram answers such a chat with 429 until the bot stops. A pass now edits at most 15 cards of a chat, a second
+  apart, the longest untouched first, and leaves the chat alone for as long as Telegram asks. A close, the reply about
+  a new timeline entry and a person's own press never wait. The log names Telegram's status.
 - `/watch_list` names each trader as a link to the trader's card, built from the bot's configured
   `TELEGRAM_BOT_USERNAME`, with names HTML-escaped and link previews off. The per-trader Follow and Unfollow buttons
   are gone from new lists (old ones keep working); the list keeps "unfollow all" and the screener. Bare `/watch` is now

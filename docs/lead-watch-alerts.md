@@ -167,14 +167,20 @@ rates on entry and exit notionals. Return is relative to margin. Funding and act
 Missing rates yield a before-cost figure only. Missing exit or plan data yields no estimate. A pin Telegram refuses at close does not hold back that reply. **I closed it** acknowledges the reminder and unpins the card.
 
 Every opening becomes such a card, even when Hub refuses its record (the refusal is logged and only
-the record is skipped). Until someone acts on it, the card refreshes every minute from Trading Lab's
-`opening_status`: the public ticker and position-direction move are on separate lines, then the timeline
+the record is skipped). Until someone acts on it, the card refreshes from Trading Lab's
+`opening_status`, which is read every minute: the public ticker and position-direction move are on separate lines, then the timeline
 (newest event groups first), then the original opening text, with the same buttons. The opening group
 shows the trader's entry and the signal quote on separate lines; the delay uses the recorded observation
 time, not Telegram delivery. The ticker stays visible
 when the trader’s entry is unknown. If the card reaches Telegram’s text limit, middle events are omitted
 from the card. When the trader closes, the relay replaces the card with the full close and the delivery
 endpoint sends a short reply, «⏹ Трейдер … закрив». The persisted receipt deduplicates replies.
+
+Telegram takes about one message a second in one chat, edits included, and then refuses everything there with
+429. So live numbers take turns (`ChatPace`): a pass edits at most 15 cards of a chat, a second apart, the
+longest untouched first. A close, the reply about a new timeline entry and a person's own press never wait.
+When Telegram answers 429, nothing in that chat is refreshed until the time it asked for (`retry_after`) is
+over. The log names the status (`http_429`), which the log summary counts.
 
 Delivery is at least once. Nothing here places or copies an order. Each item is rebuilt from a fixed list of
 public fields per kind (nested stake, quote and record included) before it reaches Hub, and one that does not

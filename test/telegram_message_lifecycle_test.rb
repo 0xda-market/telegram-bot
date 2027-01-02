@@ -29,12 +29,12 @@ class TelegramMessageLifecycleTest < Minitest::Test
   def test_telegram_http_status_distinguishes_an_unavailable_chat_from_rate_limiting
     telegram = TelegramAPI.new(token: "123456:test-token")
     [
-      [Net::HTTPForbidden, "403", "Forbidden: bot was blocked by the user", true],
-      [Net::HTTPBadRequest, "400", "Bad Request: chat not found", true],
-      [Net::HTTPTooManyRequests, "429", "Too Many Requests", false]
-    ].each do |response_type, status, description, unavailable|
+      [Net::HTTPForbidden, "403", "Forbidden: bot was blocked by the user", true, nil],
+      [Net::HTTPBadRequest, "400", "Bad Request: chat not found", true, nil],
+      [Net::HTTPTooManyRequests, "429", "Too Many Requests: retry after 35", false, 35]
+    ].each do |response_type, status, description, unavailable, wait|
       response = response_type.new("1.1", status, description)
-      response.define_singleton_method(:body) { JSON.generate(ok: false, description: description) }
+      response.define_singleton_method(:body) { JSON.generate({ ok: false, description: description, parameters: wait && { retry_after: wait } }.compact) }
 
       session = Net::HTTP.new("api.telegram.org")
       session.define_singleton_method(:request) { |_request| response }
@@ -46,6 +46,7 @@ class TelegramMessageLifecycleTest < Minitest::Test
         end
       end
       assert_equal unavailable, error.chat_unavailable?
+      assert_equal [Integer(status), wait], [error.status, error.retry_after]
     end
   end
 end

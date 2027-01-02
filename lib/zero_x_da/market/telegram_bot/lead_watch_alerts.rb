@@ -14,6 +14,7 @@ require "prism_bot_core"
 require_relative "namespace"
 require_relative "bank_replay"
 require_relative "btc_preview"
+require_relative "chat_pace"
 require_relative "prism_hub_client"
 require_relative "position_offer"
 require_relative "position_card_labels"
@@ -385,7 +386,8 @@ module ZeroXDA::Market::TelegramBot
       }
     }.freeze
 
-    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, trader_trades: nil, bot_username: nil, undo_seconds: UNDO_SECONDS, clock: -> { Time.now.utc })
+    def initialize(trading_lab_api:, market_api:, telegram_api:, web_app_url: nil, list_state_dir: nil, hub: nil, cards: nil, close_digest: nil, trader_trades: nil, bot_username: nil, undo_seconds: UNDO_SECONDS, clock: -> { Time.now.utc }, pace: ChatPace.new)
+      @pace = pace
       @replay_lock = Mutex.new
       @replay_chats = {}
       @clock = clock
@@ -750,7 +752,8 @@ module ZeroXDA::Market::TelegramBot
       raise PrismHubClient::Unavailable, "Position close status is pending"
     end
 
-    # Keeps every followed card current without sending a second message.
+    # Keeps every followed card current without sending a second message. A close and the reply about a new
+    # timeline entry go at once; live numbers wait for the card's turn (ChatPace).
     def start_card_refresh(interval: 60)
       Thread.new do
         loop do
@@ -765,21 +768,25 @@ module ZeroXDA::Market::TelegramBot
     def refresh_cards
       return unless @cards
 
-      @cards.each_in("offered", "following", "closing", "stopping").each do |chat_id, ref, card|
+      @pace.due(@cards.each_in("offered", "following", "closing", "stopping")).each do |chat_id, ref, card|
         next if card[:replacing] # The relay owns the close of an unaccepted offer.
+        next if @pace.quiet?(chat_id)
 
+        @pace.breathe(chat_id)
+        turn = -> { @pace.turn?(chat_id, ref) }
         if card[:state] == "offered"
-          refresh_offered_card(chat_id, ref, card)
+          refresh_offered_card(chat_id, ref, card, turn: turn)
         elsif card[:state] == "stopping"
           @cards.with_card_lock(chat_id, ref) do
             current = @cards.find(chat_id: chat_id, ref: ref)
             finish_stopping(chat_id, ref, current) if current[:state] == "stopping"
           end
         else
-          refresh_card(chat_id, ref, card)
+          refresh_card(chat_id, ref, card, turn: turn)
         end
       rescue TradingLabAPI::Error, TelegramAPI::Error, PrismHubClient::Unavailable => error
-        warn "Position card #{ref} not refreshed (#{error.class})"
+        @pace.heed(chat_id, error)
+        warn "Position card #{ref} not refreshed (#{failure_name(error)})"
       end
     end
 
@@ -973,6 +980,7 @@ module ZeroXDA::Market::TelegramBot
                  else
                    @bank_messages.keys
                  end
+      chat_ids = chat_ids.reject { |chat_id| @pace.quiet?(chat_id) }
       return if chat_ids.empty?
 
       brokers = nil
@@ -1001,7 +1009,7 @@ module ZeroXDA::Market::TelegramBot
           drive_bank_slot(chat_id, binding, PrismBotCore::Request.refresh(Digest::SHA256.hexdigest(body)), body, bank_keyboard(locale, body))
         end
       rescue TelegramAPI::Error => error
-        warn "Paper bank message edit failed (#{error.class})"
+        warn "Paper bank message edit failed (#{failure_name(error)})"
       end
     end
 
@@ -1502,19 +1510,20 @@ module ZeroXDA::Market::TelegramBot
         raise ArgumentError, "unexpected bank panel action #{action.type}"
       end
     rescue TelegramAPI::Error => error
+      @pace.heed(chat_id, error)
       bank_failure(action.type, error)
     end
 
     def bank_failure(action, error)
       case action
       when :send
-        warn "Trading Lab main panel send failed (#{error.class})"
+        warn "Trading Lab main panel send failed (#{failure_name(error)})"
         # No answer from Telegram: the card may exist, so the engine must not send another blindly.
         bank_outcome(error.status ? :send_failed : :send_unknown)
       when :edit
         return bank_outcome(:edit_missing) if error.message.include?("message to edit not found") || error.chat_unavailable?
 
-        warn "Paper bank message edit failed (#{error.class})"
+        warn "Paper bank message edit failed (#{failure_name(error)})"
         bank_outcome(:edit_failed)
       when :pin
         return bank_outcome(:pin_missing) if error.message.include?("message to pin not found")
@@ -1538,6 +1547,12 @@ module ZeroXDA::Market::TelegramBot
         warn "Trading Lab previous panel cleanup failed (#{unpin_error.class})"
         bank_outcome(:remove_failed)
       end
+    end
+
+    # The class, and Telegram's status as a token the log summary counts (`http_429`). Never the message.
+    def failure_name(error)
+      status = [error, error.cause].grep(TelegramAPI::Error).first&.status
+      [error.class, status && "http_#{status}"].compact.join(" ")
     end
 
     def bank_outcome(type, message_id = nil) = PrismBotCore::Outcome.new(type: type, message_id: message_id)
@@ -2289,7 +2304,8 @@ module ZeroXDA::Market::TelegramBot
     # The relay gets first chance for legacy cards without a watch or accepted plan.
     RELAY_GRACE_SECONDS = 20 * 60
 
-    def refresh_card(chat_id, ref, card)
+    # `turn` says whether live numbers may be edited in now; a person's own press never waits.
+    def refresh_card(chat_id, ref, card, turn: -> { true })
       status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
       return unless status
 
@@ -2312,8 +2328,8 @@ module ZeroXDA::Market::TelegramBot
                else
                  following_text(locale, status.fetch("instrument"), current[:observing] ? nil : status["plan"], status)
                end
-        render_following_card(chat_id, ref, current, body)
-        update_btc(chat_id, ref, current, status) if current[:btc_preview]
+        render_following_card(chat_id, ref, current, body, turn: turn)
+        update_btc(chat_id, ref, current, status) if current[:btc_preview] && turn.call
         announce_timeline(chat_id, ref, @cards.find(chat_id: chat_id, ref: ref) || current, status)
       rescue TelegramAPI::Error => error
         raise unless mark_card_unavailable(chat_id, ref, error)
@@ -2323,7 +2339,7 @@ module ZeroXDA::Market::TelegramBot
     # An opening nobody acted on yet stays the same message: the newest state on top, the timeline newest
     # first, the opening as delivered below, its buttons unchanged. Its close belongs to the relay, which
     # replaces the whole card; a close the relay never brings stops the refreshing after its grace.
-    def refresh_offered_card(chat_id, ref, card)
+    def refresh_offered_card(chat_id, ref, card, turn: -> { true })
       return unless card[:owner] && card[:opening_text] && card[:live] != false
 
       status = @lab.opening_status(owner: card.fetch(:owner), id: ref)
@@ -2339,10 +2355,10 @@ module ZeroXDA::Market::TelegramBot
         next unless current && current[:state] == "offered" && !current[:replacing]
 
         locale = current[:locale] || @cards.locale_of(chat_id) || PositionCardLabels::DEFAULT
-        update_btc(chat_id, ref, current, status) if current[:btc_preview]
+        update_btc(chat_id, ref, current, status) if current[:btc_preview] && turn.call
         body = offered_text(locale, status, current.fetch(:opening_text))
         digest = Digest::SHA256.hexdigest(body)
-        next if digest == current[:digest]
+        next if digest == current[:digest] || !turn.call
 
         preview = current[:opening_preview]
         buttons = PositionCardLabels.opening_keyboard(locale, ref)
@@ -2365,10 +2381,10 @@ module ZeroXDA::Market::TelegramBot
       position_card_text(locale, status, header: live&.join("\n"), footer: opening)
     end
 
-    def render_following_card(chat_id, ref, card, body)
+    def render_following_card(chat_id, ref, card, body, turn: -> { true })
       message_id = card.fetch(:message_id)
       digest = Digest::SHA256.hexdigest(body)
-      if digest != card[:digest]
+      if digest != card[:digest] && turn.call
         markup = paper_cancel_markup(card.fetch(:locale, "uk"), ref) if card[:decision] == "accepted"
         if card[:observing]
           markup = keyboard([[button(text(card.fetch(:locale), :unsubscribe), "o:unwatch", ref)]])
@@ -2590,7 +2606,8 @@ module ZeroXDA::Market::TelegramBot
         @cards.annotate(chat_id, ref, timeline_seen: count)
       end
     rescue TelegramAPI::Error => error
-      warn "Position status reply failed (#{error.class})"
+      @pace.heed(chat_id, error)
+      warn "Position status reply failed (#{failure_name(error)})"
     end
 
     # How long the trader held the position, from the exchange's opening and closing times.
