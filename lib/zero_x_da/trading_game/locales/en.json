@@ -14,7 +14,7 @@
     "day": "🎮 <b>your game</b> · day %{day}",
     "about": "the money is paper, the market is real. the lab picks OKX traders, and i repeat their trades with your stake, leave right behind them and honestly explain every win and loss.",
     "last": "last game: %{result} in %{days}.",
-    "chosen": "bank <b>%{cash}</b>, <b>%{stake}</b> on each trade, leverage <b>×%{leverage}</b>.",
+    "chosen": "bank <b>%{cash}</b>, <b>%{share}</b> of it on each trade, which is %{stake}, leverage <b>×%{leverage}</b>.",
     "plain": "without leverage a bet grows and shrinks exactly as the price does.",
     "levered": "leverage multiplies every price move by %{leverage}, for better and for worse. if the price goes about %{edge} against a bet, the whole stake is gone, but never more than the stake.",
     "brakes": "i hit the brakes myself. when the bank falls %{half} below its peak, stakes are halved; at %{quarter} they are quartered; at %{pause} we rest for a week; at %{stop} the game is over.",
@@ -25,8 +25,8 @@
     "brake": {
       "half": "🟡 the brake is on: stakes are halved",
       "quarter": "🟠 the brake is on: stakes are quartered",
-      "pause": "⏸ resting until %{until}: no new bets",
-      "stop": "⏹ the brake stopped the game: waiting for the last bets to close"
+      "pause": "⏸️ resting until %{until}: no new bets",
+      "stop": "⏹️ the brake stopped the game: waiting for the last bets to close"
     },
     "closed": "%{closed}: %{wins} up, %{losses} down, <b>%{result}</b> in total",
     "average": "an average win is %{win}, an average loss %{loss}",
@@ -58,7 +58,7 @@
     "start": "▶️ start the game",
     "again": "▶️ play again",
     "refresh": "🔄 refresh",
-    "stop": "⏹ end the game",
+    "stop": "⏹️ end the game",
     "yes": "yes, end it",
     "no": "no, keep playing",
     "panel": "🎮 my game",
@@ -145,8 +145,8 @@
   "brake": {
     "half": "🟡 <b>brake: stakes are halved</b>\nthe bank is %{drawdown} below its peak of %{peak}. while the streak is bad i stake half as much, so that we also lose half as fast. when the bank recovers, so do the stakes. nothing for you to do.",
     "quarter": "🟠 <b>brake: stakes are quartered</b>\nthe bank is %{drawdown} below its peak of %{peak}. we are in first gear: i stake a quarter until the bank recovers. nothing for you to do.",
-    "pause": "⏸ <b>a week of rest</b>\nthe bank is %{drawdown} below its peak of %{peak}. there will be no new bets until %{until}, and the open ones will close together with their traders. a pause is a move too: a bad streak is cheaper to sit out.",
-    "stop": "⏹ <b>the brake ends the game</b>\nthe bank is %{drawdown} below its peak of %{peak}. past this line i do not bet any more. the open bets will close together with their traders, and then i will send the summary.",
+    "pause": "⏸️ <b>a week of rest</b>\nthe bank is %{drawdown} below its peak of %{peak}. there will be no new bets until %{until}, and the open ones will close together with their traders. a pause is a move too: a bad streak is cheaper to sit out.",
+    "stop": "⏹️ <b>the brake ends the game</b>\nthe bank is %{drawdown} below its peak of %{peak}. past this line i do not bet any more. the open bets will close together with their traders, and then i will send the summary.",
     "eased": "🟡 <b>softer brake: stakes are halved, not quartered</b>\nthe bank is recovering: it is only %{drawdown} below its peak now.",
     "released": "🟢 <b>the brake is off</b>\nthe bank has almost recovered, so the stakes are full again.",
     "resumed_quarter": "▶️ <b>the rest is over</b>\nwe play on, but carefully: stakes stay quartered for now.",
@@ -165,7 +165,7 @@
   },
   "finished": {
     "player": "🏁 <b>game over: %{result}</b>",
-    "brakes": "⏹ <b>the brake ended the game: %{result}</b>",
+    "brakes": "⏹️ <b>the brake ended the game: %{result}</b>",
     "way": "in %{days} the bank went %{start} → %{equity}, which is %{change}. its deepest fall was %{deepest}.",
     "none": "no bet had time to close.",
     "earned": "earned for you: %{traders}.",

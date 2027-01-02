@@ -104,7 +104,7 @@ class PaperGameTest < Minitest::Test
 
   def test_play_shows_the_offer_and_takes_the_command_away
     @game.show(command)
-    assert_includes @telegram.screen, "банк 1 000 $, на одну угоду 20 $, плече ×3."
+    assert_includes @telegram.screen, "банк 1 000 $, на одну угоду 2 %, тобто 20 $, плече ×3."
     assert_includes @telegram.buttons, "g:s:1000:3:0.02"
     assert_equal %i[send delete], @telegram.names
     assert_equal [["owner-7", 7, "uk"]], @met
@@ -129,7 +129,7 @@ class PaperGameTest < Minitest::Test
 
   def test_a_game_from_the_first_choice_to_its_end
     press("g:c:300:2:0.05")
-    assert_includes @telegram.screen, "банк 300 $, на одну угоду 15 $, плече ×2."
+    assert_includes @telegram.screen, "банк 300 $, на одну угоду 5 %, тобто 15 $, плече ×2."
     press("g:s:300:2:0.05")
     assert_equal [:start, "owner-7", { cash: 300, leverage: 2, stake: "0.05" }], @lab.calls.last
     assert_includes @telegram.screen, "ставок ще немає"

@@ -74,7 +74,7 @@ module ZeroXDA
         brakes = @choices.fetch("brakes").to_h { |name, fall| [name.to_sym, percent(fall)] }
         share = number(choice.stake)
         [say("panel.title"), "", (last if @game), say("panel.about"), "",
-         say("panel.chosen", cash: money(choice.cash), stake: money(choice.cash * share), leverage: choice.leverage),
+         say("panel.chosen", cash: money(choice.cash), share: percent(share), stake: money(choice.cash * share), leverage: choice.leverage),
          choice.leverage == 1 ? say("panel.plain") : say("panel.levered", leverage: choice.leverage, edge: percent(number(1) / choice.leverage)), "",
          say("panel.brakes", **brakes), "",
          playable?(choice) ? say("panel.other") : say("panel.range", least: money(least(choice)), most: money(@choices.fetch("most_cash")))]
@@ -89,8 +89,8 @@ module ZeroXDA
         cash = CASH.include?(choice.cash) ? CASH : [*CASH, choice.cash].sort
         pick = ->(label, **change) { { text: "#{'✓ ' if choice.with(**change) == choice}#{label}", callback_data: data("c", choice.with(**change)) } }
         [cash.map { |amount| pick.(money(amount), cash: amount) },
-         @choices.fetch("leverage").map { |leverage| pick.("×#{leverage}", leverage: leverage) },
          @choices.fetch("stake").keys.map { |stake| pick.(percent(stake), stake: stake) },
+         @choices.fetch("leverage").map { |leverage| pick.("×#{leverage}", leverage: leverage) },
          *([[button("start", data("s", choice), style: "primary")]] if playable?(choice))]
       end
 
@@ -134,11 +134,13 @@ module ZeroXDA
         end
       end
 
+      # The most frequent reasons by name, all the rest together.
       def skipped(rules)
-        reasons = @game.fetch("skipped").sort_by { |reason, count| [-count, reason] }
-        listed("panel.skipped", reasons, REASONS) do |reason, count|
-          known = @copy.text?("skip.#{reason}") ? reason : "other"
-          "#{say("skip.#{known}", most: number(rules['max_trader_leverage']).to_i)}: #{count}"
+        counts = @game.fetch("skipped")
+        named = counts.except("other").select { |reason, _| @copy.text?("skip.#{reason}") }.sort_by { |reason, count| [-count, reason] }.first(REASONS)
+        rest = counts.values.sum - named.sum(&:last)
+        listed("panel.skipped", rest.zero? ? named : [*named, ["other", rest]], REASONS + 1) do |reason, count|
+          "#{say("skip.#{reason}", most: number(rules['max_trader_leverage']).to_i)}: #{count}"
         end
       end
 

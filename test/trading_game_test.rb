@@ -86,6 +86,13 @@ class TradingGameTest < Minitest::Test
     assert_equal shapes["en"].keys.size, shapes["en"].keys.uniq.size
   end
 
+  # Some phones draw such a sign as plain text without the selector after it.
+  def test_every_sign_is_an_emoji_on_every_phone
+    Game::Copy::CATALOGUES.each_value do |catalogue|
+      phrases(catalogue).each { |path, phrase| refute_match(/(?!\p{ASCII}|\p{Emoji_Presentation})\p{Emoji}(?!\u{FE0F})/, phrase, path) }
+    end
+  end
+
   def test_a_language_is_taken_from_what_telegram_says_and_is_english_otherwise
     assert_equal %w[uk ru en en en en], ["uk", "ru-RU", "en-GB", "de", "", nil].map { |code| Game::Copy.new(code).language }
   end
@@ -242,10 +249,10 @@ class TradingGameTest < Minitest::Test
     screen = panel("uk", nil)
     LANGUAGES.each { |language| assert_markup panel(language, nil).text }
     text = words(screen.text).tr("\u00a0", " ")
-    assert_includes text, "банк 1 000 $, на одну угоду 20 $, плече ×3."
+    assert_includes text, "банк 1 000 $, на одну угоду 2 %, тобто 20 $, плече ×3."
     assert_includes text, "проти ставки приблизно на 33 %"
     assert_includes text, "просяде на 7 % від найвищої позначки — ставки стануть удвічі менші, на 12 % — учетверо, на 18 % — пауза на тиждень, на 25 % — кінець гри"
-    assert_equal [["300 $", "✓ 1 000 $", "5 000 $"], ["×1", "×2", "✓ ×3"], ["✓ 2 %", "5 %", "10 %"], ["▶️ почати гру"]], labels(screen.keyboard)
+    assert_equal [["300 $", "✓ 1 000 $", "5 000 $"], ["✓ 2 %", "5 %", "10 %"], ["×1", "×2", "✓ ×3"], ["▶️ почати гру"]], labels(screen.keyboard)
     *choices, start = screen.keyboard.fetch(:inline_keyboard).flatten.map { |button| button.fetch(:callback_data) }
     assert_equal ["s", Game::Panel::DEFAULT], Game::Panel.press(start)
     labels(screen.keyboard).flatten.zip(choices) do |label, data|
@@ -256,13 +263,13 @@ class TradingGameTest < Minitest::Test
       assert_equal ["c", 3], [action, labels(screen.keyboard(choice)).flatten.count { |one| one.start_with?("✓ ") }]
       assert_includes labels(screen.keyboard(choice)).flatten, "✓ #{label.delete_prefix('✓ ')}"
     end
-    assert_includes words(screen.text(Game::Panel::Choice.new(750, 1, "0.1"))).tr("\u00a0", " "), "банк 750 $, на одну угоду 75 $, плече ×1.\nбез плеча"
+    assert_includes words(screen.text(Game::Panel::Choice.new(750, 1, "0.1"))).tr("\u00a0", " "), "банк 750 $, на одну угоду 10 %, тобто 75 $, плече ×1.\nбез плеча"
   end
 
   def test_a_bank_too_small_for_its_stake_cannot_start
     choice = Game::Panel::Choice.new(150, 3, "0.02")
     assert_includes words(panel("uk", nil).text(choice)).tr("\u00a0", " "), "для такої ставки банк може бути від 267 $ до 1 000 000 $."
-    assert_equal [["✓ 150 $", "300 $", "1 000 $", "5 000 $"], ["×1", "×2", "✓ ×3"], ["✓ 2 %", "5 %", "10 %"]], labels(panel("uk", nil).keyboard(choice))
+    assert_equal [["✓ 150 $", "300 $", "1 000 $", "5 000 $"], ["✓ 2 %", "5 %", "10 %"], ["×1", "×2", "✓ ×3"]], labels(panel("uk", nil).keyboard(choice))
     assert_equal 4, panel("uk", nil).keyboard(choice.with(stake: "0.05")).fetch(:inline_keyboard).size
   end
 
@@ -274,26 +281,26 @@ class TradingGameTest < Minitest::Test
     ended = panel("uk", view(ended_at: "2027-01-07T10:00:00Z", rules: { "cash" => "750.0", "leverage" => "2.0", "stake" => "0.05" }))
     refute ended.running?
     assert_includes words(ended.text).tr("\u00a0", " "), "минула гра: +4,27 $ за 2 дні."
-    assert_equal [["300 $", "✓ 750 $", "1 000 $", "5 000 $"], ["×1", "✓ ×2", "×3"], ["2 %", "✓ 5 %", "10 %"], ["▶️ почати гру"]], labels(ended.keyboard)
+    assert_equal [["300 $", "✓ 750 $", "1 000 $", "5 000 $"], ["2 %", "✓ 5 %", "10 %"], ["×1", "✓ ×2", "×3"], ["▶️ почати гру"]], labels(ended.keyboard)
   end
 
   def test_the_screen_of_a_running_game
     bet = ->(coin, side, result) { { "position" => POSITION.merge("instrument" => "#{coin}-USDT-SWAP", "side" => side), "trader" => KEL, "mark_price" => "190", "result" => result } }
     busy = view(bank: BANK.merge("open" => 12, "equity" => "1014.66", "result" => "14.66"), record: { "closed" => 5, "wins" => 4, "result" => "14.15", "average_win" => "4.0", "average_loss" => "-1.87", "in_a_row" => 1 },
                 open: [bet.("SOL", "long", "0.86"), bet.("BTC", "short", nil), *Array.new(10) { bet.("ETH", "long", "-0.1") }],
-                traders: [KEL.slice("code", "name").merge("closed" => 1, "wins" => 1, "result" => "15.47")], skipped: { "coin_taken" => 5, "leverage_above_max" => 4, "missed" => 2, "brand_new" => 9 })
+                traders: [KEL.slice("code", "name").merge("closed" => 1, "wins" => 1, "result" => "15.47")], skipped: { "coin_taken" => 5, "leverage_above_max" => 4, "missed" => 2, "no_cash" => 1, "brand_new" => 9 })
     LANGUAGES.each { |language| assert_markup panel(language, busy).text }
     text = words(panel("uk", busy).text).tr("\u00a0", " ")
     ["твоя гра · день 3", "банк 1 014,66 $, +1,5 % від старту", "закрито 5 ставок: 4 у плюс, 1 у мінус, разом +14,15 $", "у середньому плюс +4 $, а мінус −1,87 $", "🟢 SOL · 20 $ · +0,86 $ · Kel & <Co>\n🔴 BTC · 20 $ · Kel & <Co>", "і ще 2\n\nтрейдери\nKel & <Co>: +15,47 $ · 1 ставка",
-     "не повторено\nінші причини: 9\nна цей актив уже є ставка: 5\nплече трейдера понад ×20: 4\nі ще 1", "на кожну угоду 2 % банку, плече ×3"].each { |words| assert_includes text, words }
-    assert_equal [["🔄 оновити", "⏹ закінчити гру"]], labels(panel("uk", busy).keyboard)
+     "не повторено\nна цей актив уже є ставка: 5\nплече трейдера понад ×20: 4\nгра не встигла на сигнал: 2\nінші причини: 10\n", "на кожну угоду 2 % банку, плече ×3"].each { |words| assert_includes text, words }
+    assert_equal [["🔄 оновити", "⏹️ закінчити гру"]], labels(panel("uk", busy).keyboard)
     assert_includes words(panel("uk", busy).confirm_text).tr("\u00a0", " "), "12 відкритих ставок закрию за поточною ціною"
     assert_includes words(panel("uk", view(bank: BANK.merge("priced" => false))).text).tr("\u00a0", " "), "банк ≈ 1 004,27 $"
   end
 
   def test_the_screen_says_what_the_game_is_doing
     { view => "ставок ще немає", view(stopping: true) => "закриваю відкриті ставки", view(bank: BANK.merge("brake" => "half")) => "🟡 діє гальмо: ставки вдвічі менші", view(bank: BANK.merge("brake" => "quarter")) => "🟠",
-      view(bank: BANK.merge("brake" => "pause"), paused_until: "2027-01-11T12:00:00Z") => "⏸ пауза до 11.01 12:00 UTC", view(bank: BANK.merge("brake" => "stop", "next_brake" => nil)) => "⏹ гальмо спинило гру" }.each do |game, said|
+      view(bank: BANK.merge("brake" => "pause"), paused_until: "2027-01-11T12:00:00Z") => "⏸️ пауза до 11.01 12:00 UTC", view(bank: BANK.merge("brake" => "stop", "next_brake" => nil)) => "⏹️ гальмо спинило гру" }.each do |game, said|
       LANGUAGES.each { |language| assert_markup panel(language, game).text }
       assert_includes words(panel("uk", game).text), said
     end
