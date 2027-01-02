@@ -8,6 +8,10 @@ const HOUR = 12 * STEP;
 const DAY = 24 * HOUR;
 const WEEK = 7 * DAY;
 const SILENT = 3;
+// A request lost to the network, a timeout or a server error is asked again before the card gives up:
+// after these waits, but not once it has taken this long.
+const RETRY_AFTER = [2_000, 5_000];
+const RETRY_WITHIN = 20_000;
 const SAVED = "0xda-market:quant";
 const SVG = "http://www.w3.org/2000/svg";
 // Every drawing is as wide as a card on a 390 px phone and scales with the card.
@@ -190,7 +194,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   function cardBody(view, stale) {
-    if (stale) return [figures(view, stale), text(t.stale), button(t.retry, load)];
+    if (stale) return [figures(view, stale), text(t.stale), state.reason && muted(state.reason), button(t.retry, load)];
     if (view.empty) {
       return [figures(view), view.data.complete ? view.causes.length > 0 && cause(view) : text(t.countingText), progress(0, t.notStarted, t.fromFirst)];
     }
@@ -471,7 +475,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
   }
 
   // ---- State ------------------------------------------------------------------------------
-  const state = { view: null, at: null, failed: false, busy: false, saving: false, choices: 0 };
+  const state = { view: null, at: null, failed: false, reason: null, busy: false, saving: false, choices: 0 };
   const root = el("section", "trading-leaders quant-card");
   const dialog = el("dialog", "quant-dialog");
   const screen = el("div", "quant-screen");
@@ -542,10 +546,10 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     for (const place of [root, screen]) place.setAttribute("aria-busy", String(!view && !failed));
     root.replaceChildren();
     // A button in the chat opens the screen before the first answer.
-    refresh.replaceChildren(...(failed ? [note("warn", view ? t.stale : t.unavailable), button(t.retry, load)] : []));
+    refresh.replaceChildren(...(failed ? [note("warn", view ? t.stale : t.unavailable), ...(state.reason ? [muted(state.reason)] : []), button(t.retry, load)] : []));
     if (!view) {
       screen.replaceChildren(...(failed ? [] : [section("result", ...skeleton(t.earned))]));
-      return void add(root, failed ? [head(t.title), text(t.unavailable), button(t.retry, load)] : skeleton(t.title));
+      return void add(root, failed ? [head(t.title), text(t.unavailable), state.reason && muted(state.reason), button(t.retry, load)] : skeleton(t.title));
     }
     add(root, [head(stale ? t.title : button([t.title, icon("next")], open, "quant-open"), cardStatus(view, stale)), ...cardBody(view, stale)]);
     const { alerts } = view.data;
@@ -559,15 +563,42 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
 
   let shown = null;
   let generation = 0;
+  let cancelRetry;
   function deny() {
     // Neither a pending refresh nor its offline fallback may restore revoked data.
     generation++;
+    cancelRetry?.();
     shown = null;
-    Object.assign(state, { view: null, at: null, failed: true });
+    Object.assign(state, { view: null, at: null, failed: true, reason: null });
     screen.replaceChildren();
     refresh.replaceChildren();
     if (dialog.open) dialog.close();
     render();
+  }
+
+  // What went wrong on the way here, in a word a screenshot can carry; nothing for other errors.
+  const lost = (error) => error?.code === "request_timeout" ? "timeout" : error?.httpStatus >= 500 ? `HTTP ${error.httpStatus}`
+    : error instanceof TypeError ? "network" : null;
+
+  async function ask(access) {
+    const deadline = now() + RETRY_WITHIN;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await transport.quantBoard();
+      } catch (error) {
+        const reason = lost(error);
+        if (reason) error.reason = reason;
+        const delay = RETRY_AFTER[attempt];
+        if (!reason || delay === undefined || access !== generation || now() + delay >= deadline) throw error;
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          cancelRetry = () => { clearTimeout(timer); resolve(); };
+        });
+        cancelRetry = null;
+        // A suspended WebView can resume long after the scheduled retry.
+        if (access !== generation || now() >= deadline) throw error;
+      }
+    }
   }
 
   async function load() {
@@ -576,11 +607,11 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
     const access = generation;
     const { view, at, failed, choices } = state;
     try {
-      const data = await transport.quantBoard();
+      const data = await ask(access);
       if (access !== generation) return;
       // A press of the switch while this answer was on its way is newer than the answer.
       if (state.view && (state.saving || state.choices !== choices)) data.alerts = state.view.data.alerts;
-      Object.assign(state, { view: read(data), at: now(), failed: false });
+      Object.assign(state, { view: read(data), at: now(), failed: false, reason: null });
       // An unchanged document keeps the screen as the reader left it: open rows, the slider, focus.
       const current = JSON.stringify(data);
       if (failed || current !== shown) render();
@@ -590,7 +621,7 @@ export function mountQuantBoard({ document, transport, locale, host, now = () =>
       console.error("[0xda-market quant]", error);
       if (access !== generation) return;
       if (error?.httpStatus === 401 || error?.httpStatus === 403) return deny();
-      Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true });
+      Object.assign(state, { view: view ? read(view.data, true) : null, at, failed: true, reason: error?.reason || null });
       render();
     } finally {
       state.busy = false;
