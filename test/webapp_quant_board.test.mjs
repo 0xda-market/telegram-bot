@@ -296,6 +296,39 @@ test("a failed refresh keeps the last state and says so; a first failure offers 
   assert.ok(report.mock.calls.at(-1).arguments[1] instanceof TypeError);
 });
 
+test("a request lost on the way is asked again before the card gives up, and then says why", async (context) => {
+  context.mock.method(console, "error", () => {});
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const wait = async (milliseconds) => { context.mock.timers.tick(milliseconds); await settle(); };
+  const timeout = () => Object.assign(new Error("slow"), { code: "request_timeout" });
+  const gateway = () => Object.assign(new Error("bad gateway"), { httpStatus: 502 });
+
+  const woken = await mount([new TypeError("Load failed"), gateway(), board()]);
+  assert.equal(woken.root.attributes["aria-busy"], "true");
+  assert.doesNotMatch(woken.root.text(), /unavailable/);
+  await wait(2_000);
+  assert.doesNotMatch(woken.root.text(), /unavailable|4\.85/);
+  await wait(5_000);
+  assert.match(woken.root.text(), /\+4\.85/);
+
+  const down = await mount([gateway(), gateway(), gateway(), board()]);
+  await wait(2_000);
+  await wait(5_000);
+  assert.match(down.root.text(), /temporarily unavailable\. HTTP 502 Try again/);
+  await down.root.find("trading-copy-action").events.click();
+  assert.match(down.root.text(), /\+4\.85/);
+
+  // Two slow answers are enough: the reader is not kept waiting for a third.
+  let time = Date.parse("2026-12-31T14:30:00Z");
+  const slow = await mount([timeout(), timeout(), board()], { now: () => (time += 11_000) });
+  await wait(2_000);
+  assert.match(slow.root.text(), /temporarily unavailable\. timeout Try again/);
+
+  // An answer that is not lost, such as a refusal of this request, is not repeated.
+  const refused = await mount([Object.assign(new Error("invalid"), { httpStatus: 422 }), board()]);
+  assert.match(refused.root.text(), /temporarily unavailable\. Try again/);
+});
+
 test("denial clears admin data and no new mount restores a shared snapshot", async (context) => {
   context.mock.method(console, "error", () => {});
   const key = "0xda-market:quant";
