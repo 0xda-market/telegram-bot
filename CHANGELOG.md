@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- News of a followed trader no longer waits for other people's deliveries. When Hub could not serve one person, the
+  relay stopped there, so that person's news held up everyone queued behind it until it was too old to send. Now only
+  that person's news rests and is tried again later. The log names the failure with Hub's stable code, and the relay
+  probe counts how deliveries ended.
+
 - Trader card subscriptions show loading, the confirmed state or a persistent refusal. If the activity read or final Telegram edit fails, the result retains a usable subscription action. Deep-link commands are cleared like `/watch`.
 
 - `/watch_list` did not answer: reading a suggested trader's activity built an invalid request path, and the

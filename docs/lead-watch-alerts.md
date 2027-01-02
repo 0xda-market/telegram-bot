@@ -154,9 +154,16 @@ For an opening, as before:
    Hub renders it with Prism Porter and sends it to the chat through this bot's `/api/v1/delivery`.
 5. It acknowledges to Trading Lab (`POST /v1/watch/prism-notifications/acks`): `sent` once Hub accepted it,
    `undeliverable` when it can never be delivered (the owner is not a broker with a private chat, the
-   opening is invalid or expired, Hub refuses the destination twice). If Hub or Market cannot be used,
-   nothing is acknowledged and the opening stays pending until Trading Lab's 15-minute window closes. After
-   a failure the poller backs off up to 5 minutes. A credential Hub does not accept leaves everything pending.
+   opening is invalid or expired, Hub refuses the destination twice). If Hub cannot be reached or Market
+   cannot be used, nothing is acknowledged and the opening stays pending until Trading Lab's 15-minute window
+   closes. After such a failure the poller backs off up to 5 minutes. A credential Hub does not accept leaves
+   everything pending.
+
+Any other failure belongs to the one person it happened to. Their news stays pending and is tried again after
+30 seconds, then after twice as long each time, up to 5 minutes, while everyone else's news goes on. The log
+names it with Hub's stable code (`delivery failed http_503 unavailable hub.bot.delivery.rate_limited`), and
+`bin/relay_probe` counts how the running relay's deliveries ended since the bot started (`deliveries`, kept in
+`relay-deliveries.json` in `WATCH_LIST_STATE_DIR`). Neither names a person.
 
 The opening card offers **Enter** (uk: «Зайти»), **Follow**, and **Hide**. Enter accepts the
 Trading Lab plan, reserves its paper margin, and pins the same card. Follow pins an observation.

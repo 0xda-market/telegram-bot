@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "stringio"
+require "tmpdir"
 require "zero_x_da/market/telegram_bot/prism_opening_relay"
 require "zero_x_da/market/telegram_bot/prism_delivery_endpoint"
 require "zero_x_da/market/telegram_bot/position_cards"
@@ -112,13 +113,14 @@ class PrismOpeningRelayTest < Minitest::Test
     { "id" => id, "attributes" => { "status" => status, "role" => role, "telegram_user_id" => telegram.to_s, "telegram_chat_id" => chat.to_s } }
   end
 
-  def relay(rows: [row(1)], users: [user("u-1")], hub: FakeHub.new, log: StringIO.new)
+  def relay(rows: [row(1)], users: [user("u-1")], hub: FakeHub.new, log: StringIO.new, tally_path: nil)
     @lab = FakeLab.new(rows)
     @market = FakeMarket.new(users)
     @hub = hub
     @log = log
     @time = 0
-    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, clock: -> { @time }, now: -> { @now || BEFORE_EXPIRY })
+    Bot::PrismOpeningRelay.new(trading_lab_api: @lab, market_api: @market, hub: @hub, logger: log, tally_path: tally_path,
+                               clock: -> { @time }, now: -> { @now || BEFORE_EXPIRY })
   end
 
   def test_a_fresh_opening_reaches_the_broker_who_follows_and_is_acknowledged_as_sent
@@ -348,12 +350,83 @@ class PrismOpeningRelayTest < Minitest::Test
 
   def test_when_hub_is_down_what_was_settled_is_acknowledged_the_rest_stays_pending_and_the_pass_fails
     subject = relay(rows: [row(1), row(2), row(3)])
-    @hub.on_deliver = ->(_workspace, opening) { opening.dig("artifact", "artifact_id").end_with?("-2") ? raise(Hub::Unavailable, "down") : true }
+    @hub.on_deliver = ->(_workspace, opening) { opening.dig("artifact", "artifact_id").end_with?("-2") ? raise(Hub::Unreachable, "down") : true }
 
-    assert_raises(Hub::Unavailable) { subject.deliver_pending }
+    assert_raises(Hub::Unreachable) { subject.deliver_pending }
 
     assert_equal [{ "id" => 1, "outcome" => "sent" }], @lab.acks, "the second is left pending and the third is not tried"
     assert_equal 2, @hub.calls.count { |call| call.first == :deliver }
+  end
+
+  # Two people follow the same trader and Hub cannot serve the first one.
+  def two_people(failure, rows:, **options)
+    relay(rows: rows, users: [user("u-1", telegram: 42), user("u-2", telegram: 43)], **options).tap do
+      @hub.on_deliver = ->(workspace, _opening) { workspace == "personal-43" ? raise(failure) : true }
+    end
+  end
+
+  def tried(workspace) = @hub.calls.count { |call| call.first == :deliver && call[1] == workspace }
+
+  def test_a_person_hub_cannot_serve_never_holds_up_the_others
+    subject = two_people(Hub::Unavailable.new("secret 43", status: 503, code: "hub.bot.delivery.rejected"),
+                         rows: [row(1, owner_user: "u-2"), row(2), row(3, owner_user: "u-2"), close_row(4)])
+
+    assert_equal 2, subject.deliver_pending, "the pass succeeds, so the poller keeps its pace"
+    assert_equal [{ "id" => 2, "outcome" => "sent" }, { "id" => 4, "outcome" => "sent" }], @lab.acks
+    assert_equal 1, tried("personal-43"), "their other news is not tried in the same pass"
+    assert_includes @log.string, "delivery failed http_503 unavailable hub.bot.delivery.rejected"
+    refute_includes @log.string, "43"
+  end
+
+  def test_a_person_hub_cannot_serve_is_tried_again_each_time_after_twice_as_long
+    subject = two_people(Hub::Unavailable.new("down", status: 503), rows: [row(1, owner_user: "u-2")])
+    tries = (0..1000).step(15).select do |second|
+      @time = second
+      before = tried("personal-43")
+      subject.deliver_pending
+      tried("personal-43") > before
+    end
+    assert_equal [0, 30, 90, 210, 450, 750], tries
+    assert_empty @lab.acks, "the news stays pending until Trading Lab's window closes"
+
+    @time += 300
+    @hub.on_deliver = ->(_workspace, _opening) { true }
+    assert_equal 1, subject.deliver_pending
+
+    @hub.on_deliver = ->(_workspace, _opening) { raise Hub::Unavailable.new("down", status: 503) }
+    2.times { subject.deliver_pending; @time += 30 }
+    assert_equal 9, tried("personal-43"), "after a delivery that worked the pause starts from the beginning"
+  end
+
+  def test_an_error_nobody_expected_is_one_persons_too_and_keeps_the_others_receipts
+    subject = two_people(NoMethodError.new("secret 43"), rows: [row(1), row(2, owner_user: "u-2"), close_row(3)])
+
+    assert_equal 2, subject.deliver_pending
+    assert_equal [1, 3], @lab.acks.map { |ack| ack["id"] }
+    assert_includes @log.string, "delivery failed http_none nomethoderror"
+    refute_includes @log.string, "43"
+  end
+
+  def test_the_probe_shows_how_the_running_relay_ended_its_deliveries
+    Dir.mktmpdir do |directory|
+      path = Bot::PrismOpeningRelay.tally_path("WATCH_LIST_STATE_DIR" => directory)
+      running = two_people(Hub::Unavailable.new("secret 43", status: 503, code: "hub.internal"),
+                           rows: [row(1, owner_user: "u-2"), row(2), close_row(3)], tally_path: path)
+      running.deliver_pending
+      report = relay(rows: [], tally_path: path).probe
+
+      assert_equal({ "sent" => 2, "ZeroXDA::Market::TelegramBot::PrismHubClient::Unavailable hub.internal" => 1 }, report["deliveries"])
+      refute_match(/43|#{OWNER.call("u-2")}/, JSON.generate(report))
+      thread = relay(rows: [], tally_path: path).start(sleeper: ->(_) { Thread.stop })
+      thread.kill
+      assert_empty relay(rows: [], tally_path: path).probe["deliveries"], "a restarted bot counts anew"
+
+      File.write(path, "{")
+      refute relay(rows: [], tally_path: path).probe.key?("deliveries")
+      missing = relay(tally_path: File.join(directory, "gone", "tally.json"))
+      assert_equal 1, missing.deliver_pending, "counts that cannot be kept never cost a delivery"
+    end
+    assert_nil Bot::PrismOpeningRelay.tally_path({})
   end
 
   def test_a_credential_hub_does_not_accept_leaves_everything_pending

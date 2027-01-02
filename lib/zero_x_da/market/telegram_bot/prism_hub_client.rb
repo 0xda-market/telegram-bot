@@ -18,30 +18,27 @@ module ZeroXDA::Market::TelegramBot
   # - Unauthorized: this bot's credential is not accepted. Nothing can be delivered; fix it.
   # - Denied: Hub refuses this person or destination (no binding, not a member). Set it up again.
   # - Rejected: the request itself will never succeed as sent (an opening that expired).
-  # - Unavailable: Hub or the network is down for now. Try again later.
+  # - Unavailable: this request did not succeed for now. Try it again later.
+  # - Unreachable: no connection to Hub at all, so no other request would fare better.
   class PrismHubClient
-    # `status` is the HTTP status Hub answered with, or nil when Hub was not reached.
+    # `status` is the HTTP status Hub answered with, or nil when it gave no answer. `code` is Hub's stable
+    # error name (`hub.records.offer_closed`), or nil when it gave none.
     class Error < StandardError
-      attr_reader :status
+      attr_reader :status, :code
 
-      def initialize(message = nil, status: nil)
+      def initialize(message = nil, status: nil, code: nil)
         super(message)
         @status = status
+        @code = code
       end
     end
     Unauthorized = Class.new(Error)
     Denied = Class.new(Error)
-    # The request will never succeed as sent. `code` is Hub's stable error name (`hub.records.offer_closed`),
-    # or nil when it gave none.
-    class Rejected < Error
-      attr_reader :code
-
-      def initialize(message = nil, code: nil, status: nil)
-        super(message, status: status)
-        @code = code
-      end
-    end
+    Rejected = Class.new(Error)
     Unavailable = Class.new(Error)
+    Unreachable = Class.new(Unavailable)
+    # The connection never opened. Any later failure belongs to the one request that met it.
+    NO_CONNECTION = [Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH].freeze
 
     PROVIDER = "telegram"
     PROVIDER_SCOPE = "global"
@@ -155,14 +152,19 @@ module ZeroXDA::Market::TelegramBot
       case status
       when 200 then parse(raw)
       when 401 then raise Unauthorized.new("Hub does not accept the Market credential", status: status)
-      when 403 then raise Denied.new("Hub refused the request (#{error_code(raw)})", status: status)
-      when 400, 404, 409, 413, 415, 422
-        code = error_code(raw)
-        raise Rejected.new("Hub rejected the request (#{code})", code: code == "no code" ? nil : code, status: status)
-      else raise Unavailable.new("Hub answered #{status}", status: status)
+      when 403 then raise refusal(Denied, "Hub refused the request", status, raw)
+      when 400, 404, 409, 413, 415, 422 then raise refusal(Rejected, "Hub rejected the request", status, raw)
+      else raise refusal(Unavailable, "Hub answered #{status}", status, raw)
       end
+    rescue *NO_CONNECTION => error
+      raise Unreachable, "Hub is unreachable (#{error.class})"
     rescue IOError, SystemCallError, Timeout::Error, OpenSSL::SSL::SSLError => error
-      raise Unavailable, "Hub is unreachable (#{error.class})"
+      raise Unavailable, "Hub gave no answer (#{error.class})"
+    end
+
+    def refusal(kind, message, status, raw)
+      code = error_code(raw)
+      kind.new("#{message} (#{code || "no code"})", status: status, code: code)
     end
 
     def parse(raw)
@@ -177,9 +179,9 @@ module ZeroXDA::Market::TelegramBot
     # Hub's stable error code, never its free text.
     def error_code(raw)
       code = JSON.parse(raw).dig("error", "code")
-      code.is_a?(String) && code.match?(/\Ahub\.[a-z0-9_.]{1,80}\z/) ? code : "no code"
-    rescue JSON::ParserError, NoMethodError
-      "no code"
+      code if code.is_a?(String) && code.match?(/\Ahub\.[a-z0-9_.]{1,80}\z/)
+    rescue JSON::ParserError, NoMethodError, TypeError
+      nil
     end
   end
 end

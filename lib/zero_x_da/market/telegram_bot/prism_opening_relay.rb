@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 # © 2026 aiaiaiai · aiaiaiai.org
 
+require "json"
 require "time"
 
 require_relative "namespace"
@@ -25,6 +26,10 @@ module ZeroXDA::Market::TelegramBot
   # One poller (the bot runs one process). Delivery is at least once, like the feed it reads:
   # an opening is acknowledged only after Hub accepted it, or when it can never be delivered. One
   # that could not be tried (Hub down) stays pending until Trading Lab's delivery window closes.
+  #
+  # People do not wait for each other: when a delivery to one person fails, their news rests for a while
+  # and everyone else's goes on. Only what everyone shares (no connection to Hub, a refused credential)
+  # stops a pass.
   class PrismOpeningRelay
     POLL_SECONDS = 15
     BATCH = 20
@@ -37,7 +42,13 @@ module ZeroXDA::Market::TelegramBot
     SCHEMA = 2
     OPENING_KIND = "trading.lead-opening"
 
-    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_digest: nil,
+    # Where the bot keeps the counts its probe shows, beside its other state; nil without a state directory.
+    def self.tally_path(env)
+      directory = env["WATCH_LIST_STATE_DIR"].to_s
+      File.join(directory, "relay-deliveries.json") unless directory.empty?
+    end
+
+    def initialize(trading_lab_api:, market_api:, hub:, logger: $stdout, cards: nil, close_card: nil, close_digest: nil, tally_path: nil,
                    clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }, now: -> { Time.now.utc })
       @lab = trading_lab_api
       @market = market_api
@@ -51,10 +62,14 @@ module ZeroXDA::Market::TelegramBot
       @brokers = nil
       @brokers_read_at = nil
       @workspaces = {}
+      @resting = {}
+      @tally_path = tally_path
+      @tally = Hash.new(0)
     end
 
     # Hands one pass of pending openings to Hub. Returns how many were settled (sent or refused for
     # good). Raises when Hub or Market cannot be used right now, after acknowledging what was settled.
+    # A failure that concerns one person is theirs alone: see #rest.
     def deliver_pending
       rows = @lab.prism_watch_openings(limit: BATCH, schema: SCHEMA)
       return 0 if rows.empty?
@@ -63,11 +78,21 @@ module ZeroXDA::Market::TelegramBot
       acks = []
       failure = nil
       rows.each do |row|
+        owner = row.fetch("owner_ref")
+        next if resting?(owner)
+
         outcome = settle(row, brokers)
-        acks << { "id" => row.fetch("notification_id"), "outcome" => outcome } if outcome
-      rescue PrismHubClient::Unavailable, PrismHubClient::Unauthorized => error
+        next unless outcome
+
+        @resting.delete(owner)
+        count(outcome)
+        acks << { "id" => row.fetch("notification_id"), "outcome" => outcome }
+      rescue PrismHubClient::Unreachable, PrismHubClient::Unauthorized => error
+        count(probe_name(error))
         failure = error
         break
+      rescue StandardError => error
+        rest(owner, error)
       end
       @lab.prism_watch_acknowledge(acks) unless acks.empty?
       raise failure if failure
@@ -78,10 +103,11 @@ module ZeroXDA::Market::TelegramBot
     # Counts only, and nothing changes: what one pass would meet, without delivering or acknowledging
     # anything. It reads the queue and the brokers like a pass does and then asks Hub for the one
     # record an opening needs (an idempotent upsert a pass would make itself), so that a Hub that
-    # refuses it shows as the refusing error's class and Hub's stable code. No owner, trader, broker,
-    # message or id appears in the result.
+    # refuses it shows as the refusing error's class and Hub's stable code. `deliveries` is how the
+    # running relay's own deliveries ended since the bot started, counted the same way. No owner,
+    # trader, broker, message or id appears in the result.
     def probe(limit: BATCH)
-      report = { "stage" => "queue" }
+      report = { "deliveries" => tally, "stage" => "queue" }.compact
       rows = @lab.prism_watch_openings(limit: limit, schema: SCHEMA)
       report["rows"] = rows.size
       report["kinds"] = rows.map { |row| row.dig("artifact", "artifact_kind").to_s[/\A[a-z.\-]{1,40}\z/] || "other" }.tally.sort.to_h
@@ -102,6 +128,7 @@ module ZeroXDA::Market::TelegramBot
     # One poller. After a failure the pause doubles up to five minutes, so a Hub or Trading Lab that
     # is down (or not yet upgraded) is not hammered; the first success returns to the normal pace.
     def start(interval: POLL_SECONDS, sleeper: ->(seconds) { sleep(seconds) })
+      keep_tally
       Thread.new do
         pause = interval
         loop do
@@ -119,8 +146,43 @@ module ZeroXDA::Market::TelegramBot
 
     private
 
+    def resting?(owner)
+      @resting.key?(owner) && @clock.call < @resting.fetch(owner).fetch(:until)
+    end
+
+    # Leaves one person's news pending and tries them again later, each time after twice as long.
+    def rest(owner, error)
+      pause = [(@resting.dig(owner, :pause) || POLL_SECONDS) * 2, MAX_BACKOFF_SECONDS].min
+      @resting[owner] = { pause: pause, until: @clock.call + pause }
+      count(probe_name(error))
+      @logger&.puts("prism opening relay: delivery failed #{failure_tokens(error)}")
+    end
+
+    # The probe is another process, so the counts are kept in a file. Losing them never costs a delivery.
+    def count(ending)
+      @tally[ending] += 1
+      keep_tally
+    end
+
+    def keep_tally
+      return unless @tally_path
+
+      draft = "#{@tally_path}.new"
+      File.write(draft, JSON.generate(@tally))
+      File.rename(draft, @tally_path)
+    rescue SystemCallError => error
+      @logger&.puts("prism opening relay: counts not kept (#{error.class})")
+    end
+
+    def tally
+      counts = JSON.parse(File.read(@tally_path)) if @tally_path && File.exist?(@tally_path)
+      counts if counts.is_a?(Hash)
+    rescue SystemCallError, JSON::ParserError
+      nil
+    end
+
     # "sent", "undeliverable", or nil when this row should retry independently.
-    # Authentication and shared failures outside a known card still stop the current poll.
+    # Any other failure is raised: see #deliver_pending for whose it is.
     def settle(row, brokers)
       broker = brokers[row.fetch("owner_ref")]
       return "undeliverable" unless broker
@@ -156,6 +218,8 @@ module ZeroXDA::Market::TelegramBot
         finish_replacement(broker, opening_id, outcome: "undeliverable") if edit
         "undeliverable"
       end
+    rescue PrismHubClient::Unreachable
+      raise
     rescue PrismHubClient::Unavailable
       raise unless @cards && opening_id && broker &&
                    @cards.find(chat_id: broker.fetch(:telegram_user_id), ref: opening_id)
@@ -280,6 +344,13 @@ module ZeroXDA::Market::TelegramBot
       [error.class.name.to_s[/\A[A-Za-z:]{1,60}\z/] || "Error", code].compact.join(" ")
     end
 
+    # Tokens the log summary counts (`http_503 unavailable`), then Hub's stable code. Never the message.
+    def failure_tokens(error)
+      status = error.respond_to?(:status) ? error.status : nil
+      code = error.respond_to?(:code) ? error.code : nil
+      ["http_#{status || "none"}", error.class.name.to_s.split("::").last.to_s.downcase, code].compact.join(" ")
+    end
+
     # State deduplicates repeated issues by kind and subject. An opening whose follow record Hub does not
     # take is still news and still a card; the refusal is logged with tokens the log summary counts
     # (`record failed http_503 unavailable`), so it shows without reading a log line.
@@ -291,8 +362,7 @@ module ZeroXDA::Market::TelegramBot
       rescue PrismHubClient::Unauthorized
         raise
       rescue PrismHubClient::Error => error
-        kind = error.class.name.to_s.split("::").last.to_s.downcase
-        @logger&.puts("prism opening relay: record failed http_#{error.status || 'none'} #{kind}#{" #{error.code}" if error.respond_to?(:code) && error.code}")
+        @logger&.puts("prism opening relay: record failed #{failure_tokens(error)}")
       end
       # The card's own buttons (Enter, Follow, Hide) never use Hub's record, so an opening is always a card:
       # without it the opening would arrive with no buttons and its close as a second message.

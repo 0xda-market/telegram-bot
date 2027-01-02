@@ -64,10 +64,24 @@ class PrismHubClientTest < Minitest::Test
       hub = build([[status, JSON.generate("error" => { "code" => "hub.trader_watch.denied", "message" => "free text" })]])
       raised = assert_raises(error, status.to_s) { hub.onboard(telegram_user_id: 1) }
       refute_includes raised.message, "free text", "Hub's free text is never passed on"
+      next if status == 401
+
+      assert_equal [status, "hub.trader_watch.denied"], [raised.status, raised.code]
     end
     assert_raises(Hub::Unavailable) { build([IOError.new("down")]).onboard(telegram_user_id: 1) }
     assert_raises(Hub::Unavailable) { build([[200, "not json"]]).onboard(telegram_user_id: 1) }
     assert_raises(Hub::Unavailable) { build([ok("actor" => {})]).onboard(telegram_user_id: 1) }
+  end
+
+  def test_no_connection_to_hub_is_told_apart_from_a_request_that_got_no_answer
+    [Net::OpenTimeout, SocketError, Errno::ECONNREFUSED].each do |failure|
+      assert_raises(Hub::Unreachable, failure.name) { build([failure.new]).onboard(telegram_user_id: 1) }
+    end
+    [Net::ReadTimeout.new, EOFError.new, Errno::ECONNRESET.new].each do |failure|
+      raised = assert_raises(Hub::Unavailable, failure.class.name) { build([failure]).onboard(telegram_user_id: 1) }
+      refute_kind_of Hub::Unreachable, raised
+    end
+    assert_nil assert_raises(Hub::Unavailable) { build([[502, "<html>"]]).onboard(telegram_user_id: 1) }.code
   end
 
   def test_refuses_an_untrusted_hub_address_or_a_missing_credential

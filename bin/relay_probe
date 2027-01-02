@@ -19,6 +19,7 @@ relay = bot::PrismOpeningRelay.new(
   trading_lab_api: bot::TradingLabAPI.new(origin: ENV.fetch("TRADING_LAB_ORIGIN"), token: ENV.fetch("TRADING_LAB_TOKEN")),
   market_api: bot::MarketAPI.new(base_url: ENV.fetch("MARKET_API_URL", "https://zeroxda-market.onrender.com"), token: ENV.fetch("MARKET_API_TOKEN")),
   hub: bot::PrismHubClient.new(base_url: ENV.fetch("PRISM_HUB_BASE_URL"), token: ENV.fetch("PRISM_MARKET_HUB_TOKEN")),
+  tally_path: bot::PrismOpeningRelay.tally_path(ENV),
   logger: nil
 )
 puts JSON.generate(relay.probe)
